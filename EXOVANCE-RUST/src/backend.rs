@@ -1,4 +1,5 @@
 use crate::{
+    bundle::Bundle,
     host,
     model::{Reply, Request},
 };
@@ -76,6 +77,7 @@ impl Backend {
             .arg(path)
             .env("THIS", root.join("Exovance.exe"))
             .env("EXOVANCE_ROUTE", route)
+            .env("EXOVANCE_RUST_FRONTEND", "1")
             .env("EXOVANCE_WIRE_PREFIX", &prefix)
             .env("LLC_MENU_DEBUG_LOG", directory.join("powershell.txt"))
             .env_remove("LLC_RUN_CHECK")
@@ -119,11 +121,12 @@ impl Drop for Backend {
         let _ = self.child.wait();
     }
 }
-pub fn check(root: &Path) -> Result<i32> {
+pub fn check(bundle: &mut Bundle) -> Result<i32> {
     host::require_windows()?;
     let directory = std::env::temp_dir().join(format!("Exovance-check-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&directory)?;
     let result = (|| {
+        let root = bundle.prepare(&directory)?;
         let path = directory.join("backend.ps1");
         fs::write(&path, PAYLOAD)?;
         let output = Command::new(host::powershell()?)

@@ -1,21 +1,79 @@
-use anyhow::{bail, Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+#[cfg(windows)]
 pub fn system_program(name: &str) -> Result<PathBuf> {
-    if !cfg!(windows) {
-        bail!("Для этого действия нужна Windows x64. Просмотр: --demo или --snapshot.");
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // The API returns the required capacity including the terminator if the buffer is too small.
+        let length =
+            unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        if length == 0 {
+            return Err(std::io::Error::last_os_error()).context("GetSystemDirectoryW");
+        }
+        if length < buffer.len() {
+            return Ok(PathBuf::from(OsString::from_wide(&buffer[..length])).join(name));
+        }
+        buffer.resize(length + 1, 0);
     }
-    let windows = std::env::var_os("SystemRoot").context("SystemRoot отсутствует")?;
-    Ok(PathBuf::from(windows).join("System32").join(name))
+}
+#[cfg(not(windows))]
+pub fn system_program(_name: &str) -> Result<PathBuf> {
+    require_windows()?;
+    unreachable!()
+}
+
+pub const fn windows_x64() -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+}
+
+#[cfg(windows)]
+pub fn data_root() -> Result<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    };
+
+    let mut raw = ptr::null_mut();
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, ptr::null_mut(), &mut raw) };
+    // This Windows API returns a NUL-terminated UTF-16 allocation.
+    let path = if result >= 0 && !raw.is_null() {
+        let mut length = 0;
+        unsafe {
+            while *raw.add(length) != 0 {
+                length += 1;
+            }
+            Some(OsString::from_wide(std::slice::from_raw_parts(raw, length)))
+        }
+    } else {
+        None
+    };
+    unsafe { CoTaskMemFree(raw.cast()) };
+    Ok(
+        PathBuf::from(path.with_context(|| format!("SHGetKnownFolderPath: {result:#x}"))?)
+            .join("Exovance"),
+    )
+}
+#[cfg(not(windows))]
+pub fn data_root() -> Result<PathBuf> {
+    require_windows()?;
+    unreachable!()
 }
 pub fn powershell() -> Result<PathBuf> {
     system_program("WindowsPowerShell/v1.0/powershell.exe")
 }
 pub fn require_windows() -> Result<()> {
-    if !cfg!(all(windows, target_pointer_width = "64")) {
+    if !windows_x64() {
         bail!("Изменение настроек доступно только в Windows x64. Используй --demo для просмотра.");
     }
     Ok(())
@@ -89,27 +147,6 @@ pub fn run(program: &str, args: &[String]) -> Result<String> {
         bail!("{program}: код {:?}: {text}", output.status.code());
     }
     Ok(text)
-}
-pub fn resolve_root(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(path) = explicit {
-        return dunce::canonicalize(path).context("Каталог --root не найден");
-    }
-    let exe = std::env::current_exe()?;
-    for candidate in exe
-        .parent()
-        .into_iter()
-        .chain(std::env::current_dir().ok().as_deref())
-    {
-        for path in candidate.ancestors().take(5) {
-            if path.join("DEVICE-TWEAKER-V2").is_dir() && path.join("POWER-PLAN").is_dir() {
-                return Ok(path.to_path_buf());
-            }
-        }
-    }
-    Ok(exe
-        .parent()
-        .context("Нет каталога программы")?
-        .to_path_buf())
 }
 pub fn resolve_resource(root: &Path, relative: &str, bundled: Option<&str>) -> Result<PathBuf> {
     let preferred = root.join(relative);

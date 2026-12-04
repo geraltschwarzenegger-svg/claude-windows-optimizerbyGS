@@ -13,6 +13,7 @@ parser.add_argument('--executable', required=True, type=Path)
 parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--target', required=True)
 parser.add_argument('--with-resources', action='store_true')
+parser.add_argument('--standalone-assets', action='store_true')
 parser.add_argument('--extra-notices', type=Path)
 parser.add_argument('--note', default='Build and read-only checks only; no hardware/performance verification.')
 args = parser.parse_args()
@@ -42,6 +43,15 @@ if licenses.is_dir():
             notices.append('\n--- Rust toolchain / standard library: ' + path.name + ' ---\n' + path.read_text(encoding='utf-8', errors='replace'))
 if args.extra_notices:
     notices.append(args.extra_notices.read_text(encoding='utf-8'))
+if args.with_resources or args.standalone_assets:
+    resource_notices = (
+        'Resources/NVIDIA-PROFILE-INSPECTOR/LICENSE-NVPI-R.txt',
+        'DEVICE-TWEAKER-V2/CREDITS.md',
+    )
+    for name in resource_notices:
+        notices.append(f'\n--- {name} ---\n' + (repo / name).read_text(encoding='utf-8-sig'))
+    with (repo / 'DEVICE-TWEAKER-V2/pci.ids').open(encoding='utf-8-sig') as pci_ids:
+        notices.append('\n--- PCI ID Project ---\n' + ''.join(pci_ids.readline() for _ in range(19)))
 files = {'Exovance.exe': exe.read_bytes(), 'README.md': (folder / 'README.md').read_bytes(),
          'THIRD-PARTY-NOTICES.txt': '\n'.join(notices).encode('utf-8'),
          'Inspect-PowerSchemeManager.ps1': (folder / 'tools/Inspect-PowerSchemeManager.ps1').read_bytes()}
@@ -70,4 +80,12 @@ with ZipFile(args.output) as archive:
     for name, data in files.items():
         assert archive.read(name) == data
 args.output.with_suffix('.zip.sha256').write_text(f'{hashlib.sha256(args.output.read_bytes()).hexdigest()}  {args.output.name}\n', encoding='ascii')
+if args.standalone_assets:
+    executable = args.output.parent / 'Exovance.exe'
+    executable.write_bytes(files['Exovance.exe'])
+    executable.with_suffix('.exe.sha256').write_text(
+        f'{hashlib.sha256(files["Exovance.exe"]).hexdigest()}  {executable.name}\n',
+        encoding='ascii',
+    )
+    (args.output.parent / 'THIRD-PARTY-NOTICES.txt').write_bytes(files['THIRD-PARTY-NOTICES.txt'])
 print('Verified Windows package:', args.output, args.output.stat().st_size, 'bytes')

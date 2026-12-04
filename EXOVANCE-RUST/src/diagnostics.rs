@@ -1,5 +1,6 @@
 //! Native, read-only diagnostic report. This module never applies system tweaks.
 use crate::{
+    bundle::Bundle,
     host,
     power::{self, PowerCommand},
 };
@@ -12,8 +13,8 @@ use std::{
 };
 
 /// Collects diagnostic data without spawning PowerShell or requesting elevation.
-/// The power command abstraction only receives `/list` and `/getactivescheme`.
-pub fn collect(root: &Path, runner: &mut impl PowerCommand) -> Value {
+/// The power command abstraction is used for read-only operations.
+pub fn collect(bundle: &Bundle, runner: &mut impl PowerCommand) -> Value {
     let resources = [
         (
             "Exovance power plan",
@@ -39,7 +40,7 @@ pub fn collect(root: &Path, runner: &mut impl PowerCommand) -> Value {
     .map(|(name, paths)| {
         json!({
             "name": name,
-            "present": paths.iter().any(|relative| root.join(relative).is_file()),
+            "present": paths.iter().any(|relative| bundle.contains(relative)),
         })
     })
     .collect::<Vec<_>>();
@@ -64,7 +65,7 @@ pub fn collect(root: &Path, runner: &mut impl PowerCommand) -> Value {
     let active_guid = match power::active(runner) {
         Ok(id) => Some(id.to_string()),
         Err(error) => {
-            errors.push(format!("powercfg /getactivescheme: {error:#}"));
+            errors.push(format!("Active power scheme: {error:#}"));
             None
         }
     };
@@ -74,9 +75,10 @@ pub fn collect(root: &Path, runner: &mut impl PowerCommand) -> Value {
         "application": "Exovance Rust",
         "version": env!("CARGO_PKG_VERSION"),
         "collected_at": chrono::Utc::now().to_rfc3339(),
-        "windows_x64": cfg!(all(windows, target_pointer_width = "64")),
+        "windows_x64": host::windows_x64(),
         "elevated": host::is_admin(),
-        "resource_root": root.display().to_string(),
+        "resource_root": bundle.external(),
+        "resource_source": if bundle.external().is_some() { "external" } else { "embedded" },
         "resources": resources,
         "power": {
             "active_guid": active_guid,
@@ -146,7 +148,7 @@ mod tests {
             calls: Vec::new(),
             fail: false,
         };
-        let report = collect(Path::new("."), &mut runner);
+        let report = collect(&Bundle::default(), &mut runner);
         assert_eq!(runner.calls, ["/list", "/getactivescheme"]);
         assert_eq!(report["power"]["active_guid"], GUID);
         assert_eq!(report["power"]["schemes"][0]["name"], "Exovance v2");
@@ -160,7 +162,7 @@ mod tests {
             calls: Vec::new(),
             fail: true,
         };
-        let report = collect(Path::new("."), &mut runner);
+        let report = collect(&Bundle::default(), &mut runner);
         assert_eq!(runner.calls, ["/list", "/getactivescheme"]);
         assert!(report["power"]["active_guid"].is_null());
         assert_eq!(report["power"]["errors"].as_array().unwrap().len(), 2);

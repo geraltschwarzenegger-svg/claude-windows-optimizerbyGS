@@ -67,11 +67,39 @@ jobs:
         run: |
           ./target/release/exovance.exe --snapshot --width 80 --height 30 | Out-File target/preview.txt -Encoding utf8
           if ($LASTEXITCODE -ne 0) { throw 'Snapshot failed' }
-          ./target/release/exovance.exe --check --root ..
-          if ($LASTEXITCODE -ne 0) { throw 'Read-only host check failed' }
+          # Copy only the EXE outside the checkout. Use Unicode assembled at runtime for PS 5.1.
+          $fresh = Join-Path $env:RUNNER_TEMP ("Exovance " + [char]0x0422 + [char]0x0435 + [char]0x0441 + [char]0x0442)
+          New-Item -ItemType Directory -Path $fresh | Out-Null
+          $exe = Join-Path $fresh 'Exovance.exe'
+          Copy-Item ./target/release/exovance.exe -Destination $exe
+          Push-Location $env:RUNNER_TEMP
+          try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $check = & $exe --check
+            $check | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Standalone host / payload check failed' }
+            foreach ($item in @('Exovance Device Tweaker v2 launcher present: True', 'Bundled power plan present: True')) {
+              if ($check -notcontains $item) { throw "Missing embedded resource in preflight: $item" }
+            }
+            $diagnostics = & $exe --diagnose | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $diagnostics.resource_source -ne 'embedded' -or
+                -not $diagnostics.power.active_guid -or $diagnostics.power.errors.Count -gt 0) {
+              throw "Standalone diagnostics failed: $($diagnostics | ConvertTo-Json -Depth 5 -Compress)"
+            }
+            foreach ($name in @('Exovance power plan', 'Device Tweaker v2', 'NVIDIA Profile Inspector')) {
+              if (-not ($diagnostics.resources | Where-Object { $_.name -eq $name -and $_.present })) {
+                throw "Missing embedded resource in diagnostics: $name"
+              }
+            }
+            if (@(Get-ChildItem -LiteralPath $fresh -Force).Count -ne 1) {
+              throw 'The standalone check wrote alongside the executable'
+            }
+          } finally {
+            Pop-Location
+          }
       - name: Package the executable, resources, licenses and checksums
         run: |
-          python tools/Package-Release.py --executable target/release/exovance.exe --output target/Exovance-Rust-Windows-x64.zip --target x86_64-pc-windows-msvc --with-resources --note "Built and checked on Windows with MSVC. No hardware changes or performance measurements were performed."
+          python tools/Package-Release.py --executable target/release/exovance.exe --output target/Exovance-Rust-Windows-x64.zip --target x86_64-pc-windows-msvc --with-resources --standalone-assets --note "Built and checked on Windows with MSVC. No hardware changes or performance measurements were performed."
           if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
           Copy-Item RELEASE-NOTES.md target/RELEASE-NOTES.md
       - uses: actions/upload-artifact@v4
@@ -80,6 +108,9 @@ jobs:
           path: |
             EXOVANCE-RUST/target/Exovance-Rust-Windows-x64.zip
             EXOVANCE-RUST/target/Exovance-Rust-Windows-x64.zip.sha256
+            EXOVANCE-RUST/target/Exovance.exe
+            EXOVANCE-RUST/target/Exovance.exe.sha256
+            EXOVANCE-RUST/target/THIRD-PARTY-NOTICES.txt
             EXOVANCE-RUST/target/RELEASE-NOTES.md
           if-no-files-found: error
 
@@ -102,16 +133,21 @@ jobs:
         with:
           name: release-windows-x64
           path: release-files
-      - name: Verify ZIP checksum
+      - name: Verify ZIP and EXE checksums
         working-directory: release-files
-        run: sha256sum --check Exovance-Rust-Windows-x64.zip.sha256
+        run: sha256sum --check Exovance-Rust-Windows-x64.zip.sha256 Exovance.exe.sha256
       - name: Publish the versioned release
         shell: bash
         run: |
           set -euo pipefail
           tag="exovance-rust-v${RELEASE_VERSION}"
-          zip=release-files/Exovance-Rust-Windows-x64.zip
-          checksum="${zip}.sha256"
+          assets=(
+            release-files/Exovance.exe
+            release-files/Exovance.exe.sha256
+            release-files/THIRD-PARTY-NOTICES.txt
+            release-files/Exovance-Rust-Windows-x64.zip
+            release-files/Exovance-Rust-Windows-x64.zip.sha256
+          )
           if gh release view "$tag" --json isDraft,targetCommitish > /tmp/exovance-release.json 2>/dev/null; then
             previous_sha=$(jq -r .targetCommitish /tmp/exovance-release.json)
             if [ "$previous_sha" != "$RELEASE_SHA" ]; then
@@ -119,19 +155,21 @@ jobs:
               exit 1
             fi
             if [ "$(jq -r .isDraft /tmp/exovance-release.json)" = true ]; then
-              gh release upload "$tag" "$zip" "$checksum" --clobber
+              gh release upload "$tag" "${assets[@]}" --clobber
               gh release edit "$tag" --draft=false
             else
               # A rerun mirrors the actual published files, even if rebuilding changed PE bytes.
-              gh release download "$tag" --pattern 'Exovance-Rust-Windows-x64.zip*' --dir release-files --clobber
+              gh release download "$tag" \
+                --pattern 'Exovance-Rust-Windows-x64.zip*' --pattern 'Exovance.exe*' \
+                --pattern 'THIRD-PARTY-NOTICES.txt' --dir release-files --clobber
             fi
           else
             gh release create "$tag" --target "$RELEASE_SHA" --prerelease --draft \
               --title "Exovance Rust ${RELEASE_VERSION} Preview" \
-              --notes-file release-files/RELEASE-NOTES.md "$zip" "$checksum"
+              --notes-file release-files/RELEASE-NOTES.md "${assets[@]}"
             gh release edit "$tag" --draft=false
           fi
-          (cd release-files && sha256sum --check Exovance-Rust-Windows-x64.zip.sha256)
+          (cd release-files && sha256sum --check Exovance-Rust-Windows-x64.zip.sha256 Exovance.exe.sha256)
       - name: Mirror the same native ZIP to the repository root
         shell: bash
         run: |

@@ -1,8 +1,8 @@
 # 🔎 Windows 11 26H2 — предварительное исследование
 
-**Дата проверки: 1 ноября 2026 года.**
+**Обновлено 4 декабря 2026 года.**
 
-Статус выпуска Windows 11 26H2, номер её сборки и изменения платформы в этой сессии **не подтверждены официальными источниками**. Ни оригинальный CMD, ни v2 нельзя на основании этого исследования объявлять адаптированными к 26H2.
+Microsoft указывает, что Windows 11 26H2 вышла 29 сентября 2026 года с базовой сборкой 26300. Совместимость системных твиков Exovance с клиентской Windows 11 26H2 требует проверки на этой версии. [Сведения о выпусках Windows 11](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information) · [Известные проблемы 26H2](https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-26h2)
 
 [← README](../README.md) · [Сравнение оригинала и v2](COMPARISON.md) · [Исходник v2](../Low-Latency-Corp-Menu_v2.cmd)
 
@@ -10,7 +10,7 @@
 
 Выполнен локальный аудит существующего CMD: проверены определение ОС, ограничения по сборкам, политики QOL, список служб, работа с привилегиями и пути драйверов. Системные настройки не применялись. Windows VM и образ 26H2 в распоряжении этой проверки отсутствуют.
 
-Доступ к `learn.microsoft.com` завершился отказом `CONNECT 403` по сетевой политике. Попытки чтения `MicrosoftDocs/windows-itpro-docs` через raw URL и Git вернули `404`. Эти ответы описывают доступ к конкретным адресам; они **не доказывают ни наличие, ни отсутствие 26H2**.
+В Rust 0.1.4 путь к системным программам получает `GetSystemDirectoryW`, а GUID активной схемы возвращает `PowerGetActiveScheme`. На устройствах с Modern Standby Microsoft допускает сбалансированную схему и производные от неё. [GetSystemDirectoryW](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemdirectoryw) · [PowerGetActiveScheme](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powergetactivescheme) · [Схемы питания](https://learn.microsoft.com/en-us/windows/win32/power/power-policy-settings)
 
 ## Карта локального аудита v2
 
@@ -27,7 +27,7 @@
 | Services, 3515–3563 | Меняются `Start`, включая драйверные службы; обратный список использует заданные значения. | Зависимости нового релиза и сохранение реального исходного состояния. |
 | UAC / TrustedInstaller | Auto отключает UAC; TI инициализируется до главного меню, около 12489. | Отказ на неподтверждённой ОС должен происходить до TI и изменений. |
 | Auto / QOL | Изменения охватывают несколько подсистем и профилей. | Проверка отдельных действий; частичная ошибка не откатывает весь пакет. |
-| Resources | Папка отсутствует в репозитории. | Внешние файлы не становятся совместимыми от изменения названия CMD. |
+| Resources | В репозитории есть NVIDIA Profile Inspector и профиль NvidiaV2.nip. | Внешние файлы не становятся совместимыми от изменения названия CMD. |
 
 Приоритетные политики для сверки: `ConfigureSearchOnTaskbarMode`, `TurnOffWindowsCopilot`, `HideRecommendedSection`, `DisableWindowsConsumerFeatures`, `AllowNewsAndInterests`. Успешная запись значения реестра не доказывает, что Windows применяет политику.
 

@@ -22,7 +22,8 @@ impl Journal {
             chrono::Local::now().format("%Y%m%d-%H%M%S"),
             uuid::Uuid::new_v4()
         ));
-        fs::create_dir_all(&directory)
+        fs::create_dir_all(directory.parent().expect("session directory has a parent"))?;
+        fs::create_dir(&directory)
             .with_context(|| format!("Не удалось создать журнал: {}", directory.display()))?;
         let report = directory.join("report.txt");
         let mut log = Self {

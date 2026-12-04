@@ -28,6 +28,7 @@ pub fn parse_schemes(text: &str) -> Vec<Scheme> {
             let name = tail
                 .find('(')
                 .zip(tail.rfind(')'))
+                .filter(|(open, close)| open < close)
                 .map(|(a, b)| tail[a + 1..b].trim())
                 .unwrap_or(tail.trim_end_matches('*').trim());
             Some(Scheme {
@@ -40,11 +41,42 @@ pub fn parse_schemes(text: &str) -> Vec<Scheme> {
 }
 pub trait PowerCommand {
     fn command(&mut self, args: &[String]) -> Result<String>;
+
+    fn active_scheme(&mut self) -> Result<Uuid> {
+        parse_schemes(&self.command(&args(&["/getactivescheme"]))?)
+            .first()
+            .map(|scheme| scheme.id)
+            .context("Windows не сообщила GUID активной схемы")
+    }
 }
 pub struct WindowsPower;
 impl PowerCommand for WindowsPower {
     fn command(&mut self, args: &[String]) -> Result<String> {
         host::run("powercfg.exe", args)
+    }
+
+    #[cfg(windows)]
+    fn active_scheme(&mut self) -> Result<Uuid> {
+        use windows_sys::Win32::{Foundation::LocalFree, System::Power::PowerGetActiveScheme};
+
+        let mut guid = std::ptr::null_mut();
+        let status = unsafe { PowerGetActiveScheme(std::ptr::null_mut(), &mut guid) };
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status as i32))
+                .context("PowerGetActiveScheme");
+        }
+        if guid.is_null() {
+            bail!("PowerGetActiveScheme не вернул GUID");
+        }
+        // PowerGetActiveScheme transfers the allocation to its caller.
+        let guid_value = unsafe { *guid };
+        unsafe { LocalFree(guid.cast()) };
+        Ok(Uuid::from_fields(
+            guid_value.data1,
+            guid_value.data2,
+            guid_value.data3,
+            &guid_value.data4,
+        ))
     }
 }
 fn args(words: &[&str]) -> Vec<String> {
@@ -58,10 +90,7 @@ pub fn list(runner: &mut impl PowerCommand) -> Result<Vec<Scheme>> {
     Ok(list)
 }
 pub fn active(runner: &mut impl PowerCommand) -> Result<Uuid> {
-    parse_schemes(&runner.command(&args(&["/getactivescheme"]))?)
-        .first()
-        .map(|s| s.id)
-        .context("Windows не сообщила GUID активной схемы")
+    runner.active_scheme()
 }
 pub fn activation_plan(existing: bool, source: &Path, id: Uuid) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
@@ -145,6 +174,12 @@ mod tests {
         let rows=parse_schemes("Схема электропитания: 8b24b027-1dee-4c65-8f35-5d5d91e51d87 (Exovance (мой ПК)) *\nHeading without a GUID");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Exovance (мой ПК)");
+        assert!(rows[0].active);
+    }
+    #[test]
+    fn reversed_parentheses_in_powercfg_output_do_not_panic() {
+        let rows = parse_schemes("GUID: 8b24b027-1dee-4c65-8f35-5d5d91e51d87 ) broken ( *");
+        assert_eq!(rows[0].name, ") broken (");
         assert!(rows[0].active);
     }
     #[test]

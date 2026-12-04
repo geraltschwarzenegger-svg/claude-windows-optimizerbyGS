@@ -1,4 +1,5 @@
 mod backend;
+mod bundle;
 mod diagnostics;
 mod host;
 mod journal;
@@ -6,6 +7,7 @@ mod model;
 mod power;
 mod ui;
 use crate::{
+    bundle::Bundle,
     journal::Journal,
     model::{Entry, Reply},
 };
@@ -50,10 +52,7 @@ struct Args {
         help = "Сохранить диагностический отчёт в новый JSON-файл (без перезаписи)"
     )]
     diagnose_output: Option<PathBuf>,
-    #[arg(
-        long,
-        help = "Каталог комплекта с Resources, DEVICE-TWEAKER-V2 и POWER-PLAN"
-    )]
+    #[arg(long, help = "Внешний комплект ресурсов вместо встроенного")]
     root: Option<PathBuf>,
     #[arg(long, default_value_t = 116)]
     width: u16,
@@ -164,7 +163,7 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
         ui.busy("Выполнение раздела Windows", &log.tail, &status(log))?;
     }
 }
-fn native_power(ui: &mut ui::Ui, root: &Path, log: &mut Journal) -> Result<()> {
+fn native_power(ui: &mut ui::Ui, bundle: &mut Bundle, log: &mut Journal) -> Result<()> {
     loop {
         let mut entries = vec![
             Entry::action(0, "Список схем и активная схема", "list"),
@@ -203,7 +202,7 @@ fn native_power(ui: &mut ui::Ui, root: &Path, log: &mut Journal) -> Result<()> {
                     )?;
                 }
                 1 => {
-                    let source = power::source(root)?;
+                    let source = power::source(bundle.prepare(&log.directory)?)?;
                     let prompt=format!("Источник: {}\n\nБудет активирована Exovance v2. Прежняя активная схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",source.display());
                     if ui.input("Подтвердить схему питания", &prompt)?.as_deref()
                         != Some("ПРИМЕНИТЬ")
@@ -277,23 +276,38 @@ fn native_power(ui: &mut ui::Ui, root: &Path, log: &mut Journal) -> Result<()> {
         }
     }
 }
-fn overview(root: &Path) -> String {
-    let mut text=format!("EXOVANCE RUST {} — предварительная версия\n\nКаталог комплекта: {}\nWindows x64: {}\nПрава администратора: {}\n\nИнтерфейс, навигация, журнал и управление схемами питания: Rust.\nОстальные операции Windows: существующий PowerShell 5.1, встроенный в EXE.\nDevice Tweaker, NVPI и другие приложения запускаются из комплекта.\n\nЭто ещё не полный перенос всех алгоритмов на Rust.\nИзменения начинаются только при выборе соответствующих действий.\n",env!("CARGO_PKG_VERSION"),root.display(),cfg!(all(windows,target_pointer_width="64")),host::is_admin());
-    for path in [
-        "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
-        "POWER-PLAN/EXOVANCE.pow",
-        "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe",
-        "Resources/POWER-SCHEME-MANAGER/POWER-SCHEME-MANAGER.exe",
+fn overview(bundle: &Bundle) -> String {
+    let source = bundle.external().map_or_else(
+        || "встроены в EXE".to_string(),
+        |root| root.display().to_string(),
+    );
+    let mut text = format!(
+        "Exovance Rust {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        host::windows_x64(),
+        host::is_admin()
+    );
+    for (name, available) in [
+        (
+            "Device Tweaker v2",
+            bundle.contains("DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"),
+        ),
+        (
+            "Схема Exovance",
+            bundle.contains("POWER-PLAN/EXOVANCE.pow")
+                || bundle.contains("Resources/POWER-PLAN/EXOVANCE.pow"),
+        ),
+        (
+            "NVIDIA Profile Inspector",
+            bundle.contains("Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe"),
+        ),
     ] {
-        text.push_str(&format!(
-            "\n{}: {}",
-            if root.join(path).is_file() {
-                "Найден"
-            } else {
-                "Отсутствует"
-            },
-            path
-        ));
+        let state = if available {
+            "доступно"
+        } else {
+            "отсутствует"
+        };
+        text.push_str(&format!("\n{name}: {state}"));
     }
     text
 }
@@ -330,10 +344,10 @@ fn run(mut args: Args) -> Result<u8> {
         println!("{}", serde_json::to_string_pretty(&model::catalog())?);
         return Ok(0);
     }
-    let root = host::resolve_root(args.root.as_deref())?;
+    let mut bundle = Bundle::new(args.root.as_deref())?;
     if args.diagnose {
         host::require_windows()?;
-        let report = diagnostics::collect(&root, &mut power::WindowsPower);
+        let report = diagnostics::collect(&bundle, &mut power::WindowsPower);
         let output = serde_json::to_string_pretty(&report)?;
         if let Some(path) = &args.diagnose_output {
             diagnostics::save_new(path, &output)?;
@@ -344,12 +358,12 @@ fn run(mut args: Args) -> Result<u8> {
         return Ok(0);
     }
     if args.check {
-        println!("{}", overview(&root));
-        if !cfg!(all(windows, target_pointer_width = "64")) {
+        println!("{}", overview(&bundle));
+        if !host::windows_x64() {
             println!("Неподходящая ОС; изменения не выполнялись.");
             return Ok(2);
         }
-        return Ok(backend::check(&root)?.try_into().unwrap_or(1));
+        return Ok(backend::check(&mut bundle)?.try_into().unwrap_or(1));
     }
     if !args.demo {
         host::require_windows()?;
@@ -367,7 +381,7 @@ fn run(mut args: Args) -> Result<u8> {
     let mut log = if args.demo {
         None
     } else {
-        Some(Journal::create(&root)?)
+        Some(Journal::create(&host::data_root()?)?)
     };
     let mut previous = None;
     loop {
@@ -389,7 +403,7 @@ fn run(mut args: Args) -> Result<u8> {
             break;
         }
         if route == "preflight" {
-            ui.text("О программе", &overview(&root), &status)?;
+            ui.text("О программе", &overview(&bundle), &status)?;
             continue;
         }
         if args.demo {
@@ -402,7 +416,7 @@ fn run(mut args: Args) -> Result<u8> {
             continue;
         }
         let log = log.as_mut().unwrap();
-        let result = match route {
+        let result = (|| match route {
             "__logs" => {
                 log.event("info", "report_opened", "Открыт журнал", json!({}))?;
                 std::process::Command::new(host::system_program("notepad.exe")?)
@@ -411,9 +425,12 @@ fn run(mut args: Args) -> Result<u8> {
                     .map(|_| ())
                     .map_err(Into::into)
             }
-            "powerPlan" => native_power(&mut ui, &root, log),
-            _ => run_section(&mut ui, &root, route, log),
-        };
+            "powerPlan" => native_power(&mut ui, &mut bundle, log),
+            _ => {
+                let root = bundle.prepare(&log.directory)?;
+                run_section(&mut ui, root, route, log)
+            }
+        })();
         if let Err(error) = result {
             log.event(
                 "error",
