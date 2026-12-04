@@ -1,5 +1,8 @@
 # Exovance V3 04.12.2026 — Made in Exovance
 
+> **Быстрая установка в 1 клик (без EXE):**
+> 1. Скачай [Install-Exovance-V3-04.12.2026.bat](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/raw/main/POWER-PLAN/Install-Exovance-V3-04.12.2026.bat) (внутри уже встроен весь .pow — можно скачать один файл) ИЛИ [Exovance-V3-04.12.2026.pow](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/raw/main/POWER-PLAN/Exovance-V3-04.12.2026.pow).
+> 2. Дважды кликни по Install-Exovance-V3-04.12.2026.bat -> нажми **Да** в UAC -> схема сама сохранит бэкап, импортируется и сразу станет активной (ничего вводить не нужно).
 `EXOVANCE-V2A.pow` содержит актуальную схему **`Exovance V3 04.12.2026`** (описание: **`Made in Exovance`**) — чистую десктопную киберспортивную схему питания Windows без «ноутбучных» компромиссов, без привязки к драйверным/опциональным GUID и с одинаковыми максимальными параметрами на **AC** и **DC**.
 
 ---
