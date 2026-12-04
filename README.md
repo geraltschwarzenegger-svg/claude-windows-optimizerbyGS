@@ -1,4 +1,4 @@
-![Exovance — оптимизатор Windows на Rust](docs/assets/exovance-v3-cover.webp)
+![Exovance Windows Optimizer на Rust — Шинобу и Канаэ Кочо в лунном саду](docs/assets/exovance-v3-cover.webp)
 
 # Exovance для Windows
 
