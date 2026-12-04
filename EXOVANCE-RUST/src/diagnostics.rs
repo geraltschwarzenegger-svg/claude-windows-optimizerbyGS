@@ -1,8 +1,9 @@
 //! Native, read-only diagnostic report. This module never applies system tweaks.
 use crate::{
     bundle::Bundle,
-    host,
+    gpu, host,
     power::{self, PowerCommand},
+    registry::{Hive, RegStore, RegValue, WindowsRegistry},
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -12,15 +13,105 @@ use std::{
     path::Path,
 };
 
+fn read_dword_opt(store: &impl RegStore, subkey: &str, name: &str) -> Option<u32> {
+    match store.read_value(Hive::Hklm, subkey, name) {
+        Ok(Some(RegValue::Dword(v))) => Some(v),
+        _ => None,
+    }
+}
+
+fn collect_kernel_tweaks(store: &impl RegStore) -> Value {
+    json!({
+        "Win32PrioritySeparation": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\PriorityControl",
+            "Win32PrioritySeparation",
+        ),
+        "HwSchMode": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "HwSchMode",
+        ),
+        "EnableLUA": read_dword_opt(
+            store,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+            "EnableLUA",
+        ),
+        "AllowGameDVR": read_dword_opt(
+            store,
+            r"SOFTWARE\Policies\Microsoft\Windows\GameDVR",
+            "AllowGameDVR",
+        ),
+        "SerializeTimerExpiration": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
+            "SerializeTimerExpiration",
+        ),
+        "GlobalTimerResolutionRequests": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
+            "GlobalTimerResolutionRequests",
+        ),
+        "DisablePageCombining": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
+            "DisablePageCombining",
+        ),
+        "VbsEnabled": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
+            "EnableVirtualizationBasedSecurity",
+        ),
+        "HvciEnabled": read_dword_opt(
+            store,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+        ),
+    })
+}
+
+fn collect_gpu_targets(store: &impl RegStore) -> Vec<Value> {
+    gpu::discover_gpu_targets(store, None, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|target| {
+            json!({
+                "vendor": target.vendor.label(),
+                "name": target.name,
+                "instance_id": target.instance_id,
+                "driver": target.driver,
+                "class_subkey": target.class_subkey,
+            })
+        })
+        .collect()
+}
+
 /// Collects diagnostic data without spawning PowerShell or requesting elevation.
 /// The power command abstraction is used for read-only operations.
 pub fn collect(bundle: &Bundle, runner: &mut impl PowerCommand) -> Value {
+    let store = WindowsRegistry::new();
+    collect_with_store(bundle, runner, &store)
+}
+
+/// Collects diagnostic data using an explicit read-only registry store.
+pub fn collect_with_store(
+    bundle: &Bundle,
+    runner: &mut impl PowerCommand,
+    store: &impl RegStore,
+) -> Value {
     let resources = [
         (
             "Exovance power plan",
             &[
                 "Resources/POWER-PLAN/EXOVANCE.pow",
                 "POWER-PLAN/EXOVANCE.pow",
+            ][..],
+        ),
+        (
+            power::V2A_NAME,
+            &[
+                "Resources/POWER-PLAN/EXOVANCE-V2A.pow",
+                "POWER-PLAN/EXOVANCE-V2A.pow",
             ][..],
         ),
         (
@@ -89,6 +180,8 @@ pub fn collect(bundle: &Bundle, runner: &mut impl PowerCommand) -> Value {
             "schemes": schemes,
             "errors": errors,
         },
+        "kernel_tweaks": collect_kernel_tweaks(store),
+        "gpu_targets": collect_gpu_targets(store),
         "note": "Read-only diagnostics. No settings were applied. This is not an FPS, DPC or input-latency benchmark.",
     })
 }
@@ -122,6 +215,7 @@ pub fn save_new(path: &Path, content: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::MockRegistry;
     use anyhow::bail;
 
     const GUID: &str = "8b24b027-1dee-4c65-8f35-5d5d91e51d87";
@@ -162,6 +256,11 @@ mod tests {
             .iter()
             .any(|resource| resource["name"] == "Exovance v2.3 (Arsenza)"
                 && resource["present"] == true));
+        assert!(report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|resource| resource["name"] == power::V2A_NAME && resource["present"] == true));
         assert_eq!(report["schema_version"], 1);
         assert!(report["power"]["errors"].as_array().unwrap().is_empty());
     }
@@ -176,6 +275,65 @@ mod tests {
         assert_eq!(runner.calls, ["/list", "/getactivescheme"]);
         assert!(report["power"]["active_guid"].is_null());
         assert_eq!(report["power"]["errors"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn collects_kernel_tweaks_and_gpu_targets_from_store() {
+        let mut store = MockRegistry::default();
+        store.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\PriorityControl",
+            "Win32PrioritySeparation",
+            RegValue::Dword(0x18),
+        );
+        store.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
+            "EnableVirtualizationBasedSecurity",
+            RegValue::Dword(0),
+        );
+        let pnp = r"PCI\VEN_10DE&DEV_2684&SUBSYS_000010DE&REV_A1\4&1234&0&0008";
+        store.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\nvlddmkm\Enum",
+            "0",
+            RegValue::String(pnp.into()),
+        );
+        store.seed(
+            Hive::Hklm,
+            &format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}"),
+            "ClassGUID",
+            RegValue::String(gpu::DISPLAY_CLASS_GUID.into()),
+        );
+        store.seed(
+            Hive::Hklm,
+            &format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}"),
+            "Driver",
+            RegValue::String(format!(r"{}\0000", gpu::DISPLAY_CLASS_GUID)),
+        );
+        store.seed(
+            Hive::Hklm,
+            &format!(r"SYSTEM\CurrentControlSet\Enum\{pnp}"),
+            "FriendlyName",
+            RegValue::String("NVIDIA GeForce RTX 4090".into()),
+        );
+        store.seed_key(
+            Hive::Hklm,
+            &format!(
+                r"SYSTEM\CurrentControlSet\Control\Class\{}\0000",
+                gpu::DISPLAY_CLASS_GUID
+            ),
+        );
+
+        let mut runner = FakePower {
+            calls: Vec::new(),
+            fail: false,
+        };
+        let report = collect_with_store(&Bundle::default(), &mut runner, &store);
+        assert_eq!(report["kernel_tweaks"]["Win32PrioritySeparation"], 0x18);
+        assert_eq!(report["kernel_tweaks"]["VbsEnabled"], 0);
+        assert!(report["kernel_tweaks"]["EnableLUA"].is_null());
+        assert_eq!(report["gpu_targets"][0]["name"], "NVIDIA GeForce RTX 4090");
     }
 
     #[test]

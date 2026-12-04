@@ -1,10 +1,15 @@
 mod backend;
 mod bundle;
 mod diagnostics;
+mod gpu;
 mod host;
 mod journal;
+mod launchers;
 mod model;
+mod network;
 mod power;
+mod registry;
+mod tweaks;
 mod ui;
 use crate::{
     bundle::Bundle,
@@ -23,7 +28,7 @@ use std::{
 #[command(
     name = "Exovance",
     version,
-    about = "Exovance: консольное меню Windows и управление схемами питания"
+    about = "Exovance: нативная оптимизация Windows, схемы питания и системное меню"
 )]
 struct Args {
     #[arg(long, help = "Просмотр интерфейса без применения настроек")]
@@ -59,18 +64,20 @@ struct Args {
     #[arg(long, default_value_t = 36)]
     height: u16,
 }
+
 fn status(log: &Journal) -> String {
     format!(
         "Ошибок: {} · замечаний: {} · F1: описание перед применением",
         log.errors, log.warnings
     )
 }
+
 fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> Result<()> {
     log.event(
         "info",
         "section_started",
         "Открыт раздел Windows",
-        json!({"route":route,"engine":"Windows PowerShell 5.1"}),
+        json!({"route": route, "engine": "Windows PowerShell 5.1"}),
     )?;
     let mut worker = backend::Backend::start(root, &log.directory, route)?;
     let mut disconnected = false;
@@ -97,7 +104,7 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
                                 level,
                                 "windows_status",
                                 &request.title,
-                                json!({"route":route}),
+                                json!({"route": route}),
                             )?;
                             continue;
                         }
@@ -114,11 +121,26 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
                                 "info",
                                 "menu_choice",
                                 "Выбор пункта",
-                                json!({"title":request.title,"index":selection}),
+                                json!({"title": request.title, "index": selection}),
                             )?;
                         }
                         "input" => {
-                            let input=ui.input(&request.title,&format!("{}\n\nВвод передаётся действующему разделу Windows. Esc возвращает пустой ответ и отменяет подтверждение.",log.tail.iter().rev().take(14).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")))?;
+                            let input = ui.input(
+                                &request.title,
+                                &format!(
+                                    "{}\n\nВвод передаётся действующему разделу Windows. Esc возвращает пустой ответ и отменяет подтверждение.",
+                                    log.tail
+                                        .iter()
+                                        .rev()
+                                        .take(14)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                ),
+                            )?;
                             reply.cancelled = input.is_none();
                             reply.text = input.unwrap_or_default();
                             // Prompt answers are not copied to logs (paths or other private data may be entered).
@@ -126,7 +148,7 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
                                 "info",
                                 "prompt_answered",
                                 "Запрос ввода обработан",
-                                json!({"cancelled":reply.cancelled}),
+                                json!({"cancelled": reply.cancelled}),
                             )?;
                         }
                         "pause" => {
@@ -155,7 +177,7 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
                     "info",
                     "section_closed",
                     "Раздел закрыт. Код 0 не подтверждает успешность каждого изменения.",
-                    json!({"route":route,"exit_code":exit.code()}),
+                    json!({"route": route, "exit_code": exit.code()}),
                 )?;
                 return Ok(());
             }
@@ -163,158 +185,14 @@ fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> 
         ui.busy("Выполнение раздела Windows", &log.tail, &status(log))?;
     }
 }
-fn native_power(ui: &mut ui::Ui, bundle: &mut Bundle, log: &mut Journal) -> Result<()> {
-    loop {
-        let mut entries = vec![
-            Entry::action(0, "Список схем и активная схема", "list"),
-            Entry::action(
-                1,
-                &format!("Активировать {}", power::EXOVANCE.name),
-                "apply",
-            ),
-            Entry::action(
-                5,
-                &format!("Активировать {}", power::ARSENZA.name),
-                "apply_arsenza",
-            ),
-            Entry::action(2, "Экспортировать активную схему", "export"),
-            Entry::action(3, "Открыть Электропитание Windows", "control"),
-            Entry::action(4, "Back", "back"),
-        ];
-        for (entry, profile) in entries[1..3]
-            .iter_mut()
-            .zip([power::EXOVANCE, power::ARSENZA])
-        {
-            entry.help = model::Help {
-                summary: profile.description.into(),
-                effect: "Сохранить активную схему. Импортировать выбранную схему при первом запуске и активировать её.".into(),
-                r#where: format!("POWER-PLAN/{} · GUID {}", profile.filename, profile.id),
-                recommendation: "Для подтверждения введи ПРИМЕНИТЬ.".into(),
-                ..Default::default()
-            };
-        }
-        let Some(choice) = ui.choose("Схемы питания · Rust", &entries, &status(log))?
-        else {
-            return Ok(());
-        };
-        let result = (|| -> Result<()> {
-            match choice {
-                0 => {
-                    let rows = power::list(&mut power::WindowsPower)?;
-                    let active = power::active(&mut power::WindowsPower)?;
-                    log.event("info", "power_schemes_read", "Прочитан список схем", json!({"active":active.to_string(),"marked_active":rows.iter().filter(|row|row.active).map(|row|row.id.to_string()).collect::<Vec<_>>() }))?;
-                    let text = rows
-                        .iter()
-                        .map(|row| {
-                            format!(
-                                "{} {}\n   {}",
-                                if row.id == active { "●" } else { "○" },
-                                row.name,
-                                row.id
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    ui.text(
-                        "Схемы питания",
-                        &text,
-                        "Только чтение · активная схема отмечена ●",
-                    )?;
-                }
-                1 | 5 => {
-                    let profile = if choice == 1 {
-                        power::EXOVANCE
-                    } else {
-                        power::ARSENZA
-                    };
-                    let prompt = format!(
-                        "Будет активирована {}. Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",
-                        profile.name
-                    );
-                    if ui.input("Подтвердить схему питания", &prompt)?.as_deref()
-                        != Some("ПРИМЕНИТЬ")
-                    {
-                        log.event(
-                            "info",
-                            "power_cancelled",
-                            "Активация схемы отменена",
-                            json!({"guid": profile.id}),
-                        )?;
-                        return Ok(());
-                    }
-                    let source = power::source(bundle.prepare(&log.directory)?, profile)?;
-                    power::activate(&mut power::WindowsPower, &source, profile, log)?;
-                    ui.text(
-                        "Схема применена",
-                        &format!("Windows подтвердила активную схему {}.\nРезервная копия находится в папке журнала: {}", profile.name, log.directory.display()),
-                        &status(log),
-                    )?;
-                }
-                2 => {
-                    if let Some(path) = ui.input(
-                        "Экспорт схемы",
-                        "Полный путь нового .pow файла. Существующий файл не перезаписывается.",
-                    )? {
-                        if path.trim().is_empty() {
-                            return Ok(());
-                        }
-                        let path = PathBuf::from(path);
-                        if path.exists() {
-                            bail!("Файл уже существует; выбери другое имя.");
-                        }
-                        if !path.is_absolute()
-                            || path
-                                .extension()
-                                .and_then(|s| s.to_str())
-                                .is_none_or(|e| !e.eq_ignore_ascii_case("pow"))
-                        {
-                            bail!("Нужен абсолютный путь с расширением .pow");
-                        }
-                        let id = power::active(&mut power::WindowsPower)?;
-                        host::run(
-                            "powercfg.exe",
-                            &[
-                                "/export".into(),
-                                path.to_string_lossy().into_owned(),
-                                id.to_string(),
-                            ],
-                        )?;
-                        if !path.is_file() || path.metadata()?.len() == 0 {
-                            bail!("Файл экспорта не создан");
-                        }
-                        log.event(
-                            "info",
-                            "power_exported",
-                            "Схема экспортирована",
-                            json!({"guid":id.to_string(),"path":path.display().to_string()}),
-                        )?;
-                    }
-                }
-                3 => {
-                    std::process::Command::new(host::system_program("control.exe")?)
-                        .args(["/name", "Microsoft.PowerOptions"])
-                        .spawn()?;
-                }
-                _ => return Ok(()),
-            }
-            Ok(())
-        })();
-        if choice == 4 {
-            return Ok(());
-        }
-        if let Err(error) = result {
-            log.event("error", "power_failed", &format!("{error:#}"), json!({}))?;
-            ui.text("Ошибка схемы питания", &format!("{error:#}"), &status(log))?;
-        }
-    }
-}
+
 fn overview(bundle: &Bundle) -> String {
     let source = bundle.external().map_or_else(
         || "встроены в EXE".to_string(),
         |root| root.display().to_string(),
     );
     let mut text = format!(
-        "Exovance Rust {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n",
+        "Exovance Rust {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust: UAC, FSO, GameBar/Game Mode, HAGS, Win32PrioritySeparation,\nClock Interrupts & Kernel, Services (Safe / Legacy), MMCSS (+ NDIS/NetAdapterCx детектор),\nGPU (NVIDIA/AMD PCI), Сеть (Esports Low-Jitter / Legacy), Power V2A/v2/Arsenza,\nDisplay Highest Hz, лаунчеры Apps и JSON-откат настроек.\nЧерез встроенный PowerShell 5.1 работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
         env!("CARGO_PKG_VERSION"),
         host::windows_x64(),
         host::is_admin()
@@ -325,9 +203,19 @@ fn overview(bundle: &Bundle) -> String {
             bundle.contains("DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"),
         ),
         (
-            "Схема Exovance",
+            "Схема EXOVANCE V2A",
+            bundle.contains("POWER-PLAN/EXOVANCE-V2A.pow")
+                || bundle.contains("Resources/POWER-PLAN/EXOVANCE-V2A.pow"),
+        ),
+        (
+            "Схема Exovance v2",
             bundle.contains("POWER-PLAN/EXOVANCE.pow")
                 || bundle.contains("Resources/POWER-PLAN/EXOVANCE.pow"),
+        ),
+        (
+            "Схема Arsenza v2.3",
+            bundle.contains("POWER-PLAN/arsenza.pow")
+                || bundle.contains("Resources/POWER-PLAN/arsenza.pow"),
         ),
         (
             "NVIDIA Profile Inspector",
@@ -343,6 +231,7 @@ fn overview(bundle: &Bundle) -> String {
     }
     text
 }
+
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
     match run(args) {
@@ -353,6 +242,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
 fn run(mut args: Args) -> Result<u8> {
     if [
         args.demo,
@@ -406,14 +296,27 @@ fn run(mut args: Args) -> Result<u8> {
     }
     let mut ui = ui::Ui::new()?;
     let mut entries = model::catalog();
+    let insert_at = entries.len().saturating_sub(1);
     entries.insert(
-        entries.len() - 1,
-        Entry::action(1000, "Открыть журнал текущего запуска", "__logs"),
+        insert_at,
+        Entry::action(
+            1000,
+            "Откат настроек из резервной копии (JSON)",
+            "__rollback",
+        ),
     );
-    let mut log = if args.demo {
+    entries.insert(
+        insert_at + 1,
+        Entry::action(1001, "Открыть журнал текущего запуска", "__logs"),
+    );
+    let data_root = if args.demo {
         None
     } else {
-        Some(Journal::create(&host::data_root()?)?)
+        Some(host::data_root()?)
+    };
+    let mut log = match data_root.as_deref() {
+        Some(root) => Some(Journal::create(root)?),
+        None => None,
     };
     let mut previous = None;
     loop {
@@ -441,13 +344,21 @@ fn run(mut args: Args) -> Result<u8> {
         if args.demo {
             let text = if route == "__logs" {
                 "В деморежиме журнал на диск не записывается.".into()
+            } else if route == "__rollback" {
+                "В деморежиме откат резервных копий отключён. Запусти EXE от имени администратора."
+                    .into()
             } else {
-                format!("{}\n\nДЕМОРЕЖИМ: выбор этого раздела не запускает PowerShell, утилиты и изменение настроек.\n\n{}",entry.text,entry.help.lines())
+                format!(
+                    "{}\n\nДЕМОРЕЖИМ: выбор этого раздела не запускает PowerShell, утилиты и изменение настроек.\n\n{}",
+                    entry.text,
+                    entry.help.lines()
+                )
             };
             ui.text("Просмотр раздела", &text, &status)?;
             continue;
         }
         let log = log.as_mut().unwrap();
+        let data_dir = data_root.as_deref().unwrap();
         let result = (|| match route {
             "__logs" => {
                 log.event("info", "report_opened", "Открыт журнал", json!({}))?;
@@ -457,10 +368,18 @@ fn run(mut args: Args) -> Result<u8> {
                     .map(|_| ())
                     .map_err(Into::into)
             }
-            "powerPlan" => native_power(&mut ui, &mut bundle, log),
-            _ => {
-                let root = bundle.prepare(&log.directory)?;
-                run_section(&mut ui, root, route, log)
+            "powerPlan" => power::run_power_menu(&mut ui, &mut bundle, log),
+            "gpu" => gpu::run_gpu_menu(&mut ui, data_dir, log),
+            "networkOptimization" => network::run_network_menu(&mut ui, data_dir, log),
+            "apps" => launchers::run_apps_menu(&mut ui, &mut bundle, log),
+            "activateWindows" => launchers::run_activate_windows_menu(&mut ui, &mut bundle, log),
+            other => {
+                if tweaks::handle_route(&mut ui, data_dir, other, log)? {
+                    Ok(())
+                } else {
+                    let root = bundle.prepare(&log.directory)?;
+                    run_section(&mut ui, root, other, log)
+                }
             }
         })();
         if let Err(error) = result {
@@ -468,7 +387,7 @@ fn run(mut args: Args) -> Result<u8> {
                 "error",
                 "section_failed",
                 &format!("{error:#}"),
-                json!({"route":route,"partial_changes_possible":true}),
+                json!({"route": route, "partial_changes_possible": true}),
             )?;
             ui.text(
                 "Ошибка · проверь журнал",
@@ -482,6 +401,7 @@ fn run(mut args: Args) -> Result<u8> {
     }
     Ok(0)
 }
+
 fn status_for(log: &Journal) -> String {
     status(log)
 }

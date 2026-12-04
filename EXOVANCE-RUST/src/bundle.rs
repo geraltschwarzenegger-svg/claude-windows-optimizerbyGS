@@ -13,6 +13,7 @@ macro_rules! resources {
 
 const FILES: &[(&str, &[u8])] = resources![
     "POWER-PLAN/EXOVANCE.pow",
+    "POWER-PLAN/EXOVANCE-V2A.pow",
     "POWER-PLAN/arsenza.pow",
     "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
     "DEVICE-TWEAKER-V2/Exovance-DeviceTweaker-v2.ps1",
