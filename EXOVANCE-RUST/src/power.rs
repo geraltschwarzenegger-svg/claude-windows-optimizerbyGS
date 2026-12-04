@@ -34,9 +34,8 @@ pub const ARSENZA: Profile = Profile {
     filename: "arsenza.pow",
 };
 
-pub const V2A_NAME: &str = "Exovance V2A";
-pub const V2A_DESCRIPTION: &str =
-    "Hybrid Low-Latency Plan (AC: 0% C-states + USB/PCIe No Sleep; DC: Safe Battery)";
+pub const V2A_NAME: &str = "Exovance V3 04.12.2026";
+pub const V2A_DESCRIPTION: &str = "Made in Exovance";
 pub const V2A_FILENAME: &str = "EXOVANCE-V2A.pow";
 
 #[derive(Debug, Clone)]
@@ -247,36 +246,33 @@ pub fn activate_v2a(
     let before = active(runner)?;
     let backup = backup_active_scheme(runner, before, log)?;
 
-    let existing_id = schemes
+    let previous_v2a_ids: Vec<Uuid> = schemes
         .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(V2A_NAME))
-        .map(|s| s.id);
+        .filter(|s| s.name.eq_ignore_ascii_case(V2A_NAME))
+        .map(|s| s.id)
+        .collect();
 
-    let target_id = if let Some(id) = existing_id {
-        id
+    let import_cmd = vec!["/import".into(), source.to_string_lossy().into_owned()];
+    log.event(
+        "info",
+        "power_command_requested",
+        "Импорт схемы EXOVANCE V2A",
+        json!({"arguments": import_cmd}),
+    )?;
+    let import_out = runner.command(&import_cmd)?;
+    log.output(&import_out)?;
+    let target_id = if let Some(scheme) = parse_schemes(&import_out).into_iter().next() {
+        scheme.id
     } else {
-        let import_cmd = vec!["/import".into(), source.to_string_lossy().into_owned()];
-        log.event(
-            "info",
-            "power_command_requested",
-            "Импорт схемы EXOVANCE V2A",
-            json!({"arguments": import_cmd}),
-        )?;
-        let import_out = runner.command(&import_cmd)?;
-        log.output(&import_out)?;
-        if let Some(scheme) = parse_schemes(&import_out).into_iter().next() {
-            scheme.id
-        } else {
-            let after_import = list(runner)?;
-            after_import
-                .iter()
-                .find(|s| {
-                    s.name.eq_ignore_ascii_case(V2A_NAME)
-                        || !schemes.iter().any(|old| old.id == s.id)
-                })
-                .map(|s| s.id)
-                .context("Не удалось определить GUID импортированной схемы V2A")?
-        }
+        let after_import = list(runner)?;
+        after_import
+            .iter()
+            .find(|s| {
+                !schemes.iter().any(|old| old.id == s.id)
+                    || s.name.eq_ignore_ascii_case(V2A_NAME) && !previous_v2a_ids.contains(&s.id)
+            })
+            .map(|s| s.id)
+            .context("Не удалось определить GUID импортированной схемы V2A")?
     };
 
     for command in [
@@ -302,6 +298,12 @@ pub fn activate_v2a(
     if after != target_id {
         bail!("Запрос выполнен, но Windows сообщила другую активную схему: {after}");
     }
+
+    for old_id in previous_v2a_ids {
+        if old_id != target_id {
+            let _ = runner.command(&["/delete".into(), old_id.to_string()]);
+        }
+    }
     check_hiberboot_and_log(log)?;
     log.event(
         "info",
@@ -323,28 +325,40 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
         let mut entries = vec![
             Entry::action(
                 0,
-                "Активировать EXOVANCE V2A (Рекомендовано: 0% C-states / USB-PCIe No Sleep)",
+                "Активировать Exovance V3 04.12.2026 (Pro-Esports: Экран=0 / Сон=0 / ASPM-USB Off)",
                 "apply_v2a",
             ),
-            Entry::action(1, &format!("Активировать {}", EXOVANCE.name), "apply"),
             Entry::action(
-                2,
+                1,
+                "Power Scheme Manager (Все скрытые настройки, аудит и переключатели)",
+                "psm",
+            ),
+            Entry::action(2, &format!("Активировать {}", EXOVANCE.name), "apply"),
+            Entry::action(
+                3,
                 &format!("Активировать {}", ARSENZA.name),
                 "apply_arsenza",
             ),
-            Entry::action(3, "Список схем и активная схема", "list"),
-            Entry::action(4, "Экспортировать активную схему в .pow", "export"),
-            Entry::action(5, "Открыть Электропитание Windows", "control"),
-            Entry::action(6, "Back", "back"),
+            Entry::action(4, "Список схем и активная схема", "list"),
+            Entry::action(5, "Экспортировать активную схему в .pow", "export"),
+            Entry::action(6, "Открыть Электропитание Windows", "control"),
+            Entry::action(7, "Back", "back"),
         ];
         entries[0].help = Help {
-            summary: "Гибридный план электропитания Exovance V2A.".into(),
-            effect: "Сохраняет активную схему, импортирует POWER-PLAN/EXOVANCE-V2A.pow, обновляет описание и активирует план.".into(),
+            summary: "Exovance V3 04.12.2026 (Made in Exovance) — десктопный киберспортивный план.".into(),
+            effect: "Сохраняет текущую схему в журнал, импортирует EXOVANCE-V2A.pow (Экран=0 Никогда, Сон=0, ASPM=0, USB3 LPM=0, IO Coalescing=0, Core Parking=100%, Interrupt Steering=4) на AC и DC.".into(),
             r#where: format!("POWER-PLAN/{V2A_FILENAME} (встроен в EXE)"),
-            recommendation: "Рекомендовано для соревновательных игр: максимальный отклик на AC и безопасные лимиты на DC. Для подтверждения введи ПРИМЕНИТЬ.".into(),
+            recommendation: "Рекомендовано для ПК и соревновательных игр. Для подтверждения введи ПРИМЕНИТЬ.".into(),
             ..Default::default()
         };
-        for (entry, profile) in entries[1..3].iter_mut().zip([EXOVANCE, ARSENZA]) {
+        entries[1].help = Help {
+            summary: "Встроенный нативный Power Scheme Manager на powrprof.dll.".into(),
+            effect: "Аудит активной схемы против эталона Pro-Esports, исправление отклонений в 1 клик, переключатели IDLEDISABLE / Interrupt Steering и просмотр/редактирование всех скрытых параметров Windows.".into(),
+            r#where: "Win32 powrprof.dll + HKLM PowerSettings (бэкап JSON при раскрытии скрытых)".into(),
+            recommendation: "Откройте после активации схемы или для проверки любой существующей схемы Windows.".into(),
+            ..Default::default()
+        };
+        for (entry, profile) in entries[2..4].iter_mut().zip([EXOVANCE, ARSENZA]) {
             entry.help = Help {
                 summary: profile.description.into(),
                 effect: "Сохранить активную схему. Импортировать выбранную схему при первом запуске и активировать её.".into(),
@@ -358,7 +372,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
         else {
             return Ok(());
         };
-        if choice == 6 {
+        if choice == 7 {
             return Ok(());
         }
 
@@ -366,7 +380,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
             match choice {
                 0 => {
                     let prompt = format!(
-                        "Будет активирована схема {V2A_NAME}. Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения."
+                        "Будет активирована свежая схема {V2A_NAME} (Pro-Esports Desktop). Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения."
                     );
                     if ui.input("Подтвердить EXOVANCE V2A", &prompt)?.as_deref()
                         != Some("ПРИМЕНИТЬ")
@@ -382,7 +396,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                     let src = source_file(bundle.prepare(&log.directory)?, V2A_FILENAME)?;
                     activate_v2a(&mut WindowsPower, &src, log)?;
                     ui.text(
-                        "Схема применена",
+                        "Схема Exovance V3 04.12.2026 применена",
                         &format!(
                             "Windows подтвердила активную схему {V2A_NAME}.\nРезервная копия находится в папке журнала: {}",
                             log.directory.display()
@@ -390,8 +404,11 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                         &status,
                     )?;
                 }
-                1 | 2 => {
-                    let profile = if choice == 1 { EXOVANCE } else { ARSENZA };
+                1 => {
+                    crate::power_manager::run_power_manager_menu(ui, log)?;
+                }
+                2 | 3 => {
+                    let profile = if choice == 2 { EXOVANCE } else { ARSENZA };
                     let prompt = format!(
                         "Будет активирована {}. Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",
                         profile.name
@@ -419,7 +436,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                         &status,
                     )?;
                 }
-                3 => {
+                4 => {
                     let rows = list(&mut WindowsPower)?;
                     let current = active(&mut WindowsPower)?;
                     log.event(
@@ -456,7 +473,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                         "Только чтение · активная схема отмечена ●",
                     )?;
                 }
-                4 => {
+                5 => {
                     if let Some(path) = ui.input(
                         "Экспорт схемы",
                         "Полный путь нового .pow файла. Существующий файл не перезаписывается.",
@@ -496,7 +513,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                         )?;
                     }
                 }
-                5 => {
+                6 => {
                     std::process::Command::new(host::system_program("control.exe")?)
                         .args(["/name", "Microsoft.PowerOptions"])
                         .spawn()?;

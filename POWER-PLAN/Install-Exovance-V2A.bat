@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title Install Exovance V2A Power Plan
+title Install Exovance V3 04.12.2026 Power Plan
 
 net session >nul 2>&1
 if errorlevel 1 (
@@ -22,7 +22,7 @@ if not exist "%EXOVANCE_POW%" (
 )
 
 echo Importing EXOVANCE-V2A.pow...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $pow=$env:EXOVANCE_POW; $dir=$env:EXOVANCE_DIR; $act=(& powercfg /getactivescheme | Out-String); if($act -notmatch '([0-9a-fA-F-]{36})'){throw 'Cannot detect active scheme'}; $old=$matches[1]; $bak=Join-Path $dir ('backup-before-v2a-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.pow'); & powercfg /export $bak $old | Out-Null; if($LASTEXITCODE -ne 0){throw 'Backup export failed'}; Write-Host ('[OK] Backup: '+$bak) -ForegroundColor Green; $imp=(& powercfg /import $pow | Out-String); if($LASTEXITCODE -ne 0 -or $imp -notmatch '([0-9a-fA-F-]{36})'){throw ('Import failed: '+$imp)}; $guid=$matches[1]; & powercfg /changename $guid 'Exovance V2A' 'Hybrid Low-Latency Plan (AC: 420Hz + 4K/8K USB + P-Core Priority + ASPM Off; DC: Safe Battery)' | Out-Null; & powercfg /setactive $guid | Out-Null; if($LASTEXITCODE -ne 0){throw 'SetActive failed'}; $ver=(& powercfg /getactivescheme | Out-String); if($ver -notmatch [regex]::Escape($guid)){throw ('Verify failed: '+$ver)}; Write-Host ('[OK] Exovance V2A ACTIVE: '+$guid) -ForegroundColor Cyan; Write-Host ('Rollback command: powercfg /setactive '+$old)"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $pow=$env:EXOVANCE_POW; $dir=$env:EXOVANCE_DIR; $act=(& powercfg /getactivescheme | Out-String); if($act -notmatch '([0-9a-fA-F-]{36})'){throw 'Cannot detect active scheme'}; $old=$matches[1]; $bak=Join-Path $dir ('backup-before-exovance-v3-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.pow'); & powercfg /export $bak $old | Out-Null; if($LASTEXITCODE -ne 0){throw 'Backup export failed'}; Write-Host ('[OK] Backup: '+$bak) -ForegroundColor Green; $imp=(& powercfg /import $pow | Out-String); if($LASTEXITCODE -ne 0 -or $imp -notmatch '([0-9a-fA-F-]{36})'){throw ('Import failed: '+$imp)}; $guid=$matches[1]; & powercfg /changename $guid 'Exovance V3 04.12.2026' 'Made in Exovance' | Out-Null; & powercfg /setactive $guid | Out-Null; if($LASTEXITCODE -ne 0){throw 'SetActive failed'}; $ver=(& powercfg /getactivescheme | Out-String); if($ver -notmatch [regex]::Escape($guid)){throw ('Verify failed: '+$ver)}; Write-Host ('[OK] Exovance V3 04.12.2026 ACTIVE: '+$guid) -ForegroundColor Cyan; Write-Host ('Rollback command: powercfg /setactive '+$old)"
 if errorlevel 1 (
     echo.
     echo [FAILED] Installation returned an error.

@@ -8,6 +8,7 @@ mod launchers;
 mod model;
 mod network;
 mod power;
+mod power_manager;
 mod registry;
 mod tweaks;
 mod ui;

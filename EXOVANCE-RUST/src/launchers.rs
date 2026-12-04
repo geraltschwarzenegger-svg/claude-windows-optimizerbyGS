@@ -498,7 +498,7 @@ pub fn run_apps_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Res
             Entry::action(4, "HIDUSBF", "hidusbf"),
             Entry::action(5, "7-Zip", "7zip"),
             Entry::action(6, "Chrome", "chrome"),
-            Entry::action(7, "Power Scheme Manager", "psm"),
+            Entry::action(7, "Power Scheme Manager (Нативный движок)", "psm"),
             Entry::action(8, "PresentMon CSV Plotter", "pmcsvp"),
             Entry::action(9, "Display: Set Highest Refresh Rate (Native Win32)", "hz"),
             Entry::action(10, "Back", "back"),
@@ -566,16 +566,7 @@ pub fn run_apps_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Res
                 log,
             )
             .map(Some),
-            7 => spawn_exe(
-                root,
-                "Power Scheme Manager",
-                "Resources/POWER-SCHEME-MANAGER/POWER-SCHEME-MANAGER.exe",
-                &[],
-                None,
-                false,
-                log,
-            )
-            .map(Some),
+            7 => crate::power_manager::run_power_manager_menu(ui, log).map(|()| None),
             8 => spawn_exe(
                 root,
                 "PresentMon CSV Plotter",
