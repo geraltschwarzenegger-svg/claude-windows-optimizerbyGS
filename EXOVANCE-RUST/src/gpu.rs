@@ -585,23 +585,6 @@ fn apply_gpu_action(
     let action_label = if optimize { "Optimize" } else { "Revert" };
     let title = format!("{action_label} {} GPU ({})", vendor.label(), target.name);
     let ops = build_gpu_ops(vendor, optimize, &target.class_subkey)?;
-    let prompt = format!(
-        "Видеоадаптер: {}\nPnP ID: {}\nКлюч: HKLM\\{}\nОпераций: {}\nРезервная копия JSON: {}\n\nВведи ПРИМЕНИТЬ для продолжения.",
-        target.name,
-        target.instance_id,
-        target.class_subkey,
-        ops.len(),
-        log.directory.display()
-    );
-    if ui.input(&title, &prompt)?.as_deref() != Some("ПРИМЕНИТЬ") {
-        log.event(
-            "info",
-            "gpu_cancelled",
-            "Действие GPU отменено пользователем",
-            json!({"vendor": vendor.label(), "optimize": optimize}),
-        )?;
-        return Ok(());
-    }
 
     // Re-verify target right before writing in case a driver update changed the class slot.
     let verified = discover_gpu_targets(

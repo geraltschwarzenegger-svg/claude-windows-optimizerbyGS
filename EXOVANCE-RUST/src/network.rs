@@ -572,39 +572,6 @@ fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Resu
 
     let ops = build_network_ops(&adapters, mode);
     let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
-    let adapter_lines = adapters
-        .iter()
-        .map(|a| {
-            format!(
-                "- {} [{} | {}] (HKLM\\{})",
-                a.driver_desc,
-                a.driver_stack.label(),
-                if a.service.is_empty() {
-                    "no-svc"
-                } else {
-                    &a.service
-                },
-                a.class_subkey
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let prompt = format!(
-        "Режим: {}\nАдаптеры:\n{}\nОпераций реестра: {}\nРезервная копия JSON: {}\n\nВведи ПРИМЕНИТЬ для продолжения.",
-        mode.title(),
-        adapter_lines,
-        ops.len(),
-        log.directory.display()
-    );
-    if ui.input(mode.title(), &prompt)?.as_deref() != Some("ПРИМЕНИТЬ") {
-        log.event(
-            "info",
-            "network_cancelled",
-            "Операция сети отменена пользователем",
-            json!({"mode": mode.title()}),
-        )?;
-        return Ok(());
-    }
 
     let report = apply_with_backup(&mut store, mode.title(), &ops, Some(&log.directory))?;
     let mut summary = format_apply_summary(&report);

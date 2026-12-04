@@ -348,7 +348,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
             summary: "Exovance V3 04.12.2026 (Made in Exovance) — десктопный киберспортивный план.".into(),
             effect: "Сохраняет текущую схему в журнал, импортирует EXOVANCE-V2A.pow (Экран=0 Никогда, Сон=0, ASPM=0, USB3 LPM=0, IO Coalescing=0, Core Parking=100%, Interrupt Steering=4) на AC и DC.".into(),
             r#where: format!("POWER-PLAN/{V2A_FILENAME} (встроен в EXE)"),
-            recommendation: "Рекомендовано для ПК и соревновательных игр. Для подтверждения введи ПРИМЕНИТЬ.".into(),
+            recommendation: "Рекомендовано для ПК и соревновательных игр. Нажми Enter для мгновенной активации (бэкап создаётся автоматически).".into(),
             ..Default::default()
         };
         entries[1].help = Help {
@@ -363,7 +363,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                 summary: profile.description.into(),
                 effect: "Сохранить активную схему. Импортировать выбранную схему при первом запуске и активировать её.".into(),
                 r#where: format!("POWER-PLAN/{} · GUID {}", profile.filename, profile.id),
-                recommendation: "Для подтверждения введи ПРИМЕНИТЬ.".into(),
+                recommendation: "Нажми Enter для мгновенной активации (резервная копия сохранится автоматически).".into(),
                 ..Default::default()
             };
         }
@@ -379,20 +379,6 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
         let result = (|| -> Result<()> {
             match choice {
                 0 => {
-                    let prompt = format!(
-                        "Будет активирована свежая схема {V2A_NAME} (Pro-Esports Desktop). Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения."
-                    );
-                    if ui.input("Подтвердить EXOVANCE V2A", &prompt)?.as_deref()
-                        != Some("ПРИМЕНИТЬ")
-                    {
-                        log.event(
-                            "info",
-                            "power_cancelled",
-                            "Активация EXOVANCE V2A отменена",
-                            json!({}),
-                        )?;
-                        return Ok(());
-                    }
                     let src = source_file(bundle.prepare(&log.directory)?, V2A_FILENAME)?;
                     activate_v2a(&mut WindowsPower, &src, log)?;
                     ui.text(
@@ -409,21 +395,6 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                 }
                 2 | 3 => {
                     let profile = if choice == 2 { EXOVANCE } else { ARSENZA };
-                    let prompt = format!(
-                        "Будет активирована {}. Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",
-                        profile.name
-                    );
-                    if ui.input("Подтвердить схему питания", &prompt)?.as_deref()
-                        != Some("ПРИМЕНИТЬ")
-                    {
-                        log.event(
-                            "info",
-                            "power_cancelled",
-                            "Активация схемы отменена",
-                            json!({"guid": profile.id}),
-                        )?;
-                        return Ok(());
-                    }
                     let src = source_file(bundle.prepare(&log.directory)?, profile.filename)?;
                     activate(&mut WindowsPower, &src, profile, log)?;
                     ui.text(

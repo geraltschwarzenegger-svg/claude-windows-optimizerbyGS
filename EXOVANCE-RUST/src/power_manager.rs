@@ -1445,9 +1445,6 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
         if choice == 7 {
             return Ok(());
         }
-        if choice == 6 {
-            return Ok(());
-        }
 
         let res: Result<()> = (|| {
             match choice {
@@ -1471,32 +1468,10 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
                         )?;
                         return Ok(());
                     }
-                    let preview = items
-                        .iter()
-                        .filter(|i| !i.ok)
-                        .take(12)
-                        .map(|i| {
-                            format!(
-                                "- {} (AC={:?}, DC={:?} -> {})",
-                                i.expectation, i.ac, i.dc, i.expected_label
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let prompt = format!(
-                        "Схема: {scheme_name} ({scheme})\nОтклонений для исправления (AC + DC): {bad_count}\n\n{preview}\n\nВведи ПРИМЕНИТЬ для записи."
-                    );
-                    if ui
-                        .input("Применить Pro-Esports настройки", &prompt)?
-                        .as_deref()
-                        != Some("ПРИМЕНИТЬ")
-                    {
-                        return Ok(());
-                    }
                     let count = apply_esports_baseline(&mut backend, scheme, log)?;
                     ui.text(
                         "Pro-Esports настройки применены",
-                        &format!("Обновлено параметров: {count}\nАктивная схема обновлена через PowerSetActiveScheme."),
+                        &format!("Схема: {scheme_name}\nОбновлено параметров: {count}\nАктивная схема обновлена через PowerSetActiveScheme."),
                         "Готово",
                     )?;
                 }
@@ -1582,16 +1557,6 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
                     )?;
                 }
                 6 => {
-                    if ui
-                        .input(
-                            "Показать все скрытые настройки",
-                            "Запишет Attributes=2 во все ключи HKLM\\...\\PowerSettings с автоматическим JSON-бэкапом (откат через Восстановление).\n\nВведи ПРИМЕНИТЬ для продолжения.",
-                        )?
-                        .as_deref()
-                        != Some("ПРИМЕНИТЬ")
-                    {
-                        return Ok(());
-                    }
                     let mut store = WindowsRegistry::new();
                     let backup_dir = log.directory.clone();
                     let report = unhide_all_power_settings(&mut store, &backup_dir, log)?;

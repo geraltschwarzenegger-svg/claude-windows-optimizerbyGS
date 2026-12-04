@@ -64,6 +64,8 @@ struct Args {
     width: u16,
     #[arg(long, default_value_t = 36)]
     height: u16,
+    #[arg(long, hide = true)]
+    elevated_attempt: bool,
 }
 
 fn status(log: &Journal) -> String {
@@ -204,7 +206,7 @@ fn overview(bundle: &Bundle) -> String {
             bundle.contains("DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"),
         ),
         (
-            "Схема EXOVANCE V2A",
+            "Схема Exovance V3 04.12.2026",
             bundle.contains("POWER-PLAN/EXOVANCE-V2A.pow")
                 || bundle.contains("Resources/POWER-PLAN/EXOVANCE-V2A.pow"),
         ),
@@ -291,7 +293,10 @@ fn run(mut args: Args) -> Result<u8> {
     if !args.demo {
         host::require_windows()?;
         if !host::is_admin() {
-            // A normal double-click opens a usable read-only preview instead of closing a console.
+            if !args.elevated_attempt && host::relaunch_as_admin().unwrap_or(false) {
+                return Ok(0);
+            }
+            // Fall back to read-only preview if UAC was declined.
             args.demo = true;
         }
     }
@@ -350,7 +355,7 @@ fn run(mut args: Args) -> Result<u8> {
                     .into()
             } else {
                 format!(
-                    "{}\n\nДЕМОРЕЖИМ: выбор этого раздела не запускает PowerShell, утилиты и изменение настроек.\n\n{}",
+                    "{}\n\nДЕМОРЕЖИМ (нет прав Администратора): выбор этого раздела не изменяет настройки.\nПерезапусти EXE и нажми «Да» в окне UAC (или «Запуск от имени администратора»).\n\n{}",
                     entry.text,
                     entry.help.lines()
                 )

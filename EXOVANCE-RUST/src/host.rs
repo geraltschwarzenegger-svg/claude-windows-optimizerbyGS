@@ -102,6 +102,96 @@ pub fn is_admin() -> bool {
 pub fn is_admin() -> bool {
     false
 }
+
+#[cfg(windows)]
+fn quote_win_arg(arg: &std::ffi::OsStr) -> String {
+    let s = arg.to_string_lossy();
+    if s.is_empty() || s.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        let mut out = String::from('"');
+        let mut backslashes = 0usize;
+        for c in s.chars() {
+            if c == '\\' {
+                backslashes += 1;
+            } else if c == '"' {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            } else {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(c);
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        out
+    } else {
+        s.into_owned()
+    }
+}
+
+#[cfg(windows)]
+pub fn relaunch_as_admin() -> Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let exe = std::env::current_exe().context("current_exe")?;
+    let mut params = std::env::args_os()
+        .skip(1)
+        .map(|a| quote_win_arg(&a))
+        .collect::<Vec<_>>();
+    params.push("--elevated-attempt".to_string());
+    let params_str = params.join(" ");
+
+    let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let op = to_wide(std::ffi::OsStr::new("runas"));
+    let file = to_wide(exe.as_os_str());
+    let args = to_wide(std::ffi::OsStr::new(&params_str));
+
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            args.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    Ok(ret as isize > 32)
+}
+
+#[cfg(not(windows))]
+pub fn relaunch_as_admin() -> Result<bool> {
+    Ok(false)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::quote_win_arg;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn quotes_paths_with_spaces_and_quotes() {
+        assert_eq!(quote_win_arg(OsStr::new("plain")), "plain");
+        assert_eq!(
+            quote_win_arg(OsStr::new(r"C:\My Folder\Exovance.exe")),
+            r#""C:\My Folder\Exovance.exe""#
+        );
+        assert_eq!(
+            quote_win_arg(OsStr::new(r#"a "b" c\"#)),
+            r#""a \"b\" c\\""#
+        );
+    }
+}
 #[cfg(windows)]
 fn decode(bytes: &[u8]) -> String {
     use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP};
