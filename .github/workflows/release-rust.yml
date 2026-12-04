@@ -44,12 +44,11 @@ jobs:
       - name: Validate all PowerShell actions without applying settings
         shell: powershell
         run: |
-          ../tests/Test-V2.ps1
-          ../tests/Test-Menu.ps1
-          ../tests/Test-GpuRegistry.ps1
-          ../tests/Test-DeviceTweakerV2.ps1
-          ../tests/Test-DeviceTweakerUI.ps1
-          ../tests/Test-DeviceLogs.ps1
+          # Windows PowerShell keeps Add-Type definitions for the life of its process.
+          foreach ($suite in @('Test-V2', 'Test-Menu', 'Test-GpuRegistry', 'Test-DeviceTweakerV2', 'Test-DeviceTweakerUI', 'Test-DeviceLogs')) {
+            & powershell.exe -NoProfile -NonInteractive -File "../tests/$suite.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "$suite failed with exit code $LASTEXITCODE" }
+          }
       - name: Check Rust formatting
         run: cargo fmt --check
       - name: Check Rust code
