@@ -149,9 +149,8 @@ pub fn relaunch_as_admin() -> Result<bool> {
     params.push("--elevated-attempt".to_string());
     let params_str = params.join(" ");
 
-    let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    };
+    let to_wide =
+        |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
     let op = to_wide(std::ffi::OsStr::new("runas"));
     let file = to_wide(exe.as_os_str());
     let args = to_wide(std::ffi::OsStr::new(&params_str));
@@ -186,10 +185,7 @@ mod tests {
             quote_win_arg(OsStr::new(r"C:\My Folder\Exovance.exe")),
             r#""C:\My Folder\Exovance.exe""#
         );
-        assert_eq!(
-            quote_win_arg(OsStr::new(r#"a "b" c\"#)),
-            r#""a \"b\" c\\""#
-        );
+        assert_eq!(quote_win_arg(OsStr::new(r#"a "b" c\"#)), r#""a \"b\" c\\""#);
     }
 }
 #[cfg(windows)]
