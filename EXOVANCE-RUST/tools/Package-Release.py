@@ -65,7 +65,7 @@ if args.with_resources:
         if not name:
             continue
         include = name.startswith(('DEVICE-TWEAKER-V2/', 'Resources/NVIDIA-PROFILE-INSPECTOR/'))
-        include |= name in ('POWER-PLAN/EXOVANCE.pow', 'DEVICE-TWEAKER/RUN-DEVICE-TWEAKER.bat', 'DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1', 'DEVICE-TWEAKER/pci.ids')
+        include |= name in ('POWER-PLAN/EXOVANCE.pow', 'POWER-PLAN/arsenza.pow', 'DEVICE-TWEAKER/RUN-DEVICE-TWEAKER.bat', 'DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1', 'DEVICE-TWEAKER/pci.ids')
         if include:
             if any(part in ('logs', '.device-tweaker-typecache') for part in Path(name).parts) or name.endswith(('_backup.json', '.cfg')):
                 raise SystemExit('Private runtime state selected: ' + name)

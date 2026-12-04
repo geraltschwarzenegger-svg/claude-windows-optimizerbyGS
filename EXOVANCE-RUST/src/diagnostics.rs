@@ -24,6 +24,10 @@ pub fn collect(bundle: &Bundle, runner: &mut impl PowerCommand) -> Value {
             ][..],
         ),
         (
+            power::ARSENZA.name,
+            &["Resources/POWER-PLAN/arsenza.pow", "POWER-PLAN/arsenza.pow"][..],
+        ),
+        (
             "Device Tweaker v2",
             &["DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"][..],
         ),
@@ -152,6 +156,12 @@ mod tests {
         assert_eq!(runner.calls, ["/list", "/getactivescheme"]);
         assert_eq!(report["power"]["active_guid"], GUID);
         assert_eq!(report["power"]["schemes"][0]["name"], "Exovance v2");
+        assert!(report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|resource| resource["name"] == "Exovance v2.3 (Arsenza)"
+                && resource["present"] == true));
         assert_eq!(report["schema_version"], 1);
         assert!(report["power"]["errors"].as_array().unwrap().is_empty());
     }

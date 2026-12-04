@@ -86,7 +86,7 @@ jobs:
                 -not $diagnostics.power.active_guid -or $diagnostics.power.errors.Count -gt 0) {
               throw "Standalone diagnostics failed: $($diagnostics | ConvertTo-Json -Depth 5 -Compress)"
             }
-            foreach ($name in @('Exovance power plan', 'Device Tweaker v2', 'NVIDIA Profile Inspector')) {
+            foreach ($name in @('Exovance power plan', 'Exovance v2.3 (Arsenza)', 'Device Tweaker v2', 'NVIDIA Profile Inspector')) {
               if (-not ($diagnostics.resources | Where-Object { $_.name -eq $name -and $_.present })) {
                 throw "Missing embedded resource in diagnostics: $name"
               }

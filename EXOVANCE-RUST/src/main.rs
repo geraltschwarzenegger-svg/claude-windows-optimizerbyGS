@@ -167,12 +167,32 @@ fn native_power(ui: &mut ui::Ui, bundle: &mut Bundle, log: &mut Journal) -> Resu
     loop {
         let mut entries = vec![
             Entry::action(0, "Список схем и активная схема", "list"),
-            Entry::action(1, "Импортировать и активировать Exovance v2", "apply"),
+            Entry::action(
+                1,
+                &format!("Активировать {}", power::EXOVANCE.name),
+                "apply",
+            ),
+            Entry::action(
+                5,
+                &format!("Активировать {}", power::ARSENZA.name),
+                "apply_arsenza",
+            ),
             Entry::action(2, "Экспортировать активную схему", "export"),
             Entry::action(3, "Открыть Электропитание Windows", "control"),
             Entry::action(4, "Back", "back"),
         ];
-        entries[1].help=model::Help{summary:"Схема Exovance из комплекта проекта.".into(),effect:"Создать резервную копию активной схемы; импортировать Exovance, если её ещё нет, обновить подпись и активировать.".into(),r#where:format!("POWER-PLAN/EXOVANCE.pow · GUID {}",power::EXOVANCE_GUID),recommendation:"Текущая схема экспортируется до изменения. Для подтверждения введи ПРИМЕНИТЬ.".into(),..Default::default()};
+        for (entry, profile) in entries[1..3]
+            .iter_mut()
+            .zip([power::EXOVANCE, power::ARSENZA])
+        {
+            entry.help = model::Help {
+                summary: profile.description.into(),
+                effect: "Сохранить активную схему. Импортировать выбранную схему при первом запуске и активировать её.".into(),
+                r#where: format!("POWER-PLAN/{} · GUID {}", profile.filename, profile.id),
+                recommendation: "Для подтверждения введи ПРИМЕНИТЬ.".into(),
+                ..Default::default()
+            };
+        }
         let Some(choice) = ui.choose("Схемы питания · Rust", &entries, &status(log))?
         else {
             return Ok(());
@@ -201,9 +221,16 @@ fn native_power(ui: &mut ui::Ui, bundle: &mut Bundle, log: &mut Journal) -> Resu
                         "Только чтение · активная схема отмечена ●",
                     )?;
                 }
-                1 => {
-                    let source = power::source(bundle.prepare(&log.directory)?)?;
-                    let prompt=format!("Источник: {}\n\nБудет активирована Exovance v2. Прежняя активная схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",source.display());
+                1 | 5 => {
+                    let profile = if choice == 1 {
+                        power::EXOVANCE
+                    } else {
+                        power::ARSENZA
+                    };
+                    let prompt = format!(
+                        "Будет активирована {}. Прежняя схема сохранится в папке журнала как power-before-<ID>.pow.\n\nВведи ПРИМЕНИТЬ для продолжения.",
+                        profile.name
+                    );
                     if ui.input("Подтвердить схему питания", &prompt)?.as_deref()
                         != Some("ПРИМЕНИТЬ")
                     {
@@ -211,12 +238,17 @@ fn native_power(ui: &mut ui::Ui, bundle: &mut Bundle, log: &mut Journal) -> Resu
                             "info",
                             "power_cancelled",
                             "Активация схемы отменена",
-                            json!({}),
+                            json!({"guid": profile.id}),
                         )?;
                         return Ok(());
                     }
-                    power::activate_exovance(&mut power::WindowsPower, &source, log)?;
-                    ui.text("Схема применена",&format!("Windows подтвердила активную Exovance v2.\nРезервная копия находится в папке журнала: {}",log.directory.display()),&status(log))?;
+                    let source = power::source(bundle.prepare(&log.directory)?, profile)?;
+                    power::activate(&mut power::WindowsPower, &source, profile, log)?;
+                    ui.text(
+                        "Схема применена",
+                        &format!("Windows подтвердила активную схему {}.\nРезервная копия находится в папке журнала: {}", profile.name, log.directory.display()),
+                        &status(log),
+                    )?;
                 }
                 2 => {
                     if let Some(path) = ui.input(

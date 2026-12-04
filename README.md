@@ -24,9 +24,9 @@
 
 ## Скачать Rust Preview
 
-Скачай `Exovance.exe` для Windows x64 и запусти его. В EXE уже встроены схема питания, Device Tweaker v2 и NVIDIA Profile Inspector. Обычный запуск открывает просмотр. Для применения настроек запусти EXE из терминала администратора.
+Скачай `Exovance.exe` для Windows x64 и запусти его. В EXE уже встроены схемы питания Exovance v2 и Exovance v2.3 (Arsenza), Device Tweaker v2 и NVIDIA Profile Inspector. Обычный запуск открывает просмотр. Для применения настроек запусти EXE из терминала администратора.
 
-[**Скачать Exovance.exe**](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.1.4-preview.1/Exovance.exe) · [SHA256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.1.4-preview.1/Exovance.exe.sha256) · [Все выпуски](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases)
+[**Скачать Exovance.exe**](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.1.5-preview.1/Exovance.exe) · [SHA256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.1.5-preview.1/Exovance.exe.sha256) · [Все выпуски](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases)
 
 ZIP со структурой папок тоже доступен. Для работы с файлами из распакованного комплекта и своими внешними утилитами запусти `Exovance.exe --root .` из папки комплекта. [ZIP](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/raw/refs/heads/main/Exovance-Rust-Windows-x64.zip) · [Документация Rust](EXOVANCE-RUST/)
 

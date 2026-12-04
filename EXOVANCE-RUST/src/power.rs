@@ -4,9 +4,28 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const EXOVANCE_GUID: &str = "8b24b027-1dee-4c65-8f35-5d5d91e51d87";
-pub const NAME: &str = "Exovance v2";
-pub const DESCRIPTION: &str = "Made by Exovance";
+#[derive(Clone, Copy)]
+pub struct Profile {
+    pub id: Uuid,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub filename: &'static str,
+}
+
+pub const EXOVANCE: Profile = Profile {
+    id: uuid::uuid!("8b24b027-1dee-4c65-8f35-5d5d91e51d87"),
+    name: "Exovance v2",
+    description: "Made by Exovance",
+    filename: "EXOVANCE.pow",
+};
+
+pub const ARSENZA: Profile = Profile {
+    id: uuid::uuid!("0d59a286-e653-4dbc-9ecc-b463350b57b1"),
+    name: "Exovance v2.3 (Arsenza)",
+    description: "Based on arsenza's low latency (/@arsenza/)",
+    filename: "arsenza.pow",
+};
+
 #[derive(Debug, Clone)]
 pub struct Scheme {
     pub id: Uuid,
@@ -92,30 +111,32 @@ pub fn list(runner: &mut impl PowerCommand) -> Result<Vec<Scheme>> {
 pub fn active(runner: &mut impl PowerCommand) -> Result<Uuid> {
     runner.active_scheme()
 }
-pub fn activation_plan(existing: bool, source: &Path, id: Uuid) -> Vec<Vec<String>> {
+fn activation_plan(existing: bool, source: &Path, profile: Profile) -> Vec<Vec<String>> {
+    let id = profile.id.to_string();
     let mut commands = Vec::new();
     if !existing {
         commands.push(vec![
             "/import".into(),
             source.to_string_lossy().into_owned(),
-            id.to_string(),
+            id.clone(),
         ]);
     }
     commands.push(vec![
         "/changename".into(),
-        id.to_string(),
-        NAME.into(),
-        DESCRIPTION.into(),
+        id.clone(),
+        profile.name.into(),
+        profile.description.into(),
     ]);
-    commands.push(vec!["/setactive".into(), id.to_string()]);
+    commands.push(vec!["/setactive".into(), id]);
     commands
 }
-pub fn activate_exovance(
+pub fn activate(
     runner: &mut impl PowerCommand,
     source: &Path,
+    profile: Profile,
     log: &mut Journal,
 ) -> Result<()> {
-    let id = Uuid::parse_str(EXOVANCE_GUID)?;
+    let id = profile.id;
     let schemes = list(runner)?;
     let before = active(runner)?;
     let backup = log
@@ -136,7 +157,7 @@ pub fn activate_exovance(
     if !backup.is_file() || backup.metadata()?.len() == 0 {
         bail!("Резервная копия схемы не создана; импорт и активация отменены.");
     }
-    for command in activation_plan(schemes.iter().any(|s| s.id == id), source, id) {
+    for command in activation_plan(schemes.iter().any(|s| s.id == id), source, profile) {
         log.event(
             "info",
             "power_command_requested",
@@ -153,17 +174,14 @@ pub fn activate_exovance(
     log.event(
         "info",
         "power_active_verified",
-        "Windows подтвердила активную схему Exovance v2",
+        &format!("Windows подтвердила активную схему {}", profile.name),
         json!({"before":before,"after":after,"backup":backup.display().to_string()}),
     )?;
     Ok(())
 }
-pub fn source(root: &Path) -> Result<PathBuf> {
-    host::resolve_resource(
-        root,
-        "Resources/POWER-PLAN/EXOVANCE.pow",
-        Some("POWER-PLAN/EXOVANCE.pow"),
-    )
+pub fn source(root: &Path, profile: Profile) -> Result<PathBuf> {
+    let relative = format!("POWER-PLAN/{}", profile.filename);
+    host::resolve_resource(root, &format!("Resources/{relative}"), Some(&relative))
 }
 
 #[cfg(test)]
@@ -184,24 +202,44 @@ mod tests {
     }
     #[test]
     fn existing_scheme_updates_description_without_reimporting_settings() {
-        let plan = activation_plan(
-            true,
-            Path::new("test.pow"),
-            Uuid::parse_str(EXOVANCE_GUID).unwrap(),
-        );
+        let plan = activation_plan(true, Path::new("test.pow"), EXOVANCE);
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0][0], "/changename");
-        assert_eq!(plan[0][3], DESCRIPTION);
+        assert_eq!(plan[0][3], EXOVANCE.description);
     }
     #[test]
     fn path_with_spaces_and_shell_metacharacters_is_a_single_argument() {
         let source = Path::new("C:/Мой каталог/a & b.pow");
-        let plan = activation_plan(false, source, Uuid::parse_str(EXOVANCE_GUID).unwrap());
+        let plan = activation_plan(false, source, EXOVANCE);
         assert_eq!(
             plan[0],
-            vec!["/import", source.to_str().unwrap(), EXOVANCE_GUID]
+            vec![
+                "/import",
+                source.to_str().unwrap(),
+                &EXOVANCE.id.to_string()
+            ]
         );
     }
+    #[test]
+    fn arsenza_import_uses_its_own_guid_and_keeps_attribution() {
+        let path = Path::new("arsenza.pow");
+        let plans = activation_plan(false, path, ARSENZA);
+        let id = ARSENZA.id.to_string();
+        assert_ne!(ARSENZA.id, EXOVANCE.id);
+        assert_eq!(plans[0], ["/import", "arsenza.pow", &id]);
+        assert_eq!(
+            plans[1],
+            [
+                "/changename",
+                &id,
+                "Exovance v2.3 (Arsenza)",
+                ARSENZA.description
+            ]
+        );
+        assert_eq!(plans[2], ["/setactive", &id]);
+        assert!(ARSENZA.description.contains("/@arsenza/"));
+    }
+
     #[test]
     fn failed_backup_never_reaches_import_or_activation() {
         struct FailBackup {
@@ -211,7 +249,7 @@ mod tests {
             fn command(&mut self, args: &[String]) -> Result<String> {
                 match args[0].as_str() {
                     "/list" | "/getactivescheme" => {
-                        Ok(format!("GUID: {EXOVANCE_GUID} (Exovance) *"))
+                        Ok(format!("GUID: {} (Exovance) *", EXOVANCE.id))
                     }
                     "/export" => bail!("Simulated disk failure"),
                     _ => {
@@ -224,7 +262,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("exovance-test-{}", Uuid::new_v4()));
         let mut log = Journal::create(&root).unwrap();
         let mut runner = FailBackup { writes: 0 };
-        assert!(activate_exovance(&mut runner, Path::new("fake.pow"), &mut log).is_err());
+        for profile in [EXOVANCE, ARSENZA] {
+            assert!(activate(&mut runner, Path::new("fake.pow"), profile, &mut log).is_err());
+        }
         assert_eq!(runner.writes, 0);
         drop(log);
         std::fs::remove_dir_all(root).unwrap();
