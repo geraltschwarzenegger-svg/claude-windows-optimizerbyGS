@@ -9,3 +9,6 @@ DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat -text whitespace=cr-at-eol
 DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1 -text
 DEVICE-TWEAKER-V2/** -text
 Resources/NVIDIA-PROFILE-INSPECTOR/** -text whitespace=cr-at-eol
+
+# Original third-party Device Tweaker bundled alongside the maintained v2 fork.
+DEVICE-TWEAKER/** linguist-vendored

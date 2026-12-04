@@ -6,6 +6,7 @@
 
 **Настройки Windows, графики, сети и рабочего стола — в одном консольном меню.**
 
+[![Rust — исходный код](https://img.shields.io/badge/Rust-исходный_код-B7410E?style=for-the-badge&logo=rust&logoColor=white)](EXOVANCE-RUST/)
 ![Windows 11 focus](https://img.shields.io/badge/Windows_11-фокус_проекта-0078D4?style=for-the-badge&logo=windows&logoColor=white)
 ![Windows PowerShell 5.1](https://img.shields.io/badge/PowerShell-5.1-5391FE?style=for-the-badge&logo=powershell&logoColor=white)
 ![CMD + PowerShell](https://img.shields.io/badge/CMD_%2B_PowerShell-один_файл-8B5CF6?style=for-the-badge)

@@ -115,23 +115,30 @@ impl Selection {
             self.reset(entries);
         }
     }
-    pub fn step(&mut self, entries: &[Entry], delta: isize) {
-        let positions: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.selectable)
-            .map(|(i, _)| i)
-            .collect();
-        if positions.is_empty() {
-            self.selected = None;
+    pub fn step(&mut self, entries: &[Entry], forward: bool) {
+        let Some(current) = self.selected else {
+            self.reset(entries);
             return;
-        }
-        let current = positions
-            .iter()
-            .position(|&i| Some(i) == self.selected)
-            .unwrap_or(0);
-        let next = (current as isize + delta).rem_euclid(positions.len() as isize) as usize;
-        self.selected = Some(positions[next]);
+        };
+        // Most arrows move one row. Scan adjacent rows and wrap once to skip group headings.
+        let after = current + 1;
+        self.selected = if forward {
+            entries[after..]
+                .iter()
+                .position(|e| e.selectable)
+                .map(|i| after + i)
+                .or_else(|| entries[..after].iter().position(|e| e.selectable))
+        } else {
+            entries[..current]
+                .iter()
+                .rposition(|e| e.selectable)
+                .or_else(|| {
+                    entries[current..]
+                        .iter()
+                        .rposition(|e| e.selectable)
+                        .map(|i| current + i)
+                })
+        };
     }
     pub fn page(&mut self, entries: &[Entry], delta: isize) {
         let positions: Vec<_> = entries
@@ -168,12 +175,12 @@ mod tests {
         let mut s = Selection::default();
         s.reset(&entries);
         assert_eq!(entries[s.selected.unwrap()].value, "preflight");
-        s.step(&entries, 1);
+        s.step(&entries, true);
         assert_eq!(entries[s.selected.unwrap()].value, "autoRegistryTweaks");
         s.edge(&entries, true);
         s.page(&entries, 8);
         assert_eq!(entries[s.selected.unwrap()].value, "exit");
-        s.step(&entries, 1);
+        s.step(&entries, true);
         assert_eq!(entries[s.selected.unwrap()].value, "preflight");
         let autostart = vec![
             Entry::action(0, "Disable all", "all"),
@@ -187,7 +194,7 @@ mod tests {
         let mut entries = catalog();
         entries.iter_mut().for_each(|e| e.selectable = false);
         let mut s = Selection::default();
-        s.step(&entries, -1);
+        s.step(&entries, false);
         assert_eq!(s.selected, None);
     }
     #[test]

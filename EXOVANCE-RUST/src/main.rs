@@ -369,14 +369,17 @@ fn run(mut args: Args) -> Result<u8> {
     } else {
         Some(Journal::create(&root)?)
     };
+    let mut previous = None;
     loop {
         let status = log
             .as_ref()
             .map(status)
             .unwrap_or("ПРОСМОТР · для изменений запусти от имени администратора".into());
-        let Some(index) = ui.choose("Exovance Optimizer", &entries, &status)? else {
+        let Some(index) = ui.choose_at("Главное меню", &entries, &status, previous)?
+        else {
             break;
         };
+        previous = Some(index);
         let entry = entries
             .iter()
             .find(|e| e.index == index && e.selectable)

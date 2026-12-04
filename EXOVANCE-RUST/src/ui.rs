@@ -13,6 +13,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame, Terminal,
 };
+use std::borrow::Cow;
 use std::io::{self, IsTerminal, Stdout};
 use unicode_width::UnicodeWidthStr;
 const BG: Color = Color::Rgb(12, 18, 29);
@@ -39,19 +40,43 @@ fn screen_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4),
+            Constraint::Length(2),
             Constraint::Min(3),
-            Constraint::Length(4),
+            Constraint::Length(2),
         ])
         .margin(1)
         .split(area)
 }
 
+#[derive(Default)]
+struct MenuView<'a> {
+    entries: &'a [Entry],
+    selected: Option<usize>,
+    query: Option<&'a str>,
+}
+
+fn matching_entries<'a>(entries: &'a [Entry], query: &str) -> Cow<'a, [Entry]> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Cow::Borrowed(entries);
+    }
+    Cow::Owned(
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.selectable
+                    && (model::label(&entry.text).to_lowercase().contains(&query)
+                        || entry.text.to_lowercase().contains(&query))
+            })
+            .cloned()
+            .collect(),
+    )
+}
+
 fn frame(
     f: &mut Frame,
     title: &str,
-    entries: &[Entry],
-    selection: Option<usize>,
+    menu: MenuView,
     status: &str,
     body: Option<(&str, BodyMode)>,
     scroll: u16,
@@ -62,35 +87,31 @@ fn frame(
     );
     let rows = screen_areas(f.area());
     f.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    " EXOVANCE",
-                    Style::default().fg(MINT).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("   /   RUST PREVIEW {}", env!("CARGO_PKG_VERSION")),
-                    Style::default().fg(MUTED),
-                ),
-            ]),
-            Line::from(format!(" {}", model::label(title))),
-        ])
-        .block(block("")),
+        Paragraph::new(vec![Line::from(vec![
+            Span::styled(
+                "EXOVANCE ",
+                Style::default().fg(MINT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(MUTED)),
+            Span::raw(format!("   {}", model::label(title))),
+        ])]),
         rows[0],
     );
     let hint = match body.map(|(_, mode)| mode) {
-        None => "↑/↓ выбор  Enter открыть  Esc назад  F1 справка  Home/End  PgUp/PgDn",
-        Some(BodyMode::Text) => "↑/↓ прокрутка  PgUp/PgDn страница  Enter/Esc закрыть",
-        Some(BodyMode::Input) => "Enter отправить  Esc отменить",
-        Some(BodyMode::Busy) => {
-            "Дождись результата. Ctrl+C прерывает процесс; возможны частичные изменения."
-        }
+        None if menu.query.is_some() => "Ввод для поиска · ↑↓ выбор · Enter открыть · Esc сбросить",
+        None if f.area().width < 64 => "/ поиск · ↑↓ · Enter · F1 · Esc",
+        None => "/ поиск · ↑↓ выбор · Enter открыть · F1 справка · Esc назад",
+        Some(BodyMode::Text) => "↑↓ прокрутка · PgUp/PgDn страница · Enter/Esc закрыть",
+        Some(BodyMode::Input) => "Enter отправить · Esc отменить · PgUp/PgDn контекст",
+        Some(BodyMode::Busy) => "Ctrl+C прерывает процесс. Возможны частичные изменения.",
     };
-    let footer = Paragraph::new(format!("{status}\n{hint}"))
-        .wrap(Wrap { trim: false })
-        .style(Style::default().fg(MUTED))
-        .block(block(" Состояние "));
-    f.render_widget(footer, rows[2]);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::styled(hint, Style::default().fg(TEXT)),
+            Line::styled(status, Style::default().fg(MUTED)),
+        ]),
+        rows[2],
+    );
     if let Some((body, mode)) = body {
         let title = match mode {
             BodyMode::Text => " Подробности · Enter/Esc закрыть ",
@@ -106,31 +127,50 @@ fn frame(
         );
         return;
     }
-    let panes = if rows[1].width >= 90 {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
-            .split(rows[1])
+    let area = rows[1];
+    let (navigation, detail) = if area.width >= 90 {
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(45), Constraint::Fill(1)]).areas(area);
+        (left, Some(right))
+    } else if area.height >= 22 {
+        let [top, bottom] =
+            Layout::vertical([Constraint::Percentage(58), Constraint::Fill(1)]).areas(area);
+        (top, Some(bottom))
     } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(rows[1])
+        (area, None)
     };
-    let items = entries
+    let label = match menu.query {
+        Some(query) => format!(" Поиск / {query}▏ "),
+        None => " Разделы ".into(),
+    };
+    let panel = block(&label);
+    let capacity = usize::from(panel.inner(navigation).height);
+    let start = menu
+        .selected
+        .map_or(0, |i| (i + 1).saturating_sub(capacity.max(1)));
+    let items = menu
+        .entries
         .iter()
+        .skip(start)
+        .take(capacity)
         .map(|entry| {
-            let text = model::label(&entry.text);
             let style = if entry.selectable {
                 Style::default().fg(TEXT)
             } else {
-                Style::default().fg(MINT).add_modifier(Modifier::BOLD)
+                Style::default().fg(MUTED).add_modifier(Modifier::BOLD)
             };
-            ListItem::new(text).style(style)
+            ListItem::new(Line::raw(
+                model::label(&entry.text).replace(['\n', '\t'], " "),
+            ))
+            .style(style)
         })
         .collect::<Vec<_>>();
+    if menu.entries.is_empty() && menu.query.is_some() {
+        f.render_widget(Paragraph::new("Совпадений нет").block(panel), navigation);
+        return;
+    }
     let list = List::new(items)
-        .block(block(" Разделы "))
+        .block(panel)
         .highlight_symbol("› ")
         .highlight_style(
             Style::default()
@@ -138,26 +178,37 @@ fn frame(
                 .fg(Color::Rgb(101, 255, 218))
                 .add_modifier(Modifier::BOLD),
         );
-    let mut state = ListState::default().with_selected(selection);
-    f.render_stateful_widget(list, panes[0], &mut state);
-    let help = selection
-        .and_then(|s| entries.get(s))
-        .map(|e| e.help.lines())
-        .unwrap_or_default();
-    f.render_widget(
-        Paragraph::new(help)
-            .wrap(Wrap { trim: false })
-            .block(block(" Что изменится · F1 полное описание ")),
-        panes[1],
-    );
+    let mut state = ListState::default().with_selected(menu.selected.map(|i| i - start));
+    f.render_stateful_widget(list, navigation, &mut state);
+    if let (Some(area), Some(entry)) = (detail, menu.selected.and_then(|i| menu.entries.get(i))) {
+        let help = &entry.help;
+        let mut lines = Vec::new();
+        for (heading, text) in [
+            ("Назначение", &help.summary),
+            ("Действие", &help.effect),
+            ("Рекомендация", &help.recommendation),
+        ] {
+            if !text.is_empty() {
+                lines.push(Line::styled(heading, Style::default().fg(MINT)));
+                lines.push(Line::raw(model::clean(text)));
+                lines.push(Line::default());
+            }
+        }
+        let title = format!(" {} ", model::label(&entry.text));
+        f.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(block(&title)),
+            area,
+        );
+    }
 }
 fn input_frame(f: &mut Frame, title: &str, context: &str, input: &str, scroll: u16) {
     frame(
         f,
         title,
-        &[],
-        None,
-        "Enter отправить · Esc отменить · PgUp/PgDn контекст",
+        MenuView::default(),
+        "",
         Some(("", BodyMode::Input)),
         0,
     );
@@ -228,12 +279,24 @@ impl Ui {
     ) -> Result<Option<usize>> {
         let mut state = Selection::default();
         state.restore(entries, selected);
+        let mut visible = Cow::Borrowed(entries);
+        let mut query: Option<String> = None;
+        let mut before_search = None;
         loop {
-            self.terminal
-                .draw(|f| frame(f, title, entries, state.selected, status, None, 0))?;
-            if !event::poll(std::time::Duration::from_millis(100))? {
-                continue;
-            }
+            self.terminal.draw(|f| {
+                frame(
+                    f,
+                    title,
+                    MenuView {
+                        entries: &visible,
+                        selected: state.selected,
+                        query: query.as_deref(),
+                    },
+                    status,
+                    None,
+                    0,
+                )
+            })?;
             let Event::Key(key) = event::read()? else {
                 continue;
             };
@@ -244,18 +307,48 @@ impl Ui {
                 bail!("Остановлено пользователем");
             }
             match key.code {
-                KeyCode::Down => state.step(entries, 1),
-                KeyCode::Up => state.step(entries, -1),
-                KeyCode::PageDown => state.page(entries, 8),
-                KeyCode::PageUp => state.page(entries, -8),
-                KeyCode::Home => state.edge(entries, false),
-                KeyCode::End => state.edge(entries, true),
+                KeyCode::Down => state.step(&visible, true),
+                KeyCode::Up => state.step(&visible, false),
+                KeyCode::PageDown => state.page(&visible, 8),
+                KeyCode::PageUp => state.page(&visible, -8),
+                KeyCode::Home => state.edge(&visible, false),
+                KeyCode::End => state.edge(&visible, true),
+                KeyCode::Char('/') if query.is_none() => {
+                    before_search = state.selected.map(|i| visible[i].index);
+                    query = Some(String::new());
+                }
+                KeyCode::Char(c)
+                    if query.is_some()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    let text = query.as_mut().unwrap();
+                    if text.chars().count() < 80 {
+                        text.push(c);
+                        visible = matching_entries(entries, text);
+                        state.reset(&visible);
+                    }
+                }
+                KeyCode::Backspace if query.is_some() => {
+                    let text = query.as_mut().unwrap();
+                    text.pop();
+                    visible = matching_entries(entries, text);
+                    state.reset(&visible);
+                }
+                KeyCode::Esc if query.is_some() => {
+                    query = None;
+                    visible = Cow::Borrowed(entries);
+                    state.restore(entries, before_search);
+                }
                 KeyCode::Esc => return Ok(None),
                 KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                    return Ok(state.selected.map(|s| entries[s].index))
+                    if let Some(row) = state.selected {
+                        return Ok(Some(visible[row].index));
+                    }
                 }
                 KeyCode::F(1) => {
-                    if let Some(entry) = state.selected.and_then(|s| entries.get(s)) {
+                    if let Some(entry) = state.selected.and_then(|s| visible.get(s)) {
                         self.text(&entry.text, &entry.help.lines(), status)?;
                     }
                 }
@@ -270,16 +363,12 @@ impl Ui {
                 frame(
                     f,
                     title,
-                    &[],
-                    None,
+                    MenuView::default(),
                     status,
                     Some((text, BodyMode::Text)),
                     scroll,
                 )
             })?;
-            if !event::poll(std::time::Duration::from_millis(100))? {
-                continue;
-            }
             let Event::Key(key) = event::read()? else {
                 continue;
             };
@@ -340,8 +429,7 @@ impl Ui {
             frame(
                 f,
                 title,
-                &[],
-                None,
+                MenuView::default(),
                 status,
                 Some((&lines[start..].join("\n"), BodyMode::Busy)),
                 0,
@@ -366,9 +454,12 @@ pub fn snapshot(width: u16, height: u16) -> Result<String> {
     terminal.draw(|f| {
         frame(
             f,
-            "Exovance Optimizer",
-            &entries,
-            Some(0),
+            "Главное меню",
+            MenuView {
+                entries: &entries,
+                selected: Some(0),
+                query: None,
+            },
             "ДЕМОНСТРАЦИЯ · настройки не изменяются",
             None,
             0,
@@ -388,6 +479,54 @@ pub fn snapshot(width: u16, height: u16) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn search_keeps_action_ids_and_matches_russian_or_original_labels() {
+        let items = crate::model::catalog();
+        for query in ["  СХЕМЫ ", "Power Plan"] {
+            let hits = matching_entries(&items, query);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].value, "powerPlan");
+            assert_eq!(
+                hits[0].index,
+                items.iter().find(|e| e.value == "powerPlan").unwrap().index
+            );
+        }
+        assert!(matching_entries(&items, "СИСТЕМА И РЕЕСТР").is_empty());
+        assert!(matches!(matching_entries(&items, ""), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn compact_menu_shows_last_action_and_search_hint() {
+        let entries = (0..1000)
+            .map(|i| Entry::action(i, &format!("Action {i}"), "demo"))
+            .collect::<Vec<_>>();
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        term.draw(|f| {
+            frame(
+                f,
+                "Меню",
+                MenuView {
+                    entries: &entries,
+                    selected: Some(999),
+                    query: None,
+                },
+                "",
+                None,
+                0,
+            )
+        })
+        .unwrap();
+        let screen = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(screen.contains("› Action 999"));
+        assert!(screen.contains("/ поиск"));
+    }
+
+    #[test]
     fn tiny_and_large_frames_render_without_overflow_or_changes() {
         for (w, h) in [(40, 12), (80, 30), (120, 38), (240, 100)] {
             let text = snapshot(w, h).unwrap();
@@ -403,8 +542,7 @@ mod tests {
             frame(
                 f,
                 "Справка",
-                &[],
-                None,
+                MenuView::default(),
                 "Просмотр",
                 Some((&body, BodyMode::Text)),
                 25,
