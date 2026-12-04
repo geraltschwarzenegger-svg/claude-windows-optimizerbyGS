@@ -1,5 +1,7 @@
 ![Exovance Windows Optimizer на Rust — Шинобу и Канаэ Кочо в лунном саду](docs/assets/exovance-v3-cover.webp)
 
+![Возможности Exovance — Windows Tuning, GPU AMD и NVIDIA, службы, реестр, задержки и FPS, рабочий стол](docs/assets/exovance-v3-features.webp)
+
 # Exovance для Windows
 
 Exovance — консольный инструмент для настройки питания, видеокарт, проводных сетевых адаптеров и системных параметров Windows. Можно посмотреть состояние ПК, применить отдельный профиль и открыть журнал, чтобы увидеть результат операции.
