@@ -1299,10 +1299,15 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
             Entry::action(7, "Back", "back"),
         ];
         entries[0].help = Help {
-            summary: "Сверяет текущую схему Windows по параметрам Exovance v2 (без перегрева CPU/VRM).".into(),
-            effect: "Находит скрытые таймеры экрана, сна, USB3 LPM, Selective Suspend, NVMe и Min CPU.".into(),
+            summary:
+                "Сверяет текущую схему Windows по параметрам Exovance v2 (без перегрева CPU/VRM)."
+                    .into(),
+            effect:
+                "Находит скрытые таймеры экрана, сна, USB3 LPM, Selective Suspend, NVMe и Min CPU."
+                    .into(),
             r#where: "powrprof.dll (только чтение)".into(),
-            recommendation: "Запустите первым шагом на текущей схеме или после импорта .pow.".into(),
+            recommendation: "Запустите первым шагом на текущей схеме или после импорта .pow."
+                .into(),
             ..Default::default()
         };
 
