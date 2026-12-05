@@ -9,6 +9,8 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const SUB_NO_SUBGROUP: Uuid = uuid::uuid!("fea3413e-7e05-4911-9a71-700331f1c294");
 pub const SUB_DISK: Uuid = uuid::uuid!("0012ee47-9041-4b5d-9b77-535fba8b1442");
 pub const SUB_SLEEP: Uuid = uuid::uuid!("238c9fa8-0aad-41ed-83f4-97be242c8f20");
 pub const SUB_USB: Uuid = uuid::uuid!("2a737441-1930-4402-8d77-b2bebba308a3");
