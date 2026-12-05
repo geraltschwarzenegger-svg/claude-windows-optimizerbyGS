@@ -108,13 +108,6 @@ pub fn collect_with_store(
             ][..],
         ),
         (
-            power::V2A_NAME,
-            &[
-                "Resources/POWER-PLAN/EXOVANCE-V2A.pow",
-                "POWER-PLAN/EXOVANCE-V2A.pow",
-            ][..],
-        ),
-        (
             power::ARSENZA.name,
             &["Resources/POWER-PLAN/arsenza.pow", "POWER-PLAN/arsenza.pow"][..],
         ),
@@ -256,11 +249,6 @@ mod tests {
             .iter()
             .any(|resource| resource["name"] == "Exovance v2.3 (Arsenza)"
                 && resource["present"] == true));
-        assert!(report["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|resource| resource["name"] == power::V2A_NAME && resource["present"] == true));
         assert_eq!(report["schema_version"], 1);
         assert!(report["power"]["errors"].as_array().unwrap().is_empty());
     }

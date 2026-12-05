@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "exovance"
-version = "0.3.0-preview.2"
+version = "0.3.0-preview.3"
 dependencies = [
  "anyhow",
  "chrono",

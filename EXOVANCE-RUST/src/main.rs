@@ -195,7 +195,7 @@ fn overview(bundle: &Bundle) -> String {
         |root| root.display().to_string(),
     );
     let mut text = format!(
-        "Exovance Rust {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust: UAC, FSO, GameBar/Game Mode, HAGS, Win32PrioritySeparation,\nClock Interrupts & Kernel, Services (Safe / Legacy), MMCSS (+ NDIS/NetAdapterCx детектор),\nGPU (NVIDIA/AMD PCI), Сеть (Esports Low-Jitter / Legacy), Power V2A/v2/Arsenza,\nDisplay Highest Hz, лаунчеры Apps и JSON-откат настроек.\nЧерез встроенный PowerShell 5.1 работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
+        "Exovance Rust {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust: UAC, FSO, GameBar/Game Mode, HAGS, Win32PrioritySeparation,\nClock Interrupts & Kernel, Services (Safe / Legacy), MMCSS (+ NDIS/NetAdapterCx детектор),\nGPU (NVIDIA/AMD PCI), Сеть (Esports Low-Jitter / Legacy), Power v2/Arsenza + Manager,\nDisplay Highest Hz, лаунчеры Apps и JSON-откат настроек.\nЧерез встроенный PowerShell 5.1 работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
         env!("CARGO_PKG_VERSION"),
         host::windows_x64(),
         host::is_admin()
@@ -204,11 +204,6 @@ fn overview(bundle: &Bundle) -> String {
         (
             "Device Tweaker v2",
             bundle.contains("DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"),
-        ),
-        (
-            "Схема Exovance V3 04.12.2026",
-            bundle.contains("POWER-PLAN/EXOVANCE-V2A.pow")
-                || bundle.contains("Resources/POWER-PLAN/EXOVANCE-V2A.pow"),
         ),
         (
             "Схема Exovance v2",

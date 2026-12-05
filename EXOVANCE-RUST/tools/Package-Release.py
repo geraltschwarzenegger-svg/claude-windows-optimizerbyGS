@@ -57,7 +57,7 @@ files = {'Exovance.exe': exe.read_bytes(), 'README.md': (folder / 'README.md').r
          'Inspect-PowerSchemeManager.ps1': (folder / 'tools/Inspect-PowerSchemeManager.ps1').read_bytes()}
 version = next(package['version'] for package in meta['packages'] if package['name'] == 'exovance' and not package.get('source'))
 revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-files['BUILD-INFO.txt'] = f'Exovance Rust {version}\nTarget: {args.target}\nSource revision: {revision}\n{args.note}\nCore registry tweaks, GPU/NIC/MMCSS, JSON backup & rollback, Power V2A/v2/Arsenza, Display Refresh, and App launchers run natively in Rust; QOL/Autostart/Powersaving/Drivers/Auto use embedded PowerShell 5.1.\n'.encode('utf-8')
+files['BUILD-INFO.txt'] = f'Exovance Rust {version}\nTarget: {args.target}\nSource revision: {revision}\n{args.note}\nCore registry tweaks, GPU/NIC/MMCSS, JSON backup & rollback, Power v2/Arsenza + Manager, Display Refresh, and App launchers run natively in Rust; QOL/Autostart/Powersaving/Drivers/Auto use embedded PowerShell 5.1.\n'.encode('utf-8')
 if args.with_resources:
     # Ship tracked program resources only, never personal logs or saved machine settings.
     tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=repo).decode('utf-8').split('\0')
@@ -65,7 +65,7 @@ if args.with_resources:
         if not name:
             continue
         include = name.startswith(('DEVICE-TWEAKER-V2/', 'Resources/NVIDIA-PROFILE-INSPECTOR/'))
-        include |= name in ('POWER-PLAN/EXOVANCE.pow', 'POWER-PLAN/EXOVANCE-V2A.pow', 'POWER-PLAN/Install-Exovance-V2A.bat', 'POWER-PLAN/EXOVANCE-V2A.md', 'POWER-PLAN/arsenza.pow', 'DEVICE-TWEAKER/RUN-DEVICE-TWEAKER.bat', 'DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1', 'DEVICE-TWEAKER/pci.ids')
+        include |= name in ('POWER-PLAN/EXOVANCE.pow', 'POWER-PLAN/arsenza.pow', 'DEVICE-TWEAKER/RUN-DEVICE-TWEAKER.bat', 'DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1', 'DEVICE-TWEAKER/pci.ids')
         if include:
             if any(part in ('logs', '.device-tweaker-typecache') for part in Path(name).parts) or name.endswith(('_backup.json', '.cfg')):
                 raise SystemExit('Private runtime state selected: ' + name)

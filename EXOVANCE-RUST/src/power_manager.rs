@@ -9,17 +9,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const SUB_NO_SUBGROUP: Uuid = uuid::uuid!("fea3413e-7e05-4911-9a71-700331f1c294");
 pub const SUB_DISK: Uuid = uuid::uuid!("0012ee47-9041-4b5d-9b77-535fba8b1442");
 pub const SUB_SLEEP: Uuid = uuid::uuid!("238c9fa8-0aad-41ed-83f4-97be242c8f20");
 pub const SUB_USB: Uuid = uuid::uuid!("2a737441-1930-4402-8d77-b2bebba308a3");
-pub const SUB_IDLE_RESILIENCY: Uuid = uuid::uuid!("2e601130-5351-4d9d-8e04-252966bad054");
 pub const SUB_INTSTEER: Uuid = uuid::uuid!("48672f38-7a9a-4bb2-8bf8-3d85be19de4e");
-pub const SUB_PCIE: Uuid = uuid::uuid!("501a4d13-42af-4429-9fd1-a8218c268e20");
 pub const SUB_PROCESSOR: Uuid = uuid::uuid!("54533251-82be-4824-96c1-47b60b740d00");
 pub const SUB_VIDEO: Uuid = uuid::uuid!("7516b95f-f776-4464-8c53-06167f40cc99");
-pub const SUB_ENERGY_SAVER: Uuid = uuid::uuid!("de830923-a562-41af-a086-e3a2c6bad2da");
 
 pub const SET_DISPLAY_OFF: Uuid = uuid::uuid!("3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e");
 pub const SET_CONSOLE_LOCK_OFF: Uuid = uuid::uuid!("8ec4b3a5-6868-48c2-be75-4f3044be88a7");
@@ -30,30 +25,20 @@ pub const SET_HIBERNATE_AFTER: Uuid = uuid::uuid!("9d7815a6-7ee4-497e-8888-515a0
 pub const SET_UNATTENDED_SLEEP: Uuid = uuid::uuid!("7bc4a2f9-d8fc-4469-b07b-33eb785aaca0");
 pub const SET_HYBRID_SLEEP: Uuid = uuid::uuid!("94ac6d29-73ce-41a6-809f-6363ba21b47e");
 pub const SET_WAKE_TIMERS: Uuid = uuid::uuid!("bd3b718a-0680-4d9d-8ab2-e1d2b4ac806d");
-pub const SET_PCIE_ASPM: Uuid = uuid::uuid!("ee12f906-d277-404b-b6da-e5fa1a576df5");
 pub const SET_USB_SEL_SUSPEND: Uuid = uuid::uuid!("48e6b7a6-50f5-4782-a5d4-53bb8f07e226");
 pub const SET_HUB_SUSPEND_TIMEOUT: Uuid = uuid::uuid!("0853a681-27c8-4100-a2fd-82013e970683");
 pub const SET_USB3_LPM: Uuid = uuid::uuid!("d4e98f31-5ffe-4ce1-be31-1b38b384c009");
 pub const SET_USB_IOC_TDS: Uuid = uuid::uuid!("498c044a-201b-4631-a522-5c744ed4e678");
 pub const SET_AHCI_LPM: Uuid = uuid::uuid!("0b2d69d7-a2a1-449c-9680-f91c70521c60");
-pub const SET_AHCI_ADAPTIVE: Uuid = uuid::uuid!("dab60367-53fe-4fbc-825e-521d069d2456");
 pub const SET_DISK_IDLE: Uuid = uuid::uuid!("6738e2c4-e8a5-4a42-b16a-e040e769756e");
 pub const SET_NVME_IDLE: Uuid = uuid::uuid!("d639518a-e56d-4345-8af2-b9f32fb26109");
 pub const SET_NVME_LATENCY: Uuid = uuid::uuid!("fc95af4d-40e7-4b6d-835a-56d131dbc80e");
 pub const SET_NVME_NOPPME: Uuid = uuid::uuid!("fc7372b6-ab2d-43ee-8797-15e9841f2cca");
-pub const SET_IO_COALESCING: Uuid = uuid::uuid!("c36f0eb4-2988-4a70-8eee-0884fc2c2433");
-pub const SET_RESILIENCY_TIMER: Uuid = uuid::uuid!("c42b79aa-aa3a-484b-a98f-2cf32aa90a28");
-pub const SET_DEEP_SLEEP: Uuid = uuid::uuid!("d502f7ee-1dc7-4efd-a55d-f04b6f5c0545");
 pub const SET_MIN_CPU: Uuid = uuid::uuid!("893dee8e-2bef-41e0-89c6-b55d0929964c");
 pub const SET_MAX_CPU: Uuid = uuid::uuid!("bc5038f7-23e0-4960-96da-33abaf5935ec");
 pub const SET_CORE_PARK_MIN: Uuid = uuid::uuid!("0cc5b647-c1df-4637-891a-dec35c318583");
-pub const SET_BOOST_MODE: Uuid = uuid::uuid!("be337238-0d82-4146-a960-4f3749d470c7");
 pub const SET_IDLE_DISABLE: Uuid = uuid::uuid!("5d76a2ca-e8c0-402f-a133-2158492d58ad");
-pub const SET_DUTY_CYCLING: Uuid = uuid::uuid!("4e4450b3-6179-4e91-b8f1-5bb9938f81a1");
-pub const SET_THROTTLE_STATES: Uuid = uuid::uuid!("3b04d4fd-1cc7-4f23-ab1c-d1337819c4bb");
-pub const SET_EPP: Uuid = uuid::uuid!("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
 pub const SET_INTSTEER_MODE: Uuid = uuid::uuid!("2bfc24f9-5ea2-4801-8213-3dbae01aa39d");
-pub const SET_ENERGY_SAVER_LEVEL: Uuid = uuid::uuid!("e69653ca-cf7f-4f05-aa73-cb833fa90ad4");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemeSummary {
@@ -91,8 +76,8 @@ pub struct BaselineExpectation {
     pub check_dc: bool,
 }
 
-/// Core Pro-Esports desktop power baseline: zero display off, zero sleep,
-/// zero ASPM/USB suspend/coalescing, 100% unparked active CPU cores.
+/// Proven Exovance v2 desktop baseline: zero display/USB/NVMe suspend,
+/// 100% Min CPU with C-states preserved (IDLEDISABLE=0) to avoid unnecessary heat/throttling.
 pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
     BaselineExpectation {
         subgroup: SUB_VIDEO,
@@ -114,30 +99,6 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
         subgroup: SUB_VIDEO,
         setting: SET_DISPLAY_DIM,
         title: "Экран: затемнение дисплея через",
-        expected: 0,
-        expected_label: "0 (Никогда)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_VIDEO,
-        setting: SET_ADAPTIVE_DISPLAY,
-        title: "Экран: адаптивное отключение дисплея",
-        expected: 0,
-        expected_label: "0 (Выкл)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_SLEEP,
-        setting: SET_SLEEP_AFTER,
-        title: "Сон: переход в спящий режим",
-        expected: 0,
-        expected_label: "0 (Никогда)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_SLEEP,
-        setting: SET_HIBERNATE_AFTER,
-        title: "Сон: гибернация после",
         expected: 0,
         expected_label: "0 (Никогда)",
         check_dc: true,
@@ -167,14 +128,6 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
         check_dc: true,
     },
     BaselineExpectation {
-        subgroup: SUB_PCIE,
-        setting: SET_PCIE_ASPM,
-        title: "PCI Express: управление питанием состояния связи (ASPM)",
-        expected: 0,
-        expected_label: "0 (Откл)",
-        check_dc: true,
-    },
-    BaselineExpectation {
         subgroup: SUB_USB,
         setting: SET_USB_SEL_SUSPEND,
         title: "USB: временное отключение USB-порта",
@@ -201,10 +154,10 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
     BaselineExpectation {
         subgroup: SUB_USB,
         setting: SET_USB_IOC_TDS,
-        title: "USB: Setting IOC on all TDs",
+        title: "USB: Setting IOC on all TDs (AC)",
         expected: 1,
         expected_label: "1 (Enabled)",
-        check_dc: true,
+        check_dc: false,
     },
     BaselineExpectation {
         subgroup: SUB_DISK,
@@ -212,14 +165,6 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
         title: "Диск: AHCI Link Power Management (HIPM/DIPM)",
         expected: 0,
         expected_label: "0 (Active)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_DISK,
-        setting: SET_AHCI_ADAPTIVE,
-        title: "Диск: AHCI Link Power Management (Adaptive)",
-        expected: 0,
-        expected_label: "0 мс",
         check_dc: true,
     },
     BaselineExpectation {
@@ -249,34 +194,10 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
     BaselineExpectation {
         subgroup: SUB_DISK,
         setting: SET_NVME_NOPPME,
-        title: "Диск: NVMe NOPPME",
+        title: "Диск: NVMe NOPPME (AC)",
         expected: 0,
         expected_label: "0 (Off)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_IDLE_RESILIENCY,
-        setting: SET_IO_COALESCING,
-        title: "Idle Resiliency: IO Coalescing Timeout",
-        expected: 0,
-        expected_label: "0 (Нет объединения I/O)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_IDLE_RESILIENCY,
-        setting: SET_RESILIENCY_TIMER,
-        title: "Idle Resiliency: Timer Coalescing Resolution",
-        expected: 0,
-        expected_label: "0",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_IDLE_RESILIENCY,
-        setting: SET_DEEP_SLEEP,
-        title: "Idle Resiliency: Deep Sleep",
-        expected: 0,
-        expected_label: "0 (Disabled)",
-        check_dc: true,
+        check_dc: false,
     },
     BaselineExpectation {
         subgroup: SUB_PROCESSOR,
@@ -288,50 +209,10 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
     },
     BaselineExpectation {
         subgroup: SUB_PROCESSOR,
-        setting: SET_MAX_CPU,
-        title: "ЦП: максимальное состояние процессора",
-        expected: 100,
-        expected_label: "100%",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_PROCESSOR,
-        setting: SET_CORE_PARK_MIN,
-        title: "ЦП: минимум активных ядер (Core Parking)",
-        expected: 100,
-        expected_label: "100% (Без парковки)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_PROCESSOR,
-        setting: SET_BOOST_MODE,
-        title: "ЦП: режим усиления производительности (Turbo Boost)",
-        expected: 2,
-        expected_label: "2 (Aggressive)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_PROCESSOR,
-        setting: SET_DUTY_CYCLING,
-        title: "ЦП: Processor Duty Cycling",
+        setting: SET_IDLE_DISABLE,
+        title: "ЦП: состояние простоя C-states (IDLEDISABLE)",
         expected: 0,
-        expected_label: "0 (Disabled)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_PROCESSOR,
-        setting: SET_THROTTLE_STATES,
-        title: "ЦП: Allow Throttle States (T-states)",
-        expected: 0,
-        expected_label: "0 (Off)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_PROCESSOR,
-        setting: SET_EPP,
-        title: "ЦП: Energy Performance Preference (EPP)",
-        expected: 0,
-        expected_label: "0 (Max Performance)",
+        expected_label: "0 (C-states включены)",
         check_dc: true,
     },
     BaselineExpectation {
@@ -340,14 +221,6 @@ pub const ESPORTS_BASELINE: &[BaselineExpectation] = &[
         title: "Прерывания: Interrupt Steering Mode",
         expected: 4,
         expected_label: "4 (Lock Interrupt Routing)",
-        check_dc: true,
-    },
-    BaselineExpectation {
-        subgroup: SUB_ENERGY_SAVER,
-        setting: SET_ENERGY_SAVER_LEVEL,
-        title: "Экономия заряда: порог срабатывания",
-        expected: 0,
-        expected_label: "0% (Откл)",
         check_dc: true,
     },
 ];
@@ -475,7 +348,7 @@ pub fn format_audit_report(scheme: Uuid, scheme_name: &str, items: &[AuditItem])
     let mut lines = vec![
         format!("Схема: {scheme_name} ({scheme})"),
         format!(
-            "Проверка Pro-Esports Desktop: {} / {} параметров соответствуют эталону, отклонений: {}",
+            "Проверка Exovance v2 Desktop: {} / {} параметров соответствуют эталону, отклонений: {}",
             passed,
             items.len(),
             mismatches.len()
@@ -1364,14 +1237,13 @@ fn run_quick_toggles(
                     (SUB_PROCESSOR, SET_CORE_PARK_MIN, 100),
                     (SUB_PROCESSOR, SET_MIN_CPU, 100),
                     (SUB_PROCESSOR, SET_MAX_CPU, 100),
-                    (SUB_PROCESSOR, SET_BOOST_MODE, 2),
                 ] {
                     let _ = backend.write_value(scheme, sg, st, Some(v), Some(v));
                 }
                 backend.set_active_scheme(scheme)?;
                 ui.text(
                     "Готово",
-                    "Core Parking Min = 100%, Min/Max CPU = 100%, Boost = Aggressive для AC и DC.",
+                    "Core Parking Min = 100%, Min/Max CPU = 100% для AC и DC.",
                     "Enter назад",
                 )?;
             }
@@ -1399,12 +1271,12 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
         let mut entries = vec![
             Entry::action(
                 0,
-                "Аудит активной схемы (найти баги: 15 мин экран / сон / ASPM / USB / парковка)",
+                "Аудит активной схемы (найти баги: экран / сон / USB / NVMe / ЦП)",
                 "audit",
             ),
             Entry::action(
                 1,
-                "Применить ВСЕ настройки Pro-Esports к активной схеме (AC + DC)",
+                "Применить эталон Exovance v2 к активной схеме (AC + DC)",
                 "fix_all",
             ),
             Entry::action(
@@ -1427,8 +1299,8 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
             Entry::action(7, "Back", "back"),
         ];
         entries[0].help = Help {
-            summary: "Сверяет текущую схему Windows по 32 критическим параметрам задержки и питания (оба режима AC и DC).".into(),
-            effect: "Находит скрытые таймеры (экран 15 мин, сон, ASPM, USB3 LPM, IO coalescing, парковка ядер).".into(),
+            summary: "Сверяет текущую схему Windows по параметрам Exovance v2 (без перегрева CPU/VRM).".into(),
+            effect: "Находит скрытые таймеры экрана, сна, USB3 LPM, Selective Suspend, NVMe и Min CPU.".into(),
             r#where: "powrprof.dll (только чтение)".into(),
             recommendation: "Запустите первым шагом на текущей схеме или после импорта .pow.".into(),
             ..Default::default()
@@ -1463,14 +1335,14 @@ pub fn run_power_manager_menu(ui: &mut Ui, log: &mut Journal) -> Result<()> {
                     if bad_count == 0 {
                         ui.text(
                             "Уже идеально",
-                            &format!("Схема {scheme_name} уже полностью соответствует эталону Pro-Esports ({} / {}).", items.len(), items.len()),
+                            &format!("Схема {scheme_name} уже полностью соответствует эталону Exovance v2 ({} / {}).", items.len(), items.len()),
                             "OK",
                         )?;
                         return Ok(());
                     }
                     let count = apply_esports_baseline(&mut backend, scheme, log)?;
                     ui.text(
-                        "Pro-Esports настройки применены",
+                        "Настройки Exovance v2 применены",
                         &format!("Схема: {scheme_name}\nОбновлено параметров: {count}\nАктивная схема обновлена через PowerSetActiveScheme."),
                         "Готово",
                     )?;
@@ -1700,13 +1572,13 @@ mod tests {
     fn audit_catches_15min_display_off_and_fixes_both_ac_and_dc() {
         let id = uuid::uuid!("11111111-1111-1111-1111-111111111111");
         let mut backend = MockPowerBackend::with_scheme(id, "Balanced Buggy");
-        // Seed old 900/300 display timeout bug and balanced ASPM=2
+        // Seed old 900/300 display timeout bug and USB Selective Suspend = 1
         backend
             .values
             .insert((id, SUB_VIDEO, SET_DISPLAY_OFF), (Some(900), Some(300)));
         backend
             .values
-            .insert((id, SUB_PCIE, SET_PCIE_ASPM), (Some(2), Some(2)));
+            .insert((id, SUB_USB, SET_USB_SEL_SUSPEND), (Some(1), Some(1)));
 
         let items = audit_scheme(&backend, id).unwrap();
         let display = items.iter().find(|i| i.setting == SET_DISPLAY_OFF).unwrap();
@@ -1768,7 +1640,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn embedded_v2a_pow_imports_and_matches_esports_baseline_when_elevated() {
+    fn embedded_exovance_v2_pow_imports_and_matches_baseline_when_elevated() {
         if !crate::host::is_admin() {
             return;
         }
@@ -1780,54 +1652,30 @@ mod tests {
         }
 
         let scheme_id = Uuid::new_v4();
-        let tmp_pow = std::env::temp_dir().join(format!("exovance-v2a-test-{scheme_id}.pow"));
-        std::fs::write(
-            &tmp_pow,
-            include_bytes!("../../POWER-PLAN/EXOVANCE-V2A.pow"),
-        )
-        .unwrap();
+        let tmp_pow = std::env::temp_dir().join(format!("exovance-v2-test-{scheme_id}.pow"));
+        std::fs::write(&tmp_pow, include_bytes!("../../POWER-PLAN/EXOVANCE.pow")).unwrap();
         let _guard = TempSchemeGuard(scheme_id);
-        let import_out = crate::host::run(
+        crate::host::run(
             "powercfg.exe",
             &[
                 "/import".into(),
                 tmp_pow.to_string_lossy().into_owned(),
                 scheme_id.to_string(),
             ],
-        );
+        )
+        .unwrap();
         let _ = std::fs::remove_file(&tmp_pow);
-        if let Err(err) = import_out {
-            // Diagnostic fallback: compare against stock EXOVANCE.pow if V2A import fails
-            let exo_id = Uuid::new_v4();
-            let tmp_exo = std::env::temp_dir().join(format!("exo-diag-{exo_id}.pow"));
-            let _exo_guard = TempSchemeGuard(exo_id);
-            let _ = std::fs::write(&tmp_exo, include_bytes!("../../POWER-PLAN/EXOVANCE.pow"));
-            let exo_res = crate::host::run(
-                "powercfg.exe",
-                &[
-                    "/import".into(),
-                    tmp_exo.to_string_lossy().into_owned(),
-                    exo_id.to_string(),
-                ],
-            );
-            let _ = std::fs::remove_file(&tmp_exo);
-            panic!("EXOVANCE-V2A.pow import failed ({err:#}); EXOVANCE.pow result: {exo_res:?}");
-        }
 
         let backend = native::WinPowerBackend;
         for (sg, st, expected) in [
             (SUB_VIDEO, SET_DISPLAY_OFF, 0),
             (SUB_VIDEO, SET_CONSOLE_LOCK_OFF, 0),
             (SUB_VIDEO, SET_DISPLAY_DIM, 0),
-            (SUB_SLEEP, SET_SLEEP_AFTER, 0),
-            (SUB_SLEEP, SET_HIBERNATE_AFTER, 0),
-            (SUB_PCIE, SET_PCIE_ASPM, 0),
             (SUB_USB, SET_USB_SEL_SUSPEND, 0),
             (SUB_USB, SET_USB3_LPM, 0),
-            (SUB_IDLE_RESILIENCY, SET_IO_COALESCING, 0),
+            (SUB_DISK, SET_NVME_IDLE, 0),
             (SUB_PROCESSOR, SET_MIN_CPU, 100),
-            (SUB_PROCESSOR, SET_CORE_PARK_MIN, 100),
-            (SUB_PROCESSOR, SET_BOOST_MODE, 2),
+            (SUB_PROCESSOR, SET_IDLE_DISABLE, 0),
             (SUB_INTSTEER, SET_INTSTEER_MODE, 4),
         ] {
             let (ac, dc) = backend.read_value(scheme_id, sg, st).unwrap();

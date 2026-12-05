@@ -6,7 +6,7 @@
 
 Exovance — консольный инструмент для настройки питания, видеокарт, проводных сетевых адаптеров и системных параметров Windows. Можно посмотреть состояние ПК, применить отдельный профиль и открыть журнал, чтобы увидеть результат операции.
 
-**Текущий выпуск — `0.3.0-preview.2` для Windows x64.** Основной файл содержит меню, три схемы питания, Device Tweaker v2 и NVIDIA Profile Inspector с профилем. Скачай `Exovance.exe` и запусти его. [**Скачать Exovance.exe**][exe] · [SHA256][sha] · [ZIP][zip] · [Страница релиза][release]
+**Текущий выпуск — `0.3.0-preview.3` для Windows x64.** Основной файл содержит меню, две проверенные схемы питания (`Exovance v2` и `Arsenza`), встроенный `Power Scheme Manager`, Device Tweaker v2 и NVIDIA Profile Inspector с профилем. Скачай `Exovance.exe` и запусти его. [**Скачать Exovance.exe**][exe] · [SHA256][sha] · [ZIP][zip] · [Страница релиза][release]
 
 [Быстрый старт](#быстрый-старт) · [Что изменилось](#что-изменилось) · [Зачем Rust](#зачем-rust) · [Схемы питания](#схемы-питания) · [Диагностика и откат](#диагностика-и-откат)
 
@@ -34,7 +34,7 @@ Exovance — консольный инструмент для настройки
 | **CMD v2** | В исходное консольное меню добавили предварительную проверку, русскую справку по F1 и явные подтверждения для широких пакетов Auto и QOL. |
 | **Rust 0.1** | Появились терминальный интерфейс с поиском, адаптация к ширине окна, журналы и диагностика. Меню и справка стали ждать ввода или изменения размера окна. Позже выпуск собрали в один EXE с ресурсами внутри. |
 | **Rust 0.2** | GPU, проводная сеть, MMCSS и ряд системных разделов получили нативную реализацию. Появились JSON-копии изменяемых значений реестра, отдельное меню восстановления и выбор максимальной частоты обновления дисплея через Win32. |
-| **Rust 0.3** | Добавили **Exovance V3 04.12.2026** и встроенный **Power Scheme Manager**. В `0.3.0-preview.2` обычный запуск сам запрашивает UAC, отдельные действия стали доступны по Enter, исправился запуск отображения скрытых параметров питания в панели управления. |
+| **Rust 0.3** | Добавлен встроенный **Power Scheme Manager** (`powrprof.dll`), авто-запрос UAC при запуске и мгновенное применение по Enter. В `0.3.0-preview.3` удалена экспериментальная `Exovance V3 04.12.2026` (вызывала лишний нагрев CPU/VRM и провалы FPS из-за `EPP=0` / `Boost Aggressive` / `ASPM=0`), основной возвращена стабильная **Exovance v2**. |
 
 [История CMD v2](CHANGELOG.md) · [Rust 0.2](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-rust-v0.2.0-preview.1) · [Rust 0.3][release]
 
@@ -59,11 +59,9 @@ Exovance — консольный инструмент для настройки
 
 ## Схемы питания
 
-В **«Схемах питания»** можно выбрать **Exovance V3 04.12.2026**, **Exovance v2** или **Exovance v2.3 (Arsenza)**. При переключении приложение сначала экспортирует текущую схему в файл `.pow`, затем проверяет, что Windows сообщила ожидаемый GUID активной схемы. [Исходник][power] · [Скачать только Exovance V3 (.pow)][v3-pow]
+В **«Схемах питания»** можно выбрать **Exovance v2** (рекомендовано для ПК) или **Exovance v2.3 (Arsenza)**. В **Exovance v2** уже отключены засыпание USB (`Selective Suspend=0`, `USB3 LPM=0`, `IOC=1`), простой NVMe (`0`), отключение/затемнение экрана (`0`) и оставлено включённым состояние простоя ЦП (`IDLEDISABLE=0`), без агрессивного `EPP=0` и `ASPM=0`, вызывавших перегрев. При переключении приложение сначала экспортирует текущую схему в файл `.pow`, затем проверяет, что Windows сообщила ожидаемый GUID активной схемы. [Исходник][power]
 
-**V3 рассчитана на стационарный ПК.** В ней явно заданы `EPP=0`, `PERFBOOSTMODE=2`, минимум незапаркованных ядер `100%`, отключение PCIe ASPM и таймеров экрана и сна. Файлы `EXOVANCE-V2A.pow` и `Exovance-V3-04.12.2026.pow` в текущем дереве содержат одну схему. Отдельный установщик V3 также доступен в релизе. [Описание схемы](POWER-PLAN/EXOVANCE-V2A.md) · [Автономный установщик][v3-bat] · [Microsoft о PERFBOOSTMODE](https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-perfboostmode)
-
-**Power Scheme Manager** доступен из «Схем питания» и «Приложений». Он позволяет сравнить две схемы по значениям AC и DC, проверить активную схему по 32 целевым настройкам профиля V3, изменить отдельные значения и показать скрытые параметры в панели управления. Сравнение показывает настройки, которые видит Windows. Влияние на 1% low, время кадра и задержку ввода следует измерять на конкретном ПК. [Исходник][manager]
+**Power Scheme Manager** доступен из «Схем питания» и «Приложений». Он позволяет сравнить две схемы по значениям AC и DC, проверить активную схему по эталону `Exovance v2`, изменить отдельные значения и показать скрытые параметры в панели управления. Сравнение показывает настройки, которые видит Windows. Влияние на 1% low, время кадра и задержку ввода следует измерять на конкретном ПК. [Исходник][manager]
 
 ## Диагностика и откат
 
@@ -84,12 +82,10 @@ JSON-откат касается сохранённых значений рее�
 - **Настройки и происхождение компонентов.** Подробности сетевых твиков и русской справки, сведения о Device Tweaker и NVPI-R. [Сетевые твики CMD](docs/NETWORK-TWEAKS.md) · [Справка CMD](docs/RUSSIAN-MENU-HELP.md) · [Авторы Device Tweaker](DEVICE-TWEAKER-V2/CREDITS.md) · [NVPI-R](Resources/NVIDIA-PROFILE-INSPECTOR/README.md)
 - **Совместимость и ошибки.** Сборка и проверки в CI охватывают запуск и изолированные сценарии. Работа с конкретным драйвером и результат на реальном ПК зависят от конфигурации. [Аудит Windows 11 26H2](docs/WINDOWS-26H2-RESEARCH.md) · [Сообщить об ошибке](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/issues)
 
-[exe]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.2/Exovance.exe
-[sha]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.2/Exovance.exe.sha256
-[zip]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.2/Exovance-Rust-Windows-x64.zip
-[release]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-rust-v0.3.0-preview.2
-[v3-pow]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.2/Exovance-V3-04.12.2026.pow
-[v3-bat]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.2/Install-Exovance-V3-04.12.2026.bat
+[exe]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.3/Exovance.exe
+[sha]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.3/Exovance.exe.sha256
+[zip]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-rust-v0.3.0-preview.3/Exovance-Rust-Windows-x64.zip
+[release]: https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-rust-v0.3.0-preview.3
 [gpu]: EXOVANCE-RUST/src/gpu.rs
 [network]: EXOVANCE-RUST/src/network.rs
 [registry]: EXOVANCE-RUST/src/registry.rs
