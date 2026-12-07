@@ -12,3 +12,6 @@ Resources/NVIDIA-PROFILE-INSPECTOR/** -text whitespace=cr-at-eol
 
 # Original third-party Device Tweaker bundled alongside the maintained v2 fork.
 DEVICE-TWEAKER/** linguist-vendored
+
+# Keep the standalone Balanced installer in CMD-compatible CRLF.
+POWER-PLAN/Install-Balanced-LLC.bat -text whitespace=cr-at-eol

@@ -34,6 +34,17 @@ pub const ARSENZA: Profile = Profile {
     filename: "arsenza.pow",
 };
 
+const WINDOWS_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+const LLC_BALANCED_ID: Uuid = uuid::uuid!("115e11f1-1a07-4865-ad47-ab7972aa6750");
+const LLC_BALANCED_NAME: &str = "Balanced (LLC)";
+const LLC_BALANCED_AC_SETTINGS: [(&str, &str, &str); 5] = [
+    ("SUB_PROCESSOR", "PERFINCPOL", "2"),
+    ("SUB_PROCESSOR", "PERFDECPOL", "1"),
+    ("SUB_PROCESSOR", "CPMINCORES", "50"),
+    ("SUB_PROCESSOR", "CPMINCORES1", "100"),
+    ("SUB_PCIEXPRESS", "ASPM", "0"),
+];
+
 #[derive(Debug, Clone)]
 pub struct Scheme {
     pub id: Uuid,
@@ -199,6 +210,96 @@ fn check_hiberboot_and_log(log: &mut Journal) -> Result<()> {
     Ok(())
 }
 
+fn run_logged_power_command(
+    runner: &mut impl PowerCommand,
+    command: &[String],
+    log: &mut Journal,
+) -> Result<()> {
+    log.event(
+        "info",
+        "power_command_requested",
+        "Выполняется powercfg",
+        json!({"arguments": command}),
+    )?;
+    log.output(&runner.command(command)?)
+}
+
+fn verify_activation(
+    runner: &mut impl PowerCommand,
+    name: &str,
+    id: Uuid,
+    before: Uuid,
+    backup: &Path,
+    log: &mut Journal,
+) -> Result<()> {
+    let after = active(runner)?;
+    if after != id {
+        bail!("Запрос выполнен, но Windows сообщила другую активную схему: {after}");
+    }
+    check_hiberboot_and_log(log)?;
+    log.event(
+        "info",
+        "power_active_verified",
+        &format!("Windows подтвердила активную схему {name}"),
+        json!({"before": before, "after": after, "backup": backup.display().to_string()}),
+    )
+}
+
+fn activate_llc_balanced(runner: &mut impl PowerCommand, log: &mut Journal) -> Result<()> {
+    let schemes = list(runner)?;
+    let existing = schemes.iter().find(|scheme| scheme.id == LLC_BALANCED_ID);
+    if existing.is_some_and(|scheme| scheme.name != LLC_BALANCED_NAME) {
+        bail!("GUID схемы Balanced (LLC) уже занят другой схемой.");
+    }
+    let before = active(runner)?;
+    let backup = backup_active_scheme(runner, before, log)?;
+    let id = LLC_BALANCED_ID.to_string();
+    if existing.is_none() {
+        run_logged_power_command(
+            runner,
+            &args(&["/duplicatescheme", WINDOWS_BALANCED, &id]),
+            log,
+        )?;
+        let configured = (|| {
+            for (subgroup, setting, value) in LLC_BALANCED_AC_SETTINGS {
+                run_logged_power_command(
+                    runner,
+                    &args(&["/setacvalueindex", &id, subgroup, setting, value]),
+                    log,
+                )?;
+            }
+            // Name the copy once configuration is complete so a retry never activates a partial plan.
+            run_logged_power_command(
+                runner,
+                &args(&[
+                    "/changename",
+                    &id,
+                    LLC_BALANCED_NAME,
+                    "Desktop AC profile from LLC Playbook 1.0",
+                ]),
+                log,
+            )
+        })();
+        if let Err(error) = configured {
+            if let Err(cleanup) = runner.command(&args(&["/delete", &id])) {
+                return Err(error).context(format!(
+                    "Не удалось удалить незавершённую схему {id}: {cleanup:#}"
+                ));
+            }
+            return Err(error);
+        }
+    }
+    run_logged_power_command(runner, &args(&["/setactive", &id]), log)?;
+    verify_activation(
+        runner,
+        LLC_BALANCED_NAME,
+        LLC_BALANCED_ID,
+        before,
+        &backup,
+        log,
+    )
+}
+
 pub fn activate(
     runner: &mut impl PowerCommand,
     source: &Path,
@@ -210,27 +311,9 @@ pub fn activate(
     let before = active(runner)?;
     let backup = backup_active_scheme(runner, before, log)?;
     for command in activation_plan(schemes.iter().any(|s| s.id == id), source, profile) {
-        log.event(
-            "info",
-            "power_command_requested",
-            "Выполняется powercfg",
-            json!({"arguments": command}),
-        )?;
-        let text = runner.command(&command)?;
-        log.output(&text)?;
+        run_logged_power_command(runner, &command, log)?;
     }
-    let after = active(runner)?;
-    if after != id {
-        bail!("Запрос выполнен, но Windows сообщила другую активную схему: {after}");
-    }
-    check_hiberboot_and_log(log)?;
-    log.event(
-        "info",
-        "power_active_verified",
-        &format!("Windows подтвердила активную схему {}", profile.name),
-        json!({"before": before, "after": after, "backup": backup.display().to_string()}),
-    )?;
-    Ok(())
+    verify_activation(runner, profile.name, id, before, &backup, log)
 }
 
 pub fn source_file(root: &Path, filename: &str) -> Result<PathBuf> {
@@ -257,6 +340,7 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                 &format!("Активировать {}", ARSENZA.name),
                 "apply_arsenza",
             ),
+            Entry::action(7, "Активировать Balanced (LLC)", "apply_llc"),
             Entry::action(3, "Список схем и активная схема", "list"),
             Entry::action(4, "Экспортировать активную схему в .pow", "export"),
             Entry::action(5, "Открыть Электропитание Windows", "control"),
@@ -284,6 +368,14 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
             ..Default::default()
         };
 
+        entries[3].help = Help {
+            summary: "Десктопный профиль из LLC Playbook 1.0 на базе «Сбалансированной» Windows.".into(),
+            effect: "Сохраняет активную схему. При первом запуске копирует «Сбалансированную» и меняет пять настроек питания от сети. Затем активирует Balanced (LLC).".into(),
+            r#where: format!("Отдельная схема · GUID {LLC_BALANCED_ID}"),
+            recommendation: "Нажми Enter для активации. Путь к резервной копии появится в журнале.".into(),
+            ..Default::default()
+        };
+
         let Some(choice) = ui.choose("Схемы питания · Rust", &entries, &status)?
         else {
             return Ok(());
@@ -305,6 +397,14 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
                             profile.name,
                             log.directory.display()
                         ),
+                        &status,
+                    )?;
+                }
+                7 => {
+                    activate_llc_balanced(&mut WindowsPower, log)?;
+                    ui.text(
+                        "Схема применена",
+                        &format!("Windows подтвердила активную Balanced (LLC).\nРезервная копия находится в папке журнала: {}", log.directory.display()),
                         &status,
                     )?;
                 }
@@ -467,6 +567,90 @@ mod tests {
     }
 
     #[test]
+    fn llc_balanced_backs_up_configures_and_reuses_the_scheme() {
+        struct MockPower {
+            active: Uuid,
+            ready: bool,
+            commands: Vec<Vec<String>>,
+        }
+
+        impl PowerCommand for MockPower {
+            fn command(&mut self, command: &[String]) -> Result<String> {
+                self.commands.push(command.to_vec());
+                match command[0].as_str() {
+                    "/list" => {
+                        let mut output = format!("GUID: {WINDOWS_BALANCED} (Balanced)");
+                        if self.ready {
+                            output.push_str(&format!(
+                                "\nGUID: {LLC_BALANCED_ID} ({LLC_BALANCED_NAME})"
+                            ));
+                        }
+                        return Ok(output);
+                    }
+                    "/export" => std::fs::write(&command[1], b"mock backup")?,
+                    "/changename" => self.ready = true,
+                    "/setactive" => self.active = Uuid::parse_str(&command[1])?,
+                    _ => {}
+                }
+                Ok(String::new())
+            }
+
+            fn active_scheme(&mut self) -> Result<Uuid> {
+                Ok(self.active)
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("exovance-test-{}", Uuid::new_v4()));
+        let mut log = Journal::create(&root).unwrap();
+        let mut runner = MockPower {
+            active: EXOVANCE.id,
+            ready: false,
+            commands: Vec::new(),
+        };
+        activate_llc_balanced(&mut runner, &mut log).unwrap();
+        let commands = &runner.commands;
+        assert_eq!(commands[1][0], "/export");
+        assert_eq!(commands[1][2], EXOVANCE.id.to_string());
+        assert_eq!(
+            commands[2],
+            [
+                "/duplicatescheme",
+                WINDOWS_BALANCED,
+                &LLC_BALANCED_ID.to_string()
+            ]
+        );
+        for (command, (subgroup, name, value)) in
+            commands[3..8].iter().zip(LLC_BALANCED_AC_SETTINGS)
+        {
+            assert_eq!(
+                command,
+                &args(&[
+                    "/setacvalueindex",
+                    &LLC_BALANCED_ID.to_string(),
+                    subgroup,
+                    name,
+                    value
+                ])
+            );
+        }
+        assert_eq!(commands[8][0], "/changename");
+        assert_eq!(runner.active, LLC_BALANCED_ID);
+
+        runner.commands.clear();
+        activate_llc_balanced(&mut runner, &mut log).unwrap();
+        assert_eq!(
+            runner
+                .commands
+                .iter()
+                .map(|command| command[0].as_str())
+                .collect::<Vec<_>>(),
+            ["/list", "/export", "/setactive"]
+        );
+        drop(log);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_backup_never_reaches_import_or_activation() {
         struct FailBackup {
             writes: usize,
@@ -491,6 +675,7 @@ mod tests {
         for profile in [EXOVANCE, ARSENZA] {
             assert!(activate(&mut runner, Path::new("fake.pow"), profile, &mut log).is_err());
         }
+        assert!(activate_llc_balanced(&mut runner, &mut log).is_err());
         assert_eq!(runner.writes, 0);
         drop(log);
         std::fs::remove_dir_all(root).unwrap();

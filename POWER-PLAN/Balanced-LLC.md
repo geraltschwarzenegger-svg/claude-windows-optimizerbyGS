@@ -10,16 +10,11 @@
 | Минимум для второго класса ядер (`CPMINCORES1`) | `100%` |
 | Энергосбережение линии PCIe (`ASPM`) | `0` |
 
-Каждый запуск создаёт новую схему с отдельным GUID. Из PowerShell от имени администратора, в папке со скриптом, выполни:
+## Активация
 
-```powershell
-.\Balanced-LLC-Desktop.ps1
-```
+- **В Exovance.exe** открой «Схемы питания» → «Активировать Balanced (LLC)». Новая схема станет активной после сохранения резервной копии в папке журнала.
+- **Отдельно** скачай `Install-Balanced-LLC.bat`, открой двойным кликом и подтверди UAC. Установщик сохранит прежнюю схему в `%LOCALAPPDATA%\Exovance\power-backups`.
 
-Созданную схему можно выбрать в «Электропитании» Windows. Для создания и активации за один запуск передай `-Activate`:
+Первый запуск создаёт копию штатной схемы. При повторном запуске Exovance и BAT используют один и тот же GUID, чтобы переключаться на уже созданную схему.
 
-```powershell
-.\Balanced-LLC-Desktop.ps1 -Activate
-```
-
-[Скрипт Balanced-LLC-Desktop.ps1](Balanced-LLC-Desktop.ps1) · [Справка Microsoft по powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options)
+[Скачать Install-Balanced-LLC.bat](https://raw.githubusercontent.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/main/POWER-PLAN/Install-Balanced-LLC.bat) · [Справка Microsoft по powercfg](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options)
