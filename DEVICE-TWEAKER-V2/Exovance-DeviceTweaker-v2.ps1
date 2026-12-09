@@ -1990,7 +1990,7 @@ function Select-DeviceTweakerBackupFile {
     try {
         $dialog = [System.Windows.Forms.OpenFileDialog]::new()
         $dialog.Title = "Select device settings backup JSON"
-        $dialog.Filter = "Device settings backup (device_settings_backup.json)|device_settings_backup.json|JSON files (*.json)|*.json|All files (*.*)|*.*"
+        $dialog.Filter = ("Exovance v2 backup ({0})|{0};device_settings_backup.json|JSON files (*.json)|*.json|All files (*.*)|*.*" -f $script:DeviceTweakerBackupFileName)
         $dialog.FileName = $script:DeviceTweakerBackupFileName
         $dialog.CheckFileExists = $true
         $dialog.CheckPathExists = $true
@@ -2221,15 +2221,19 @@ function Get-DeviceTweakerRegistryValueState {
             "$relativePath\$SubkeySuffix"
         }
 
-        $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($targetSubkey, $false)
-        if ($regKey -ne $null) {
-            $state.SubkeyExists = $true
-            $value = $regKey.GetValue($ValueName, $null)
-            if ($null -ne $value) {
-                $state.Present = $true
-                $state.Value = $value
+        $regKey = $null
+        try {
+            $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($targetSubkey, $false)
+            if ($regKey -ne $null) {
+                $state.SubkeyExists = $true
+                $value = $regKey.GetValue($ValueName, $null)
+                if ($null -ne $value) {
+                    $state.Present = $true
+                    $state.Value = $value
+                }
             }
-            $regKey.Close()
+        } finally {
+            if ($null -ne $regKey) { $regKey.Dispose() }
         }
     } catch { }
 
@@ -2244,18 +2248,21 @@ function Set-DeviceTweakerRegistryDWordValue {
         [Parameter(Mandatory=$true)][object]$Value
     )
 
+    $failureDetail = 'registry operation failed (no writable key returned).'
+    $regKey = $null
     try {
         $relativePath = Get-RelativeRegistryPath $RegistryPath
-        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure 'Set-DeviceTweakerRegistryDWordValue: registry operation failed.'; return $false }
+        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting $ValueName ('Set-DeviceTweakerRegistryDWordValue: invalid registry path.'); return $false }
         $targetSubkey = if ([string]::IsNullOrWhiteSpace([string]$SubkeySuffix)) { $relativePath } else { "$relativePath\$SubkeySuffix" }
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($targetSubkey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
         if ($regKey -ne $null) {
             $regKey.SetValue($ValueName, [int]$Value, [Microsoft.Win32.RegistryValueKind]::DWord)
-            $regKey.Close()
+            try { Write-ExovanceSettingAccepted -DevicePath $RegistryPath -Setting $ValueName -Value ([int]$Value) } catch { }
             return $true
         }
-    } catch { }
-    Add-ExovanceWriteFailure 'Set-DeviceTweakerRegistryDWordValue: registry operation failed.'; return $false
+    } catch { $failureDetail = $_.Exception.Message }
+    finally { if ($null -ne $regKey) { $regKey.Dispose() } }
+    Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting $ValueName ('Set-DeviceTweakerRegistryDWordValue (' + $ValueName + '): ' + $failureDetail); return $false
 }
 
 function Remove-DeviceTweakerRegistryValue {
@@ -2265,20 +2272,23 @@ function Remove-DeviceTweakerRegistryValue {
         [Parameter(Mandatory=$true)][string]$ValueName
     )
 
+    $failureDetail = 'registry operation failed.'
+    $regKey = $null
     try {
         $relativePath = Get-RelativeRegistryPath $RegistryPath
-        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure 'Remove-DeviceTweakerRegistryValue: registry operation failed.'; return $false }
+        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting $ValueName ('Remove-DeviceTweakerRegistryValue: invalid registry path.'); return $false }
         $targetSubkey = if ([string]::IsNullOrWhiteSpace([string]$SubkeySuffix)) { $relativePath } else { "$relativePath\$SubkeySuffix" }
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($targetSubkey, $true)
         if ($regKey -ne $null) {
             if ($regKey.GetValue($ValueName, $null) -ne $null) {
                 $regKey.DeleteValue($ValueName, $false)
+                try { Write-ExovanceSettingAccepted -DevicePath $RegistryPath -Setting ($ValueName + ' removed') -Value $null } catch { }
             }
-            $regKey.Close()
         }
         return $true
-    } catch { }
-    Add-ExovanceWriteFailure 'Remove-DeviceTweakerRegistryValue: registry operation failed.'; return $false
+    } catch { $failureDetail = $_.Exception.Message }
+    finally { if ($null -ne $regKey) { $regKey.Dispose() } }
+    Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting $ValueName ('Remove-DeviceTweakerRegistryValue (' + $ValueName + '): ' + $failureDetail); return $false
 }
 
 function Normalize-DeviceTweakerBackupRegistryPath {
@@ -2983,6 +2993,7 @@ using Microsoft.Win32.SafeHandles;
 public static class ExovancePalette
 {
     public static readonly Color Background = Color.FromArgb(13, 18, 28);
+    public static readonly Color SurfaceAlt = Color.FromArgb(16, 23, 36);
     public static readonly Color Card = Color.FromArgb(19, 27, 40);
     public static readonly Color Raised = Color.FromArgb(27, 38, 54);
     public static readonly Color Border = Color.FromArgb(47, 63, 82);
@@ -2990,8 +3001,13 @@ public static class ExovancePalette
     public static readonly Color Muted = Color.FromArgb(154, 173, 194);
     public static readonly Color Accent = Color.FromArgb(83, 235, 195);
     public static readonly Color Violet = Color.FromArgb(166, 150, 255);
+    public static readonly Color Info = Color.FromArgb(124, 196, 250);
     public static readonly Color Warning = Color.FromArgb(255, 200, 113);
     public static readonly Color Error = Color.FromArgb(255, 126, 145);
+    public static readonly Color ScrollThumb = Color.FromArgb(52, 71, 94);
+    public static readonly Color ScrollThumbHover = Color.FromArgb(77, 106, 138);
+    public static readonly Color LockedFill = Color.FromArgb(16, 22, 34);
+    public static readonly Color LockedText = Color.FromArgb(112, 130, 152);
     public static Color CpuFill(bool selected, bool hovered)
     {
         return selected ? Color.FromArgb(23, 70, 66) : (hovered ? Raised : Card);
@@ -3057,16 +3073,66 @@ public static class ExovanceVisuals
     }
     public static void CardFrame(Graphics g, Rectangle bounds, string title, Font font)
     {
+        CardFrame(g, bounds, title, font, null, Color.Empty, null, Color.Empty);
+    }
+    public static void CardFrame(Graphics g, Rectangle bounds, string title, Font font, string badgeText, Color badgeColor, string secondaryBadgeText, Color secondaryBadgeColor)
+    {
         SmoothingMode old = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Rectangle rect = new Rectangle(bounds.X + 1, bounds.Y + 8, Math.Max(2, bounds.Width - 3), Math.Max(2, bounds.Height - 10));
-        using (GraphicsPath path = Round(rect, 10))
+        Rectangle rect = new Rectangle(bounds.X + 1, bounds.Y + 9, Math.Max(2, bounds.Width - 3), Math.Max(2, bounds.Height - 11));
+        using (GraphicsPath path = Round(rect, 11))
         using (SolidBrush fill = new SolidBrush(ExovancePalette.Card))
         using (Pen border = new Pen(ExovancePalette.Border)) { g.FillPath(fill, path); g.DrawPath(border, path); }
-        Size label = HeaderSurface.MeasureTextSize(title ?? String.Empty, font);
-        Rectangle labelRect = new Rectangle(bounds.Left + 14, bounds.Top, Math.Min(Math.Max(1, bounds.Width - 28), label.Width + 12), label.Height + 2);
-        using (SolidBrush fill = new SolidBrush(ExovancePalette.Card)) { g.FillRectangle(fill, labelRect); }
-        TextRenderer.DrawText(g, title ?? String.Empty, font, labelRect, ExovancePalette.Text, TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        int rightReserve = 16;
+        using (Font badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+        {
+            if (!String.IsNullOrEmpty(secondaryBadgeText))
+            {
+                Color c2 = secondaryBadgeColor.IsEmpty ? ExovancePalette.Muted : secondaryBadgeColor;
+                Size sz2 = HeaderSurface.MeasureTextSize(secondaryBadgeText, badgeFont);
+                int w2 = sz2.Width + 14;
+                int h2 = Math.Max(18, sz2.Height + 2);
+                Rectangle pill2 = new Rectangle(rect.Right - rightReserve - w2, bounds.Top + 1, w2, h2);
+                using (GraphicsPath pp2 = Round(pill2, 6))
+                using (SolidBrush bf2 = new SolidBrush(Color.FromArgb(30, c2.R, c2.G, c2.B)))
+                using (SolidBrush bg2 = new SolidBrush(ExovancePalette.Card))
+                using (Pen bp2 = new Pen(Color.FromArgb(140, c2.R, c2.G, c2.B)))
+                {
+                    g.FillPath(bg2, pp2);
+                    g.FillPath(bf2, pp2);
+                    g.DrawPath(bp2, pp2);
+                }
+                TextRenderer.DrawText(g, secondaryBadgeText, badgeFont, pill2, c2, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                rightReserve += w2 + 8;
+            }
+            if (!String.IsNullOrEmpty(badgeText))
+            {
+                Color c1 = badgeColor.IsEmpty ? ExovancePalette.Accent : badgeColor;
+                Size sz1 = HeaderSurface.MeasureTextSize(badgeText, badgeFont);
+                int w1 = sz1.Width + 14;
+                int h1 = Math.Max(18, sz1.Height + 2);
+                Rectangle pill1 = new Rectangle(rect.Right - rightReserve - w1, bounds.Top + 1, w1, h1);
+                using (GraphicsPath pp1 = Round(pill1, 6))
+                using (SolidBrush bf1 = new SolidBrush(Color.FromArgb(34, c1.R, c1.G, c1.B)))
+                using (SolidBrush bg1 = new SolidBrush(ExovancePalette.Card))
+                using (Pen bp1 = new Pen(Color.FromArgb(160, c1.R, c1.G, c1.B)))
+                {
+                    g.FillPath(bg1, pp1);
+                    g.FillPath(bf1, pp1);
+                    g.DrawPath(bp1, pp1);
+                }
+                TextRenderer.DrawText(g, badgeText, badgeFont, pill1, c1, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                rightReserve += w1 + 10;
+            }
+        }
+        if (!String.IsNullOrEmpty(title))
+        {
+            Size label = HeaderSurface.MeasureTextSize(title, font);
+            int maxTitleW = Math.Max(1, bounds.Width - 18 - rightReserve);
+            Rectangle labelRect = new Rectangle(bounds.Left + 14, bounds.Top, Math.Min(maxTitleW, label.Width + 14), label.Height + 2);
+            using (SolidBrush fill = new SolidBrush(ExovancePalette.Card)) { g.FillRectangle(fill, labelRect); }
+            TextRenderer.DrawText(g, title, font, labelRect, ExovancePalette.Text, TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
         g.SmoothingMode = old;
     }
     public static void ApplyTo(Control root)
@@ -3083,9 +3149,17 @@ public static class ExovanceVisuals
                 combo.BackColor = ExovancePalette.Raised;
                 combo.ForeColor = ExovancePalette.Text;
                 combo.DrawMode = DrawMode.OwnerDrawFixed;
-                combo.ItemHeight = Math.Max(20, combo.Font.Height + 4);
+                combo.ItemHeight = Math.Max(22, combo.Font.Height + 4);
+                combo.DrawItem -= DrawComboItem;
                 combo.DrawItem += DrawComboItem;
                 combo.SelectionChangeCommitted += delegate { ExovanceInteractionState.MarkChanged(); };
+            }
+            NumericUpDown nud = root as NumericUpDown;
+            if (nud != null)
+            {
+                nud.BackColor = ExovancePalette.Raised;
+                nud.ForeColor = ExovancePalette.Text;
+                nud.BorderStyle = BorderStyle.FixedSingle;
             }
             TextBoxBase input = root as TextBoxBase;
             if (input != null) { input.BackColor = ExovancePalette.Raised; input.ForeColor = ExovancePalette.Text; }
@@ -3103,20 +3177,22 @@ public static class ExovanceVisuals
         }
         foreach (Control child in root.Controls) { ApplyTo(child); }
     }
-    private static void DrawComboItem(object sender, DrawItemEventArgs e)
+    internal static void DrawComboItem(object sender, DrawItemEventArgs e)
     {
         ComboBox combo = sender as ComboBox;
         if (combo == null) { return; }
-        bool active = (e.State & DrawItemState.Selected) != 0;
-        Color fill = active ? Color.FromArgb(30, 72, 70) : ExovancePalette.Raised;
+        bool isEdit = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        bool active = !isEdit && (e.State & DrawItemState.Selected) != 0;
+        Color fill = !combo.Enabled ? ExovancePalette.LockedFill : (active ? Color.FromArgb(30, 72, 70) : ExovancePalette.Raised);
         using (SolidBrush brush = new SolidBrush(fill)) { e.Graphics.FillRectangle(brush, e.Bounds); }
         string text = e.Index >= 0 && e.Index < combo.Items.Count ? combo.GetItemText(combo.Items[e.Index]) : combo.Text;
         Rectangle textBounds = Rectangle.Inflate(e.Bounds, -7, 0);
         bool enabledValue = String.Equals(text, "Enabled", StringComparison.OrdinalIgnoreCase) || String.Equals(text, "On", StringComparison.OrdinalIgnoreCase);
         bool disabledValue = String.Equals(text, "Disabled", StringComparison.OrdinalIgnoreCase) || String.Equals(text, "Off", StringComparison.OrdinalIgnoreCase);
-        Color textColor = !combo.Enabled ? ExovancePalette.Muted : (active || enabledValue ? ExovancePalette.Accent : (disabledValue ? ExovancePalette.Muted : ExovancePalette.Text));
+        bool highValue = String.Equals(text, "High", StringComparison.OrdinalIgnoreCase);
+        Color textColor = !combo.Enabled ? ExovancePalette.LockedText : (active || enabledValue ? ExovancePalette.Accent : (highValue ? ExovancePalette.Warning : (disabledValue ? ExovancePalette.Muted : ExovancePalette.Text)));
         TextRenderer.DrawText(e.Graphics, text, e.Font, textBounds, textColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        e.DrawFocusRectangle();
+        if (active) { e.DrawFocusRectangle(); }
     }
 }
 
@@ -6194,7 +6270,8 @@ public sealed class DeviceEditorTextElement
             Math.Max(1, bounds.Height - _padding.Top - _padding.Bottom));
         TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
         if (!_useMnemonic) { flags |= TextFormatFlags.NoPrefix; }
-        TextRenderer.DrawText(g, _text, Font, textBounds, ForeColor, _backColor.IsEmpty ? _owner.BackColor : _backColor, flags);
+        Color textBg = _backColor.IsEmpty ? ExovancePalette.Card : _backColor;
+        TextRenderer.DrawText(g, _text, Font, textBounds, ForeColor, textBg, flags);
     }
 
     internal void RaiseClick()
@@ -6309,9 +6386,13 @@ public sealed class DeviceEditorBorderElement
     internal void Draw(Graphics g)
     {
         if (!_visible || _width <= 0 || _height <= 0) { return; }
-        Rectangle r = Bounds;
-        using (SolidBrush b = new SolidBrush(_backColor)) { g.FillRectangle(b, r); }
-        ControlPaint.DrawBorder(g, r, _borderColor, ButtonBorderStyle.Solid);
+        Rectangle r = new Rectangle(_left, _top, Math.Max(1, _width - 1), Math.Max(1, _height - 1));
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath path = ExovanceVisuals.Round(r, 7))
+        using (SolidBrush b = new SolidBrush(_backColor))
+        using (Pen p = new Pen(_borderColor, 1f)) { g.FillPath(b, path); g.DrawPath(p, path); }
+        g.SmoothingMode = old;
     }
 }
 
@@ -6323,9 +6404,14 @@ public sealed class DeviceEditorFrameElement
     private readonly Color _foreColor;
     private readonly Color _backColor;
     private readonly int _left;
-    private readonly int _top;
+    private int _top;
     private readonly int _width;
     private readonly int _height;
+    public bool Visible { get; set; }
+    public string BadgeText { get; set; }
+    public Color BadgeColor { get; set; }
+    public string SecondaryBadgeText { get; set; }
+    public Color SecondaryBadgeColor { get; set; }
 
     internal DeviceEditorFrameElement(DeviceEditorSurface owner, string text, Font font, Color foreColor, Color backColor, int left, int top, int width, int height)
     {
@@ -6338,14 +6424,84 @@ public sealed class DeviceEditorFrameElement
         _top = top;
         _width = Math.Max(1, width);
         _height = Math.Max(1, height);
+        Visible = true;
     }
 
+    public int Top { get { return _top; } set { _top = value; } }
+    public int Height { get { return _height; } }
     public int Bottom { get { return _top + _height; } }
     public Rectangle Bounds { get { return new Rectangle(_left, _top, _width, _height); } }
 
     internal void Draw(Graphics g)
     {
-        ExovanceVisuals.CardFrame(g, Bounds, _text, _font ?? _owner.Font);
+        if (!Visible) { return; }
+        ExovanceVisuals.CardFrame(g, Bounds, _text, _font ?? _owner.Font, BadgeText, BadgeColor, SecondaryBadgeText, SecondaryBadgeColor);
+    }
+}
+
+public sealed class DeviceCardSlot
+{
+    public object DeviceKey;
+    public string CategoryBucket;
+    public string SearchText;
+    public DeviceEditorFrameElement Frame;
+    public List<DeviceEditorBorderElement> Borders = new List<DeviceEditorBorderElement>();
+    public List<DeviceEditorTextElement> Texts = new List<DeviceEditorTextElement>();
+    public List<Control> Controls = new List<Control>();
+    public List<bool> BorderBaseVisible = new List<bool>();
+    public List<bool> TextBaseVisible = new List<bool>();
+    public List<bool> ControlBaseVisible = new List<bool>();
+    public int CurrentTop;
+    public int CardHeight;
+    public bool Visible = true;
+
+    public void SetBaseVisible(object target, bool visible)
+    {
+        if (target == null) { return; }
+        Control ctrl = target as Control;
+        if (ctrl != null)
+        {
+            for (int i = 0; i < Controls.Count; i++)
+            {
+                if (Object.ReferenceEquals(Controls[i], ctrl))
+                {
+                    if (i < ControlBaseVisible.Count) { ControlBaseVisible[i] = visible; }
+                    ctrl.Visible = Visible && visible;
+                    return;
+                }
+            }
+            ctrl.Visible = Visible && visible;
+            return;
+        }
+        DeviceEditorTextElement txt = target as DeviceEditorTextElement;
+        if (txt != null)
+        {
+            for (int i = 0; i < Texts.Count; i++)
+            {
+                if (Object.ReferenceEquals(Texts[i], txt))
+                {
+                    if (i < TextBaseVisible.Count) { TextBaseVisible[i] = visible; }
+                    txt.Visible = Visible && visible;
+                    return;
+                }
+            }
+            txt.Visible = Visible && visible;
+            return;
+        }
+        DeviceEditorBorderElement brd = target as DeviceEditorBorderElement;
+        if (brd != null)
+        {
+            for (int i = 0; i < Borders.Count; i++)
+            {
+                if (Object.ReferenceEquals(Borders[i], brd))
+                {
+                    if (i < BorderBaseVisible.Count) { BorderBaseVisible[i] = visible; }
+                    brd.Visible = Visible && visible;
+                    return;
+                }
+            }
+            brd.Visible = Visible && visible;
+        }
     }
 }
 
@@ -6376,15 +6532,18 @@ public class DeviceEditorSurface : Control
 
     public bool DrawOuterFrame { get; set; }
 
-    public void MovePaintModelTo(DeviceEditorSurface target, int offsetX, int offsetY)
+    public DeviceEditorFrameElement MovePaintModelTo(DeviceEditorSurface target, int offsetX, int offsetY, DeviceCardSlot slot)
     {
-        if (target == null || Object.ReferenceEquals(target, this)) { return; }
+        if (target == null || Object.ReferenceEquals(target, this)) { return null; }
+        DeviceEditorFrameElement createdFrame = null;
         target.SuspendLayout();
         try
         {
             if (DrawOuterFrame)
             {
-                target._frameElements.Add(new DeviceEditorFrameElement(target, Text, Font, ForeColor, BackColor, offsetX, offsetY, Width, Height));
+                createdFrame = new DeviceEditorFrameElement(target, Text, Font, ForeColor, BackColor, offsetX, offsetY, Width, Height);
+                target._frameElements.Add(createdFrame);
+                if (slot != null) { slot.Frame = createdFrame; }
             }
             for (int i = 0; i < _borderElements.Count; i++)
             {
@@ -6392,6 +6551,7 @@ public class DeviceEditorSurface : Control
                 if (border == null) { continue; }
                 border.Rehome(target, offsetX, offsetY);
                 target._borderElements.Add(border);
+                if (slot != null) { slot.Borders.Add(border); slot.BorderBaseVisible.Add(border.Visible); }
             }
             for (int i = 0; i < _textElements.Count; i++)
             {
@@ -6399,6 +6559,7 @@ public class DeviceEditorSurface : Control
                 if (element == null) { continue; }
                 element.Rehome(target, offsetX, offsetY);
                 target._textElements.Add(element);
+                if (slot != null) { slot.Texts.Add(element); slot.TextBaseVisible.Add(element.Visible); }
             }
             _frameElements.Clear();
             _borderElements.Clear();
@@ -6409,6 +6570,12 @@ public class DeviceEditorSurface : Control
         {
             target.ResumeLayout(false);
         }
+        return createdFrame;
+    }
+
+    public void MovePaintModelTo(DeviceEditorSurface target, int offsetX, int offsetY)
+    {
+        MovePaintModelTo(target, offsetX, offsetY, null);
     }
 
     public DeviceEditorTextElement CreateTextElement()
@@ -6490,7 +6657,7 @@ public class DeviceEditorSurface : Control
             int bottom = 0;
             foreach (DeviceEditorFrameElement frame in _frameElements)
             {
-                if (frame.Bottom > bottom) { bottom = frame.Bottom; }
+                if (frame.Visible && frame.Bottom > bottom) { bottom = frame.Bottom; }
             }
             foreach (DeviceEditorTextElement element in _textElements)
             {
@@ -6526,7 +6693,7 @@ public class DeviceEditorSurface : Control
         for (int i = 0; i < _frameElements.Count; i++)
         {
             DeviceEditorFrameElement frame = _frameElements[i];
-            if (frame != null && frame.Bounds.IntersectsWith(clip))
+            if (frame != null && frame.Visible && frame.Bounds.IntersectsWith(clip))
             {
                 frame.Draw(e.Graphics);
             }
@@ -6613,13 +6780,98 @@ public sealed class DeviceEditorControl : DeviceEditorSurface
 
 public sealed class DeviceTweakerMainSurface : DeviceEditorSurface
 {
+    private readonly List<DeviceCardSlot> _cardSlots = new List<DeviceCardSlot>();
+
     public DeviceTweakerMainSurface() : base()
     {
         DrawOuterFrame = false;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.ContainerControl, true);
-        BackColor = Color.Black;
+        BackColor = ExovancePalette.Background;
         TabStop = false;
         UpdateStyles();
+    }
+
+    public List<DeviceCardSlot> CardSlots { get { return _cardSlots; } }
+
+    public void RegisterCardSlot(DeviceCardSlot slot)
+    {
+        if (slot != null) { _cardSlots.Add(slot); }
+    }
+
+    public int ApplyCardFilter(string categoryBucket, string query, Control reservedRoot, int startTop, int spacing)
+    {
+        string cat = (categoryBucket ?? "All").Trim();
+        string q = (query ?? String.Empty).Trim();
+        bool allCat = String.IsNullOrEmpty(cat) || String.Equals(cat, "All", StringComparison.OrdinalIgnoreCase);
+        bool hasQuery = !String.IsNullOrEmpty(q);
+        int top = Math.Max(0, startTop);
+        int gap = spacing > 0 ? spacing : 10;
+
+        SuspendLayout();
+        try
+        {
+            for (int s = 0; s < _cardSlots.Count; s++)
+            {
+                DeviceCardSlot slot = _cardSlots[s];
+                if (slot == null) { continue; }
+                bool matchCat = allCat || String.Equals(slot.CategoryBucket, cat, StringComparison.OrdinalIgnoreCase);
+                bool matchQ = !hasQuery || (slot.SearchText != null && slot.SearchText.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
+                bool show = matchCat && matchQ;
+
+                if (show)
+                {
+                    int deltaY = top - slot.CurrentTop;
+                    if (!slot.Visible)
+                    {
+                        if (slot.Frame != null) { slot.Frame.Visible = true; }
+                        for (int i = 0; i < slot.Borders.Count; i++) { slot.Borders[i].Visible = slot.BorderBaseVisible[i]; }
+                        for (int i = 0; i < slot.Texts.Count; i++) { slot.Texts[i].Visible = slot.TextBaseVisible[i]; }
+                        for (int i = 0; i < slot.Controls.Count; i++) { slot.Controls[i].Visible = slot.ControlBaseVisible[i]; }
+                        slot.Visible = true;
+                    }
+                    if (deltaY != 0)
+                    {
+                        if (slot.Frame != null) { slot.Frame.Top += deltaY; }
+                        for (int i = 0; i < slot.Borders.Count; i++) { slot.Borders[i].Top += deltaY; }
+                        for (int i = 0; i < slot.Texts.Count; i++) { slot.Texts[i].Top += deltaY; }
+                        for (int i = 0; i < slot.Controls.Count; i++) { slot.Controls[i].Top += deltaY; }
+                        slot.CurrentTop = top;
+                    }
+                    top += slot.CardHeight + gap;
+                }
+                else
+                {
+                    if (slot.Visible)
+                    {
+                        for (int i = 0; i < slot.Borders.Count; i++) { slot.BorderBaseVisible[i] = slot.Borders[i].Visible; slot.Borders[i].Visible = false; }
+                        for (int i = 0; i < slot.Texts.Count; i++) { slot.TextBaseVisible[i] = slot.Texts[i].Visible; slot.Texts[i].Visible = false; }
+                        for (int i = 0; i < slot.Controls.Count; i++) { slot.ControlBaseVisible[i] = slot.Controls[i].Visible; slot.Controls[i].Visible = false; }
+                        if (slot.Frame != null) { slot.Frame.Visible = false; }
+                        slot.Visible = false;
+                    }
+                }
+            }
+
+            if (reservedRoot != null && !reservedRoot.IsDisposed)
+            {
+                reservedRoot.Top = top;
+                top = reservedRoot.Bottom + 10;
+            }
+            Height = Math.Max(1, top + 20);
+        }
+        finally
+        {
+            ResumeLayout(false);
+            Invalidate();
+        }
+        return Height;
+    }
+
+    public int GetVisibleCardCount()
+    {
+        int count = 0;
+        for (int i = 0; i < _cardSlots.Count; i++) { if (_cardSlots[i] != null && _cardSlots[i].Visible) { count++; } }
+        return count;
     }
 }
 
@@ -6718,8 +6970,129 @@ public sealed class DeviceEditorState
     public DeviceEditorTextElement IrqLabel;
     public DeviceEditorTextElement IrqValueLabel;
     public DeviceEditorTextElement RegistryPathElement;
+    public DeviceCardSlot CardSlot;
     public int BodyTopOffset;
     internal bool Updating;
+}
+
+public sealed class PciMsiCapabilityInfo
+{
+    public bool Known;
+    public uint SupportMask;
+    public bool SupportsLine;
+    public bool SupportsMsi;
+    public bool SupportsMsiX;
+    public int MaxMessages;
+    public string SummaryText;
+}
+
+public static class DeviceTweakerPciMsiNative
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVPROPKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    private const uint CM_LOCATE_DEVNODE_NORMAL = 0x00000000;
+    private const uint CM_LOCATE_DEVNODE_PHANTOM = 0x00000001;
+    private const uint DEVPROP_TYPE_UINT32 = 0x00000007;
+
+    private static readonly Guid PciPropGuid = new Guid("3AB22E31-8264-4B4E-9AF5-A8D2D8E33E62");
+    private static readonly DEVPROPKEY KeyInterruptSupport = new DEVPROPKEY { fmtid = PciPropGuid, pid = 14 };
+    private static readonly DEVPROPKEY KeyInterruptMessageMax = new DEVPROPKEY { fmtid = PciPropGuid, pid = 15 };
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PciMsiCapabilityInfo> Cache =
+        new System.Collections.Concurrent.ConcurrentDictionary<string, PciMsiCapabilityInfo>(StringComparer.OrdinalIgnoreCase);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern int CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern int CM_Get_DevNode_PropertyW(
+        uint dnDevInst,
+        ref DEVPROPKEY propertyKey,
+        out uint propertyType,
+        byte[] propertyBuffer,
+        ref uint propertyBufferSize,
+        uint ulFlags);
+
+    public static string ExtractInstanceId(string pnpOrRegistryPath)
+    {
+        if (String.IsNullOrWhiteSpace(pnpOrRegistryPath)) { return String.Empty; }
+        string s = pnpOrRegistryPath.Trim();
+        int idx = s.IndexOf("\\Enum\\", StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0) { s = s.Substring(idx + 6); }
+        int dpIdx = s.IndexOf("\\Device Parameters", StringComparison.OrdinalIgnoreCase);
+        if (dpIdx > 0) { s = s.Substring(0, dpIdx); }
+        return s.Trim('\\');
+    }
+
+    public static PciMsiCapabilityInfo QueryByPath(string pnpOrRegistryPath)
+    {
+        string instanceId = ExtractInstanceId(pnpOrRegistryPath);
+        if (String.IsNullOrEmpty(instanceId))
+        {
+            return new PciMsiCapabilityInfo { Known = false, SummaryText = String.Empty };
+        }
+        return Cache.GetOrAdd(instanceId, QueryUncached);
+    }
+
+    private static PciMsiCapabilityInfo QueryUncached(string instanceId)
+    {
+        PciMsiCapabilityInfo info = new PciMsiCapabilityInfo { Known = false, SummaryText = String.Empty };
+        try
+        {
+            if (instanceId.StartsWith("SWD\\", StringComparison.OrdinalIgnoreCase) ||
+                instanceId.StartsWith("ROOT\\", StringComparison.OrdinalIgnoreCase) ||
+                instanceId.StartsWith("VMBUS\\", StringComparison.OrdinalIgnoreCase) ||
+                instanceId.StartsWith("USBSTOR\\", StringComparison.OrdinalIgnoreCase) ||
+                instanceId.StartsWith("BTH\\", StringComparison.OrdinalIgnoreCase))
+            {
+                info.Known = true;
+                info.SupportsLine = true;
+                info.SummaryText = "NON-PCI";
+                return info;
+            }
+            uint devInst = 0;
+            int cr = CM_Locate_DevNodeW(out devInst, instanceId, CM_LOCATE_DEVNODE_NORMAL);
+            if (cr != 0) { cr = CM_Locate_DevNodeW(out devInst, instanceId, CM_LOCATE_DEVNODE_PHANTOM); }
+            if (cr != 0 || devInst == 0) { return info; }
+
+            uint propType = 0;
+            byte[] buf = new byte[4];
+            uint bufSize = 4;
+            DEVPROPKEY kSup = KeyInterruptSupport;
+            int r1 = CM_Get_DevNode_PropertyW(devInst, ref kSup, out propType, buf, ref bufSize, 0);
+            if (r1 == 0 && propType == DEVPROP_TYPE_UINT32 && bufSize >= 4)
+            {
+                uint mask = BitConverter.ToUInt32(buf, 0);
+                info.Known = true;
+                info.SupportMask = mask;
+                info.SupportsLine = (mask & 0x1u) != 0;
+                info.SupportsMsi = (mask & 0x2u) != 0;
+                info.SupportsMsiX = (mask & 0x4u) != 0;
+            }
+
+            propType = 0;
+            bufSize = 4;
+            DEVPROPKEY kMax = KeyInterruptMessageMax;
+            int r2 = CM_Get_DevNode_PropertyW(devInst, ref kMax, out propType, buf, ref bufSize, 0);
+            if (r2 == 0 && propType == DEVPROP_TYPE_UINT32 && bufSize >= 4)
+            {
+                info.MaxMessages = (int)Math.Min(2048u, BitConverter.ToUInt32(buf, 0));
+            }
+
+            if (info.Known)
+            {
+                if (info.SupportsMsiX) { info.SummaryText = info.MaxMessages > 0 ? ("MSI-X (" + info.MaxMessages + ")") : "MSI-X"; }
+                else if (info.SupportsMsi) { info.SummaryText = info.MaxMessages > 0 ? ("MSI (" + info.MaxMessages + ")") : "MSI"; }
+                else if (info.SupportsLine) { info.SummaryText = "INTx ONLY"; }
+            }
+        }
+        catch { }
+        return info;
+    }
 }
 
 public sealed class DeviceRow
@@ -6745,6 +7118,13 @@ public sealed class DeviceRow
     public bool HasConfigPath;
     public bool HasUsbHeaderTitle;
     public bool IsStorage;
+    public double MaxMousePollingHz;
+    public double MaxControllerPollingHz;
+    public double MaxPollingHz;
+    public bool MsiCapKnown;
+    public bool MsiCapSupported;
+    public int MsiCapMaxMessages;
+    public string MsiCapSummary;
 
     public static DeviceRow FromObject(object source)
     {
@@ -6773,6 +7153,16 @@ public sealed class DeviceRow
         row.RegistryPathDisplay = row.RegistryPath;
         row.ConfigPathDisplay = row.ConfigPath;
         row.IsStorage = EqualsIgnoreCase(row.Role, "Storage") || EqualsIgnoreCase(row.Category, "SSD") || EqualsIgnoreCase(row.Category, "HDD");
+        try { object v = GetValue(source, props, "MaxMousePollingHz"); if (v != null) { row.MaxMousePollingHz = Convert.ToDouble(v, CultureInfo.InvariantCulture); } } catch { }
+        try { object v = GetValue(source, props, "MaxControllerPollingHz"); if (v != null) { row.MaxControllerPollingHz = Convert.ToDouble(v, CultureInfo.InvariantCulture); } } catch { }
+        try { object v = GetValue(source, props, "MaxPollingHz"); if (v != null) { row.MaxPollingHz = Convert.ToDouble(v, CultureInfo.InvariantCulture); } } catch { }
+        string probePath = EqualsIgnoreCase(row.Category, "Network") && !String.IsNullOrWhiteSpace(row.ConfigPath) ? row.ConfigPath : row.RegistryPath;
+        if (String.IsNullOrWhiteSpace(probePath)) { probePath = row.PNPID; }
+        PciMsiCapabilityInfo cap = DeviceTweakerPciMsiNative.QueryByPath(probePath);
+        row.MsiCapKnown = cap.Known;
+        row.MsiCapSupported = cap.SupportsMsi || cap.SupportsMsiX;
+        row.MsiCapMaxMessages = cap.MaxMessages;
+        row.MsiCapSummary = cap.SummaryText ?? String.Empty;
         return row;
     }
 
@@ -13801,20 +14191,88 @@ public static class DeviceEditorBuilder
         }
     }
 
-    private static void FlattenDeviceEditorIntoMainSurface(DeviceTweakerMainSurface mainSurface, DeviceEditorControl rowSurface, int rowTop)
+    private static string ResolveCardCategoryBucket(DeviceRow row)
     {
-        if (mainSurface == null || rowSurface == null) { return; }
+        if (row == null) { return "Other"; }
+        if (row.IsStorage || EqualsIgnoreCase(row.Role, "Storage")) { return "Storage"; }
+        if (EqualsIgnoreCase(row.Category, "USB")) { return "USB"; }
+        if (EqualsIgnoreCase(row.Category, "Network")) { return "Network"; }
+        if (EqualsIgnoreCase(row.Role, "GPU")) { return "GPU"; }
+        if (EqualsIgnoreCase(row.Role, "Audio") || EqualsIgnoreCase(row.Role, "AudioGPU") || row.IsHdaController) { return "Audio"; }
+        return "Other";
+    }
+
+    private static void ResolveCardBadges(DeviceRow row, out string primaryText, out Color primaryColor, out string secondaryText, out Color secondaryColor)
+    {
+        primaryText = String.Empty;
+        primaryColor = ExovancePalette.Muted;
+        secondaryText = String.Empty;
+        secondaryColor = ExovancePalette.Muted;
+        if (row == null) { return; }
+        string bucket = ResolveCardCategoryBucket(row);
+        if (bucket == "GPU") { primaryText = "GPU"; primaryColor = ExovancePalette.Accent; }
+        else if (bucket == "USB")
+        {
+            primaryText = row.MaxPollingHz >= 2000 ? ("USB " + ((int)Math.Round(row.MaxPollingHz / 1000.0)) + "K") : "USB";
+            primaryColor = row.MaxPollingHz >= 2000 ? ExovancePalette.Warning : ExovancePalette.Info;
+        }
+        else if (bucket == "Network")
+        {
+            primaryText = EqualsIgnoreCase(row.Role, "NetAdapterCx") ? "NET CX" : "NET NDIS";
+            primaryColor = ExovancePalette.Violet;
+        }
+        else if (bucket == "Audio") { primaryText = "AUDIO"; primaryColor = ExovancePalette.Info; }
+        else if (bucket == "Storage") { primaryText = String.IsNullOrWhiteSpace(row.StorageType) ? "STORAGE" : row.StorageType.ToUpperInvariant(); primaryColor = ExovancePalette.Warning; }
+        else { primaryText = "PCI"; primaryColor = ExovancePalette.Muted; }
+
+        if (row.MsiCapKnown && !String.IsNullOrEmpty(row.MsiCapSummary))
+        {
+            secondaryText = row.MsiCapSummary;
+            secondaryColor = row.MsiCapSupported ? ExovancePalette.Accent : ExovancePalette.Warning;
+        }
+    }
+
+    private static DeviceCardSlot FlattenDeviceEditorIntoMainSurface(DeviceTweakerMainSurface mainSurface, DeviceEditorControl rowSurface, int rowTop, DeviceRow row, object deviceKey)
+    {
+        if (mainSurface == null || rowSurface == null) { return null; }
+        DeviceCardSlot slot = new DeviceCardSlot();
+        slot.DeviceKey = deviceKey;
+        slot.CategoryBucket = ResolveCardCategoryBucket(row);
+        slot.SearchText = String.Join(" ", new string[] {
+            row != null ? (row.DisplayName ?? String.Empty) : String.Empty,
+            row != null ? (row.UsbHeaderTitle ?? String.Empty) : String.Empty,
+            row != null ? (row.UsbEndpointUsageLabel ?? String.Empty) : String.Empty,
+            row != null ? (row.PNPID ?? String.Empty) : String.Empty,
+            row != null ? (row.Category ?? String.Empty) : String.Empty,
+            row != null ? (row.Role ?? String.Empty) : String.Empty,
+            row != null ? (row.MsiCapSummary ?? String.Empty) : String.Empty
+        });
+        slot.CurrentTop = rowTop;
+        slot.CardHeight = rowSurface.Height;
         int offsetX = rowSurface.Left;
         int offsetY = rowTop;
-        rowSurface.MovePaintModelTo(mainSurface, offsetX, offsetY);
+        DeviceEditorFrameElement frame = rowSurface.MovePaintModelTo(mainSurface, offsetX, offsetY, slot);
+        if (frame != null)
+        {
+            string b1, b2; Color c1, c2;
+            ResolveCardBadges(row, out b1, out c1, out b2, out c2);
+            frame.BadgeText = b1;
+            frame.BadgeColor = c1;
+            frame.SecondaryBadgeText = b2;
+            frame.SecondaryBadgeColor = c2;
+        }
         while (rowSurface.Controls.Count > 0)
         {
             Control child = rowSurface.Controls[0];
             rowSurface.Controls.RemoveAt(0);
             child.Left += offsetX;
             child.Top += offsetY;
+            slot.Controls.Add(child);
+            slot.ControlBaseVisible.Add(child.Visible);
             mainSurface.Controls.Add(child);
         }
+        mainSurface.RegisterCardSlot(slot);
+        return slot;
     }
 
     public static DeviceUiBuildResult BuildAllDeviceCards(DeviceRow[] rows, DeviceEditorTheme theme, DeviceEditorLayoutMetrics metrics, StartupUiStateMap states)
@@ -13875,7 +14333,7 @@ public static class DeviceEditorBuilder
             DeviceEditorStartupState state = states.GetForRow(row);
             if (state == null) { state = new DeviceEditorStartupState(); }
             state.DeviceKey = BuildCacheKey(row);
-            if (String.IsNullOrWhiteSpace(state.InitialAffinity)) { state.InitialAffinity = "0x0"; }
+            if (String.IsNullOrWhiteSpace(state.InitialAffinity) && !(EqualsIgnoreCase(row.Category, "Network") && EqualsIgnoreCase(row.Role, "NDIS"))) { state.InitialAffinity = "0x0"; }
 
             DeviceEditorBuildResult build = BuildDeviceEditor(row, theme, state, metrics);
             DeviceEditorControl groupBox = build.GroupBox as DeviceEditorControl;
@@ -13937,7 +14395,16 @@ public static class DeviceEditorBuilder
 
             object key = row.Source ?? (object)row;
             if (!deviceControls.ContainsKey(key)) { deviceControls.Add(key, map); }
-            FlattenDeviceEditorIntoMainSurface(mainSurface, groupBox, top);
+            DeviceCardSlot cardSlot = FlattenDeviceEditorIntoMainSurface(mainSurface, groupBox, top, row, key);
+            if (cardSlot != null)
+            {
+                map["CardSlot"] = cardSlot;
+                if (build.State != null) { build.State.CardSlot = cardSlot; }
+            }
+            map["MsiCapKnown"] = row.MsiCapKnown;
+            map["MsiCapSupported"] = row.MsiCapSupported;
+            map["MsiCapMaxMessages"] = row.MsiCapMaxMessages;
+            map["MsiCapSummary"] = row.MsiCapSummary;
             editorStates.Add(build.State);
             top += groupBox.Height + spacing;
         }
@@ -14146,12 +14613,14 @@ public static class DeviceEditorBuilder
                 track.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Right;
 
                 thumb = new Panel();
-                thumb.BackColor = Color.FromArgb(32, 32, 32);
+                thumb.BackColor = ExovancePalette.ScrollThumb;
                 thumb.Width = scrollW;
                 thumb.Left = 0;
                 thumb.Top = 0;
-                thumb.Cursor = Cursors.Arrow;
+                thumb.Cursor = Cursors.Hand;
                 thumb.Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right;
+                thumb.MouseEnter += delegate { thumb.BackColor = ExovancePalette.ScrollThumbHover; };
+                thumb.MouseLeave += delegate { thumb.BackColor = ExovancePalette.ScrollThumb; };
                 track.Controls.Add(thumb);
 
                 try { if (nativeContentSurface != null) { nativeContentSurface.ResumeLayout(false); } else { inner.ResumeLayout(false); } } catch { }
@@ -14440,44 +14909,44 @@ public static class DeviceEditorBuilder
 
         List<RetainedButtonElement> buttons = new List<RetainedButtonElement>(5);
         Font buttonFont = theme.Font11 ?? root.Font;
-        Color black = theme.Black == Color.Empty ? Color.Black : theme.Black;
-        Color white = theme.White == Color.Empty ? Color.White : theme.White;
-        Color orange = theme.Orange == Color.Empty ? Color.FromArgb(255, 100, 45) : theme.Orange;
-        Color hover = theme.LightGray == Color.Empty ? Color.FromArgb(234, 234, 234) : theme.LightGray;
+        Color black = theme.Black == Color.Empty ? ExovancePalette.Background : theme.Black;
+        Color white = theme.White == Color.Empty ? ExovancePalette.Text : theme.White;
+        Color orange = theme.Orange == Color.Empty ? ExovancePalette.Accent : theme.Orange;
+        Color hover = theme.LightGray == Color.Empty ? ExovancePalette.Text : theme.LightGray;
 
         Font regNormalFont = DeviceTweakerUiHandlers.RegistryPathNormalFont ?? (theme.Font9 ?? root.Font);
         Font regHoverFont = DeviceTweakerUiHandlers.RegistryPathHoverFont ?? regNormalFont;
         Color regNormalColor = DeviceTweakerUiHandlers.RegistryPathNormalColor;
         Color regHoverColor = DeviceTweakerUiHandlers.RegistryPathHoverColor;
-        Color regTitleColor = theme.DimGray == Color.Empty ? Color.FromArgb(150, 150, 150) : theme.DimGray;
+        Color regTitleColor = theme.DimGray == Color.Empty ? ExovancePalette.Muted : theme.DimGray;
         string regKeyPath = DeviceTweakerRegistrySnapshot.ReservedCpuSetsRegistryPath;
         string regPathDisplay = FormatRegistryPathForDisplay(regKeyPath);
-        RetainedRegistryPathElement regPathLink = root.CreateRegistryPathLink("Registry Path:", regPathDisplay, regKeyPath, 10, reservedPanel.Bottom + 8, panelW, 40, regNormalFont, regHoverFont, regTitleColor, regNormalColor, regHoverColor, black);
+        RetainedRegistryPathElement regPathLink = root.CreateRegistryPathLink("Registry Path:", regPathDisplay, regKeyPath, 10, reservedPanel.Bottom + 8, panelW, 40, regNormalFont, regHoverFont, regTitleColor, regNormalColor, regHoverColor, ExovancePalette.Card);
         root.Width = Math.Max(root.Width, regPathLink.Right + 10);
         regPathLink.DoubleClick += delegate(object sender, EventArgs e) { DeviceTweakerUiHandlers.OpenRegistryPath(regKeyPath); };
 
-        RetainedButtonElement btnSet = root.CreateButton("SET RESERVED CORES", 10, regPathLink.Bottom + 8, panelW, 40, buttonFont, black, white, orange, hover);
-        btnSet.Cursor = Cursors.Default;
+        RetainedButtonElement btnSet = root.CreateButton("SET RESERVED CORES", 10, regPathLink.Bottom + 8, panelW, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+        btnSet.Cursor = Cursors.Hand;
         buttons.Add(btnSet);
 
-        int nextTop = btnSet.Bottom + 4;
+        int nextTop = btnSet.Bottom + 6;
         int halfWidth = Math.Max(1, (int)Math.Floor((panelW - 6) / 2.0));
         if (state.IsHeteroCpu)
         {
-            RetainedButtonElement btnE = root.CreateButton("RESERVE E-CORES", 10, nextTop, halfWidth, 40, buttonFont, black, white, orange, hover);
-            RetainedButtonElement btnP = root.CreateButton("RESERVE P-CORES", btnE.Right + 6, nextTop, halfWidth, 40, buttonFont, black, white, orange, hover);
+            RetainedButtonElement btnE = root.CreateButton("RESERVE E-CORES", 10, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+            RetainedButtonElement btnP = root.CreateButton("RESERVE P-CORES", btnE.Right + 6, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             buttons.Add(btnE);
             buttons.Add(btnP);
-            nextTop = btnE.Bottom + 4;
+            nextTop = btnE.Bottom + 6;
         }
 
         if (state.IsDualCcdCpu)
         {
-            RetainedButtonElement btnCcd0 = root.CreateButton("RESERVE CCD0", 10, nextTop, halfWidth, 40, buttonFont, black, white, orange, hover);
-            RetainedButtonElement btnCcd1 = root.CreateButton("RESERVE CCD1", btnCcd0.Right + 6, nextTop, halfWidth, 40, buttonFont, black, white, orange, hover);
+            RetainedButtonElement btnCcd0 = root.CreateButton("RESERVE CCD0", 10, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+            RetainedButtonElement btnCcd1 = root.CreateButton("RESERVE CCD1", btnCcd0.Right + 6, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             buttons.Add(btnCcd0);
             buttons.Add(btnCcd1);
-            nextTop = btnCcd0.Bottom + 4;
+            nextTop = btnCcd0.Bottom + 6;
         }
 
         root.Height = Math.Max(300, nextTop + 10);
@@ -14498,13 +14967,14 @@ public static class DeviceEditorBuilder
         if (groupBox == null || String.IsNullOrWhiteSpace(title)) { return 0; }
         Font titleFont = (theme != null && theme.Font11 != null) ? theme.Font11 : (groupBox.Font ?? Control.DefaultFont);
         Color fore = (theme != null && theme.LightGray != Color.Empty) ? theme.LightGray : groupBox.ForeColor;
-        Color back = (theme != null && theme.Black != Color.Empty) ? theme.Black : groupBox.BackColor;
-        int viewWidth = Math.Max(1, groupBox.Width - 16);
+        Color back = ExovancePalette.Card;
+        int viewWidth = Math.Max(1, groupBox.Width - 180);
         int measured = TextRenderer.MeasureText(title, titleFont, new Size(32767, 99), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + 8;
         if (measured <= viewWidth) { return 0; }
 
         groupBox.Text = String.Empty;
-        DeviceEditorScrollableLabelResult titleScroll = DeviceEditorNativeUiSupport.CreateScrollableLabel(groupBox, 8, 0, viewWidth, 18, 8, titleFont, fore, back);
+        int labelH = Math.Max(22, titleFont.Height + 4);
+        DeviceEditorScrollableLabelResult titleScroll = DeviceEditorNativeUiSupport.CreateScrollableLabel(groupBox, 12, 1, viewWidth, labelH, 8, titleFont, fore, back);
         if (titleScroll.Container != null)
         {
             titleScroll.Container.BackColor = back;
@@ -14564,7 +15034,7 @@ public static class DeviceEditorBuilder
         int affPanelTop = 30 + bodyTopOffset;
         int affPanelWidth = Math.Max(1, metrics.AffPanelWidth);
         int affPanelHeight = topPad + ((visibleRows - 1) * rowHeight) + Math.Max(20, rowHeight - 6) + topPad + 2;
-        DeviceEditorBorderElement affPanelBorder = groupBox.AddBorderElement(affPanelLeft, affPanelTop, affPanelWidth, affPanelHeight, theme.Black, SystemColors.ControlDark);
+        DeviceEditorBorderElement affPanelBorder = groupBox.AddBorderElement(affPanelLeft, affPanelTop, affPanelWidth, affPanelHeight, ExovancePalette.Background, ExovancePalette.Border);
 
         CpuAffinityGrid cpuGrid = new CpuAffinityGrid();
         cpuGrid.SuspendLayout();
@@ -14589,21 +15059,21 @@ public static class DeviceEditorBuilder
         groupBox.Controls.Add(cpuGrid);
         CpuAffinityGridCell[] cells = cpuGrid.Cells;
 
-        DeviceEditorTextElement lblMask = Text(groupBox, "IRQ Affinity Mask: ", 7, affPanelBorder.Bottom + 15, theme.Font11, theme.LightGray, true);
-        string initialValue = String.IsNullOrWhiteSpace(state.InitialAffinity) ? "0x0" : state.InitialAffinity;
+        DeviceEditorTextElement lblMask = Text(groupBox, "IRQ Affinity Mask: ", 10, affPanelBorder.Bottom + 15, theme.Font11, theme.LightGray, true);
         bool isNdis = EqualsIgnoreCase(row.Category, "Network") && EqualsIgnoreCase(row.Role, "NDIS");
+        string initialValue = isNdis ? (state.InitialAffinity ?? String.Empty) : (String.IsNullOrWhiteSpace(state.InitialAffinity) ? "0x0" : state.InitialAffinity);
         int selectedBase = -1;
         int currentNumQueues = ObjectToInt(state.NumQueues, 1);
         if (currentNumQueues < 1) { currentNumQueues = 1; }
         if (isNdis)
         {
-            selectedBase = ParseHexInt(initialValue, -1);
+            selectedBase = String.IsNullOrWhiteSpace(initialValue) ? -1 : ParseHexInt(initialValue, -1);
             if (selectedBase >= 0) { ApplyNdisBaseSelection(cells, selectedBase, currentNumQueues, Math.Max(1, logicalCount), Math.Max(1, metrics.RssHtStep)); }
         }
         else { cpuGrid.Mask = ParseHexUInt64(initialValue); }
 
         lblMask.Text = "IRQ Affinity Mask:";
-        DeviceEditorTextElement lblMaskValue = Text(groupBox, String.Empty, lblMask.Right + 7, lblMask.Top, theme.Font11, theme.Orange, true);
+        DeviceEditorTextElement lblMaskValue = Text(groupBox, String.Empty, lblMask.Right + 7, lblMask.Top, theme.Font11, ExovancePalette.Accent, true);
         if (isNdis)
         {
             if (selectedBase >= 0)
@@ -14611,23 +15081,23 @@ public static class DeviceEditorBuilder
                 ulong mask = CalculateNdisMask(selectedBase, currentNumQueues, Math.Max(1, logicalCount), Math.Max(1, metrics.RssHtStep));
                 lblMaskValue.Text = mask == 0UL ? "Invalid RSS range" : "0x" + mask.ToString("X");
             }
-            else { lblMaskValue.Text = "0x0"; }
+            else { lblMaskValue.Text = "(Default)"; }
         }
         else { lblMaskValue.Text = initialValue; }
 
         int msiPanelWidth = metrics.DeviceTweakerMsiPanelWidth > 0 ? metrics.DeviceTweakerMsiPanelWidth : 360;
         int msiPanelHeight = 195;
-        int msiPanelLeft = groupBox.Width - msiPanelWidth - 5;
+        int msiPanelLeft = groupBox.Width - msiPanelWidth - 10;
         int msiPanelTop = 30 + bodyTopOffset;
-        DeviceEditorBorderElement msiPanel = groupBox.AddBorderElement(msiPanelLeft, msiPanelTop, msiPanelWidth, msiPanelHeight, theme.Black, SystemColors.ControlDark);
+        DeviceEditorBorderElement msiPanel = groupBox.AddBorderElement(msiPanelLeft, msiPanelTop, msiPanelWidth, msiPanelHeight, ExovancePalette.SurfaceAlt, ExovancePalette.Border);
         List<Control> msiPanelControls = new List<Control>(10);
-        int msiLabelLeft = msiPanel.Left + 10;
-        int msiInputLeft = msiPanel.Left + 170;
-        int msiInputRightPadding = 16;
-        int msiInputWidth = Math.Max(1, Math.Min(180, msiPanel.Right - msiInputLeft - msiInputRightPadding));
-        int msiControlTop = msiPanel.Top + 5;
-        int msiRowStep = 42;
-        int msiLabelYOffset = 5;
+        int msiLabelLeft = msiPanel.Left + 12;
+        int msiInputLeft = msiPanel.Left + 165;
+        int msiInputRightPadding = 14;
+        int msiInputWidth = Math.Max(1, Math.Min(185, msiPanel.Right - msiInputLeft - msiInputRightPadding));
+        int msiControlTop = msiPanel.Top + 8;
+        int msiRowStep = 44;
+        int msiLabelYOffset = 4;
 
         DeviceEditorTextElement lblMSI = Text(groupBox, "MSI Mode:", msiLabelLeft, msiControlTop + msiLabelYOffset, theme.Font11, theme.LightGray, true);
         ComboBox cboMSI = Combo(msiInputLeft, msiControlTop, msiInputWidth, theme.Font12, theme, MsiItems);
@@ -14637,10 +15107,10 @@ public static class DeviceEditorBuilder
         DeviceEditorTextElement lblMsg = Text(groupBox, "MSI Limit:", msiLabelLeft, msiControlTop + msiRowStep + msiLabelYOffset, theme.Font11, theme.LightGray, true);
         Panel msgLimitHost = new Panel();
         msgLimitHost.BorderStyle = BorderStyle.FixedSingle;
-        msgLimitHost.BackColor = theme.Black;
-        msgLimitHost.ForeColor = theme.LightGray;
+        msgLimitHost.BackColor = ExovancePalette.Raised;
+        msgLimitHost.ForeColor = ExovancePalette.Text;
         msgLimitHost.Margin = new Padding(0);
-        msgLimitHost.SetBounds(msiInputLeft - 10, msiControlTop + msiRowStep, msiInputWidth, Math.Max(cboMSI.Height, cboMSI.PreferredHeight));
+        msgLimitHost.SetBounds(msiInputLeft, msiControlTop + msiRowStep, msiInputWidth, Math.Max(cboMSI.Height, cboMSI.PreferredHeight));
 
         TextBox msgLimitBox = new TextBox();
         msgLimitBox.AutoSize = true;
@@ -14650,8 +15120,8 @@ public static class DeviceEditorBuilder
         msgLimitBox.WordWrap = false;
         msgLimitBox.ScrollBars = ScrollBars.None;
         msgLimitBox.BorderStyle = BorderStyle.None;
-        msgLimitBox.BackColor = theme.Black;
-        msgLimitBox.ForeColor = theme.LightGray;
+        msgLimitBox.BackColor = ExovancePalette.Raised;
+        msgLimitBox.ForeColor = ExovancePalette.Text;
         if (theme.Font12 != null) { msgLimitBox.Font = theme.Font12; }
         msgLimitBox.Margin = new Padding(0);
         msgLimitHost.Controls.Add(msgLimitBox);
@@ -14665,7 +15135,7 @@ public static class DeviceEditorBuilder
 
         cboMSI.SelectedIndex = state.MsiEnabled == 1 ? 1 : 0;
         string messageLimit = state.MessageLimit == null ? String.Empty : Convert.ToString(state.MessageLimit);
-        msgLimitBox.Text = String.IsNullOrEmpty(messageLimit) ? "Unlimited" : messageLimit;
+        msgLimitBox.Text = (String.IsNullOrEmpty(messageLimit) || messageLimit == "0") ? "Unlimited" : messageLimit;
         switch (state.Priority)
         {
             case 1: cboPriority.SelectedIndex = 0; break;
@@ -14674,19 +15144,19 @@ public static class DeviceEditorBuilder
             default: cboPriority.SelectedIndex = 1; break;
         }
 
-        DeviceEditorTextElement lblNumQueues = Text(groupBox, "RSS Queues:", msiPanel.Left + 10, lblPri.Bottom + 15, theme.Font11, theme.LightGray, true);
+        DeviceEditorTextElement lblNumQueues = Text(groupBox, "RSS Queues:", msiLabelLeft, msiControlTop + (msiRowStep * 3) + msiLabelYOffset, theme.Font11, theme.LightGray, true);
         lblNumQueues.Visible = isNdis;
         NumericUpDown nudNumQueues = new NumericUpDown();
-        nudNumQueues.Left = lblNumQueues.Right + 27;
-        nudNumQueues.Top = lblNumQueues.Top - 6;
-        nudNumQueues.Width = 45;
+        nudNumQueues.Left = msiInputLeft;
+        nudNumQueues.Top = msiControlTop + (msiRowStep * 3);
+        nudNumQueues.Width = 72;
         nudNumQueues.Minimum = 1;
         nudNumQueues.Maximum = Math.Max(1, logicalCount);
         nudNumQueues.Value = Math.Max(nudNumQueues.Minimum, Math.Min((decimal)currentNumQueues, nudNumQueues.Maximum));
         if (theme.Font12 != null) { nudNumQueues.Font = theme.Font12; }
         nudNumQueues.BorderStyle = BorderStyle.FixedSingle;
-        nudNumQueues.BackColor = theme.Black;
-        nudNumQueues.ForeColor = theme.LightGray;
+        nudNumQueues.BackColor = ExovancePalette.Raised;
+        nudNumQueues.ForeColor = ExovancePalette.Text;
         nudNumQueues.Visible = isNdis;
         msiPanelControls.Add(nudNumQueues);
 
@@ -15059,8 +15529,8 @@ public static class DeviceTweakerUiHandlers
 
     private static Font _regPathNormalFont;
     private static Font _regPathHoverFont;
-    private static Color _regPathNormalColor = Color.FromArgb(255, 100, 45);
-    private static Color _regPathHoverColor = Color.FromArgb(234, 234, 234);
+    private static Color _regPathNormalColor = ExovancePalette.Accent;
+    private static Color _regPathHoverColor = ExovancePalette.Text;
 
     public static Font RegistryPathNormalFont { get { return _regPathNormalFont; } }
     public static Font RegistryPathHoverFont { get { return _regPathHoverFont; } }
@@ -15101,7 +15571,8 @@ public static class DeviceTweakerUiHandlers
         if (combo == null) { return; }
         combo.DrawMode = DrawMode.OwnerDrawFixed;
         combo.DrawItem -= DarkCombo_DrawItem;
-        combo.DrawItem += DarkCombo_DrawItem;
+        combo.DrawItem -= ExovanceVisuals.DrawComboItem;
+        combo.DrawItem += ExovanceVisuals.DrawComboItem;
         combo.DropDown -= Combo_DropDown;
         combo.DropDown += Combo_DropDown;
         combo.DropDownClosed -= Combo_DropDownClosed;
@@ -15161,18 +15632,9 @@ public static class DeviceTweakerUiHandlers
         WheelMessageFilter.SuspendRedirect = false;
     }
 
-    private static void DarkCombo_DrawItem(object sender, DrawItemEventArgs e)
+    internal static void DarkCombo_DrawItem(object sender, DrawItemEventArgs e)
     {
-        if (e.Index < 0) { return; }
-        ComboBox combo = sender as ComboBox;
-        if (combo == null || e.Index >= combo.Items.Count) { return; }
-        bool isComboBoxEdit = ((e.State & DrawItemState.ComboBoxEdit) == DrawItemState.ComboBoxEdit);
-        bool isSelectedDropDownItem = !isComboBoxEdit && ((e.State & DrawItemState.Selected) == DrawItemState.Selected);
-        Color bg = isSelectedDropDownItem ? Color.FromArgb(255, 100, 45) : Color.FromArgb(0, 0, 0);
-        Color fg = Color.FromArgb(219, 219, 219);
-        using (SolidBrush brush = new SolidBrush(bg)) { e.Graphics.FillRectangle(brush, e.Bounds); }
-        TextRenderer.DrawText(e.Graphics, Convert.ToString(combo.Items[e.Index]), e.Font, e.Bounds, fg, bg,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        ExovanceVisuals.DrawComboItem(sender, e);
     }
 
     private const int MsiLimitPanelLeftPad = 7;
@@ -15268,7 +15730,7 @@ public static class DeviceTweakerUiHandlers
         int targetHeight = Math.Max(state.Combo.Height, state.Combo.PreferredHeight);
         Control host = state.Host;
         if (host == null || host.IsDisposed) { host = state.Box; }
-        SetControlBoundsIfChanged(host, state.Combo.Left - 10, host.Top, state.Combo.Width, targetHeight);
+        SetControlBoundsIfChanged(host, state.Combo.Left, host.Top, state.Combo.Width, targetHeight);
         ApplyMsiLimitTextBoxLayout(state.Box);
     }
 
@@ -15588,6 +16050,7 @@ public static class DeviceTweakerUiHandlers
             if (state.NdisIrqToggle != null && state.NdisIrqToggle.Checked) { SetCellsAutoCheck(state, enableAffinity, true); }
         }
         else { SetCellsAutoCheck(state, enableAffinity, true); }
+        if (state.Grid != null) { state.Grid.Invalidate(); }
         RaiseReservedColoring(sender);
     }
 
@@ -15596,10 +16059,20 @@ public static class DeviceTweakerUiHandlers
         DeviceEditorState state = GetState(sender);
         if (state == null || !state.IsNdis || state.Updating) { return; }
         bool irqMode = state.NdisIrqToggle != null && state.NdisIrqToggle.Checked;
-        if (state.NumQueues != null) { state.NumQueues.Visible = !irqMode; }
-        if (state.NumQueuesLabel != null) { state.NumQueuesLabel.Visible = !irqMode; }
-        if (state.PolicyCombo != null) { state.PolicyCombo.Visible = irqMode; }
-        if (state.PolicyLabel != null) { state.PolicyLabel.Visible = irqMode; }
+        if (state.CardSlot != null)
+        {
+            if (state.NumQueues != null) { state.CardSlot.SetBaseVisible(state.NumQueues, !irqMode); }
+            if (state.NumQueuesLabel != null) { state.CardSlot.SetBaseVisible(state.NumQueuesLabel, !irqMode); }
+            if (state.PolicyCombo != null) { state.CardSlot.SetBaseVisible(state.PolicyCombo, irqMode); }
+            if (state.PolicyLabel != null) { state.CardSlot.SetBaseVisible(state.PolicyLabel, irqMode); }
+        }
+        else
+        {
+            if (state.NumQueues != null) { state.NumQueues.Visible = !irqMode; }
+            if (state.NumQueuesLabel != null) { state.NumQueuesLabel.Visible = !irqMode; }
+            if (state.PolicyCombo != null) { state.PolicyCombo.Visible = irqMode; }
+            if (state.PolicyLabel != null) { state.PolicyLabel.Visible = irqMode; }
+        }
 
         NdisUpdating = true;
         state.Updating = true;
@@ -15615,7 +16088,7 @@ public static class DeviceTweakerUiHandlers
             }
             else
             {
-                int selectedBase = ParseHexInt(state.InitialValue, -1);
+                int selectedBase = String.IsNullOrWhiteSpace(state.InitialValue) ? -1 : ParseHexInt(state.InitialValue, -1);
                 int queues = Math.Max(1, state.InitialNumQueues);
                 if (selectedBase >= 0)
                 {
@@ -15625,7 +16098,7 @@ public static class DeviceTweakerUiHandlers
                 else
                 {
                     ClearCells(state);
-                    SetMaskText(state, "0x0");
+                    SetMaskText(state, "(Default)");
                 }
                 if (state.NumQueues != null)
                 {
@@ -16035,14 +16508,14 @@ public sealed class CpuAffinityGrid : Control
         RowHeight = 32;
         TopPad = 0;
         TextVerticalOffset = 1;
-        PCoreColor = Color.FromArgb(219, 219, 219);
-        ECoreColor = Color.FromArgb(0, 104, 181);
-        OrangeColor = Color.FromArgb(255, 100, 45);
-        CheckBorderColor = Color.FromArgb(180, 180, 180);
-        CheckHoverBorderColor = Color.FromArgb(220, 220, 220);
-        SmtOverlayColor = Color.FromArgb(150, 150, 150);
+        PCoreColor = ExovancePalette.Text;
+        ECoreColor = ExovancePalette.Info;
+        OrangeColor = ExovancePalette.Accent;
+        CheckBorderColor = ExovancePalette.Border;
+        CheckHoverBorderColor = ExovancePalette.Muted;
+        SmtOverlayColor = ExovancePalette.Muted;
         this.SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-        this.BackColor = Color.Black;
+        this.BackColor = ExovancePalette.Background;
         this.TabStop = true;
         AccessibleName = "CPU affinity selection";
         AccessibleDescription = "Arrow keys choose a CPU. Space changes the selection without applying settings.";
@@ -16458,30 +16931,38 @@ public sealed class CpuAffinityGrid : Control
         Rectangle bounds = GetCpuBounds(index);
         CpuAffinityGridCell cell = _cells[index];
         bool selected = GetCpuChecked(index);
-        bool hovered = Enabled && cell != null && cell.Enabled && cell.AutoCheck && index == _hoverIndex;
-        Color fill = ExovancePalette.CpuFill(selected, hovered);
+        bool locked = !Enabled || cell == null || !cell.Enabled || !cell.AutoCheck;
+        bool hovered = !locked && index == _hoverIndex;
+        Color fill = selected ? ExovancePalette.CpuFill(true, hovered) : (locked ? ExovancePalette.LockedFill : ExovancePalette.CpuFill(false, hovered));
+        Color borderColor = selected ? ExovancePalette.CpuBorder(true, hovered) : (locked ? Color.FromArgb(32, 43, 58) : ExovancePalette.CpuBorder(false, hovered));
         Rectangle tile = new Rectangle(bounds.Left, bounds.Top, Math.Max(2, bounds.Width), bounds.Height - 1);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (GraphicsPath path = ExovanceVisuals.Round(tile, 5))
         using (SolidBrush brush = new SolidBrush(fill))
-        using (Pen edge = new Pen(ExovancePalette.CpuBorder(selected, hovered))) { g.FillPath(brush, path); g.DrawPath(edge, path); }
+        using (Pen edge = new Pen(borderColor)) { g.FillPath(brush, path); g.DrawPath(edge, path); }
         int x = tile.Left + 4;
         int y = tile.Top + Math.Max(4, (tile.Height - 9) / 2);
         if (selected)
         {
-            using (Pen check = new Pen(ExovancePalette.Accent, 1.7f)) {
+            using (Pen check = new Pen(Enabled ? ExovancePalette.Accent : ExovancePalette.Muted, 1.7f)) {
                 check.StartCap = LineCap.Round; check.EndCap = LineCap.Round;
                 g.DrawLines(check, new PointF[] { new PointF(x, y+4), new PointF(x+3, y+7), new PointF(x+8, y+1) });
             }
         }
         else {
-            using (Pen box = new Pen(ExovancePalette.Muted)) { g.DrawRectangle(box, x, y, 8, 8); }
+            using (Pen box = new Pen(locked ? ExovancePalette.LockedText : ExovancePalette.Muted)) { g.DrawRectangle(box, x, y, 8, 8); }
         }
-        Color textColor = selected ? ExovancePalette.Accent : PCoreColor;
+        bool isReservedIndicator = cell != null && cell.ForeColor.ToArgb() == ExovancePalette.Warning.ToArgb();
+        Color textColor = selected ? (Enabled ? ExovancePalette.Accent : ExovancePalette.Muted) : PCoreColor;
         if (!selected && _isPCore != null && index < _isPCore.Length && !_isPCore[index]) { textColor = ECoreColor; }
-        if (!Enabled || cell == null || !cell.Enabled) { textColor = ExovancePalette.Muted; }
+        if (!selected && cell != null && !cell.ForeColor.IsEmpty && (cell.ForeColor.ToArgb() == ExovancePalette.Violet.ToArgb() || cell.ForeColor.ToArgb() == ExovancePalette.Warning.ToArgb())) { textColor = cell.ForeColor; }
+        if (locked && !selected) { textColor = ExovancePalette.LockedText; }
         TextRenderer.DrawText(g, GetCpuText(index), Font, new Rectangle(tile.Left + 17, tile.Top, Math.Max(1, tile.Width - 17), tile.Height), textColor, fill,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        if (isReservedIndicator)
+        {
+            using (SolidBrush dot = new SolidBrush(ExovancePalette.Warning)) { g.FillEllipse(dot, tile.Right - 7, tile.Top + 3, 4, 4); }
+        }
         if (Focused && ShowFocusCues && index == _focusIndex) { ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(tile, -2, -2), ExovancePalette.Text, fill); }
         if (CppcEnabled) {
             string annotation = GetAnnotationText(index);
@@ -18429,15 +18910,15 @@ public static class DeviceTweakerRegistrySnapshot
 
 public static class ReservedCpuSetsUiNative
 {
-    private static readonly Color ColorDefault = Color.FromArgb(219, 219, 219);
-    private static readonly Color ColorDim = Color.FromArgb(150, 150, 150);
-    private static readonly Color ColorEffBlue = Color.FromArgb(0, 104, 181);
-    private static readonly Color ColorReservedP = Color.Yellow;
-    private static readonly Color ColorReservedE = Color.Green;
-    private static readonly Color ColorCcd0 = Color.Orange;
-    private static readonly Color ColorCcd1 = Color.Purple;
-    private static readonly Color ColorCcd0Res = Color.Brown;
-    private static readonly Color ColorCcd1Res = Color.Pink;
+    private static readonly Color ColorDefault = ExovancePalette.Text;
+    private static readonly Color ColorDim = ExovancePalette.LockedText;
+    private static readonly Color ColorEffBlue = ExovancePalette.Info;
+    private static readonly Color ColorReservedP = ExovancePalette.Warning;
+    private static readonly Color ColorReservedE = ExovancePalette.Warning;
+    private static readonly Color ColorCcd0 = ExovancePalette.Text;
+    private static readonly Color ColorCcd1 = ExovancePalette.Violet;
+    private static readonly Color ColorCcd0Res = ExovancePalette.Warning;
+    private static readonly Color ColorCcd1Res = ExovancePalette.Warning;
 
     public static bool[] GetReservedCoresLocal(int count, DeviceTweakerStartupModel startup)
     {
@@ -19587,6 +20068,9 @@ public sealed class UsbDeviceInfo
     public string UsbControllerMaxLabel { get; set; }
     public string RegistryPath { get; set; }
     public string Description { get; set; }
+    public double MaxMousePollingHz { get; set; }
+    public double MaxControllerPollingHz { get; set; }
+    public double MaxPollingHz { get; set; }
 }
 
 public sealed class UsbDiscoveryResult
@@ -21918,7 +22402,7 @@ public static class DeviceTweakerDiscovery
         {
             state.PnpId = FirstNonEmpty(StartupProp(row, "PNPID"), StartupProp(row, "InstanceId"), StartupInstanceIdFromRegistryPath(pnpIdPath));
         }
-        state.InitialAffinity = "0x0";
+        state.InitialAffinity = isNDIS ? String.Empty : "0x0";
         state.NdisIrqAffinity = "0x0";
         state.MsiEnabled = 0;
         state.MessageLimit = String.Empty;
@@ -22793,13 +23277,22 @@ public static class DeviceTweakerDiscovery
             string audioTypeDisplayText = audioTypesForDisplay.Length > 0 ? String.Join("/", audioTypesForDisplay) : null;
 
             List<string> roleLabels = new List<string>();
+            double maxMouseHz = 0.0;
+            double maxCtrlHz = 0.0;
+            double maxAnyHz = 0.0;
             for (int r = 0; r < rolesArr.Count; r++)
             {
                 string role = rolesArr[r];
                 string roleTextForDisplay = (audioTypeDisplayText != null && String.Equals(role, "Audio", StringComparison.OrdinalIgnoreCase)) ? "Audio (" + audioTypeDisplayText + ")" : role;
                 Dictionary<string, PollingRateInfo> byRole;
                 PollingRateInfo pr;
-                if (pollingRateMap.TryGetValue(entry.Key, out byRole) && byRole.TryGetValue(role, out pr)) { roleLabels.Add(roleTextForDisplay + " " + pr.Tag); }
+                if (pollingRateMap.TryGetValue(entry.Key, out byRole) && byRole.TryGetValue(role, out pr))
+                {
+                    roleLabels.Add(roleTextForDisplay + " " + pr.Tag);
+                    if (pr.Hz > maxAnyHz) { maxAnyHz = pr.Hz; }
+                    if (String.Equals(role, "Mouse", StringComparison.OrdinalIgnoreCase) && pr.Hz > maxMouseHz) { maxMouseHz = pr.Hz; }
+                    if (String.Equals(role, "Controller", StringComparison.OrdinalIgnoreCase) && pr.Hz > maxCtrlHz) { maxCtrlHz = pr.Hz; }
+                }
                 else { roleLabels.Add(roleTextForDisplay); }
             }
 
@@ -22820,7 +23313,10 @@ public static class DeviceTweakerDiscovery
                 UsbEndpointUsageLabel = endpointUsageLabel,
                 UsbControllerMaxLabel = maxLabel,
                 RegistryPath = build.RegistryPath,
-                Description = build.Description
+                Description = build.Description,
+                MaxMousePollingHz = maxMouseHz,
+                MaxControllerPollingHz = maxCtrlHz,
+                MaxPollingHz = maxAnyHz
             });
         }
 
@@ -28796,10 +29292,17 @@ public sealed class RetainedButtonElement
 
     internal void Draw(Graphics g)
     {
-        using (SolidBrush back = new SolidBrush(BackColor)) { g.FillRectangle(back, _bounds); }
-        using (Pen pen = new Pen(_hover ? HoverBorderColor : BorderColor, 1f)) { g.DrawRectangle(pen, _bounds.Left, _bounds.Top, _bounds.Width - 1, _bounds.Height - 1); }
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle rect = new Rectangle(_bounds.Left, _bounds.Top, Math.Max(2, _bounds.Width - 1), Math.Max(2, _bounds.Height - 1));
+        Color fill = _hover ? Color.FromArgb(31, 53, 65) : BackColor;
+        Color edge = _hover ? HoverBorderColor : BorderColor;
+        using (GraphicsPath path = ExovanceVisuals.Round(rect, 8))
+        using (SolidBrush back = new SolidBrush(fill))
+        using (Pen pen = new Pen(edge, 1f)) { g.FillPath(back, path); g.DrawPath(pen, path); }
         Font f = Font ?? _owner.Font;
-        TextRenderer.DrawText(g, _text, f, _bounds, ForeColor, BackColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, _text, f, _bounds, _hover ? ExovancePalette.Accent : ForeColor, fill, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        g.SmoothingMode = old;
     }
 }
 
@@ -28819,10 +29322,10 @@ public sealed class ReservedCpuSetsSurface : Control
         _hoverButton = null;
         _hoverRegistryPathLink = null;
         _panelBounds = Rectangle.Empty;
-        _panelBorderColor = SystemColors.ControlDark;
+        _panelBorderColor = ExovancePalette.Border;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.Black;
-        ForeColor = Color.FromArgb(219,219,219);
+        BackColor = ExovancePalette.Background;
+        ForeColor = ExovancePalette.Text;
         TabStop = false;
         UpdateStyles();
     }
@@ -29128,11 +29631,14 @@ public static class DeviceTweakerFormFactory
         c.SecretTweakBuy = surface.AddText("", linkFont, lightGray, 42, 112);
         c.BeyondServicePrefix = surface.AddText("", linkFont, lightGray, 42, 112);
         c.Service = surface.AddLink("Help", linkFont, ExovancePalette.Accent, ExovancePalette.Text, 42, 112);
-        c.BeyondGuidesPrefix = surface.AddText("", linkFont, lightGray, 100, 112);
-        c.Guides = surface.AddLink("Credits", linkFont, ExovancePalette.Muted, ExovancePalette.Text, 100, 112);
-        c.Gaming = surface.AddText("", linkFont, lightGray, 180, 112);
-        c.Logs = surface.AddLink("Логи", linkFont, ExovancePalette.Accent, ExovancePalette.Text, 180, 112);
-        c.Feedback = surface.AddText("Ready - no changes applied", linkFont, ExovancePalette.Muted, 400, 112);
+        int guidesX = Math.Max(104, c.Service.LocalRight + 24);
+        c.BeyondGuidesPrefix = surface.AddText("", linkFont, lightGray, guidesX, 112);
+        c.Guides = surface.AddLink("Credits", linkFont, ExovancePalette.Muted, ExovancePalette.Text, guidesX, 112);
+        int logsX = Math.Max(186, c.Guides.LocalRight + 24);
+        c.Gaming = surface.AddText("", linkFont, lightGray, logsX, 112);
+        c.Logs = surface.AddLink("Logs", linkFont, ExovancePalette.Accent, ExovancePalette.Text, logsX, 112);
+        int feedbackX = Math.Max(370, c.Logs.LocalRight + 150);
+        c.Feedback = surface.AddText("Ready - no changes applied", linkFont, ExovancePalette.Muted, feedbackX, 112);
         if (panel != null) { panel.Controls.Add(surface); }
         return c;
     }
@@ -31407,111 +31913,7 @@ function Invoke-RWEReadBatch {
     return $values
 }
 
-function Read-ControllerIMOD($controller, $deviceMap) {
-    try {
-        $runtimeInfo = Get-XHCIControllerRuntimeInfo -controller $controller -deviceMap $deviceMap
-    } catch {
-        Write-Host ("USB IMOD read skipped: RWEverything could not read controller runtime registers. {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-        return $null
-    }
-    if ($null -eq $runtimeInfo) { return $null }
-
-    $imodValues = [System.Collections.Generic.List[object]]::new()
-    $interrupterAddresses = [System.Collections.Generic.List[uint64]]::new()
-    for ($i = 0; $i -lt $runtimeInfo.MaxIntrs; $i++) {
-        [void]$interrupterAddresses.Add([uint64]($runtimeInfo.RuntimeAddress + 0x24 + (0x20 * $i)))
-    }
-
-    if ($interrupterAddresses.Count -gt 1 -and (Get-Command Invoke-RWEReadBatch -ErrorAction SilentlyContinue)) {
-        try {
-            $batchValues = Invoke-RWEReadBatch -Addresses ([uint64[]]$interrupterAddresses.ToArray()) -Width 32
-            for ($i = 0; $i -lt $interrupterAddresses.Count; $i++) {
-                $key = ('{0:X16}' -f ([uint64]$interrupterAddresses[$i]))
-                if (-not $batchValues.ContainsKey($key)) { throw ('missing batch value for address 0x{0:X}' -f ([uint64]$interrupterAddresses[$i])) }
-                [void]$imodValues.Add(([uint64]$batchValues[$key] -band 0xFFFF))
-            }
-            return $imodValues
-        } catch {
-            Write-Host ("USB IMOD parallel read failed; falling back to serialized reads: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-            $imodValues.Clear()
-        }
-    }
-
-    for ($i = 0; $i -lt $runtimeInfo.MaxIntrs; $i++) {
-        $interrupterAddress = [uint64]$interrupterAddresses[$i]
-        try {
-            $value = Get-Value-From-Address -address $interrupterAddress
-            [void]$imodValues.Add(($value -band 0xFFFF))
-        } catch {
-            Write-Host ("USB IMOD read stopped at interrupter {0} / address 0x{1:X}: {2}" -f $i, ([uint64]$interrupterAddress), $_.Exception.Message) -ForegroundColor Yellow
-            break
-        }
-    }
-    return $imodValues
-}
-
-function Write-ControllerIMOD($controller, $deviceMap, $newInterval) {
-    $deviceId = $controller.DeviceID
-    if (-not $deviceMap.Contains($deviceId)) { return $false }
-
-    $capabilityAddress = $deviceMap[$deviceId]
-    $hcsparamsOffset = $globalHCSPARAMSOffset
-    $rtsoff = $globalRTSOFF
-
-    foreach ($hwid in $userDefinedData.Keys) {
-        if ($deviceId -match $hwid) {
-            $userDefinedController = $userDefinedData[$hwid]
-            if ($userDefinedController.ContainsKey("HCSPARAMS_OFFSET")) { $hcsparamsOffset = $userDefinedController["HCSPARAMS_OFFSET"] }
-            elseif ($userDefinedController.ContainsKey("HCSPARAPS_OFFSET")) { $hcsparamsOffset = $userDefinedController["HCSPARAPS_OFFSET"] }
-            if ($userDefinedController.ContainsKey("RTSOFF")) { $rtsoff = $userDefinedController["RTSOFF"] }
-        }
-    }
-
-    $HCSPARAMSValue = Get-Value-From-Address -address ($capabilityAddress + $hcsparamsOffset)
-    $maxIntrs = ($HCSPARAMSValue -shr 8) -band 0x7FF
-    $RTSOFFValue = Get-Value-From-Address -address ($capabilityAddress + $rtsoff)
-    $runtimeAddress = $capabilityAddress + $RTSOFFValue
-
-    if ($newInterval -is [hashtable]) {
-        if ($newInterval.Count -eq 0) { return $false }
-        foreach ($idx in $newInterval.Keys) {
-            $i = [int]$idx
-            if ($i -lt 0 -or $i -ge $maxIntrs) { continue }
-            $interrupterAddress = $runtimeAddress + 0x24 + (0x20 * $i)
-            $currentValue = Get-Value-From-Address -address $interrupterAddress
-            $preservedIMODC = [uint32]($currentValue -band 0xFFFF0000)
-            $targetInterval = [uint32]([uint16]$newInterval[$idx])
-            $mergedValue = $preservedIMODC -bor ($targetInterval -band 0xFFFF)
-            $hexAddress = Dec-To-Hex -decimal ([uint64]$interrupterAddress)
-            $hexValue = "0x$($mergedValue.ToString('X8'))"
-            Invoke-RWECommand -Command "W32 $($hexAddress) $($hexValue)" -AllowEmptyOutput | Out-Null
-        }
-        return $true
-    }
-
-    $perInterrupterValues = $null
-    $uniformInterval = [uint16]0
-    if ($newInterval -is [System.Array] -or $newInterval -is [System.Collections.IList]) {
-        $perInterrupterList = [System.Collections.Generic.List[uint16]]::new()
-        foreach ($_intervalValue in @($newInterval)) { [void]$perInterrupterList.Add([uint16]$_intervalValue) }
-        $perInterrupterValues = $perInterrupterList.ToArray()
-        if ($perInterrupterValues.Count -ne $maxIntrs) { return $false }
-    } else {
-        $uniformInterval = [uint16]$newInterval
-    }
-
-    for ($i = 0; $i -lt $maxIntrs; $i++) {
-        $interrupterAddress = $runtimeAddress + 0x24 + (0x20 * $i)
-        $currentValue = Get-Value-From-Address -address $interrupterAddress
-        $preservedIMODC = [uint32]($currentValue -band 0xFFFF0000)
-        $targetInterval = if ($null -ne $perInterrupterValues) { [uint32]$perInterrupterValues[$i] } else { [uint32]$uniformInterval }
-        $mergedValue = $preservedIMODC -bor ($targetInterval -band 0xFFFF)
-        $hexAddress = Dec-To-Hex -decimal ([uint64]$interrupterAddress)
-        $hexValue = "0x$($mergedValue.ToString('X8'))"
-        Invoke-RWECommand -Command "W32 $($hexAddress) $($hexValue)" -AllowEmptyOutput | Out-Null
-    }
-    return $true
-}
+# Dead legacy duplicate Read-ControllerIMOD / Write-ControllerIMOD removed (canonical definitions remain below).
 
 function Read-Value64FromAddress([uint64]$address, $cache = $null) {
     $lo = Get-Value-From-Address -address $address -cache $cache
@@ -35064,8 +35466,10 @@ $script:CLINdisAffinityMode = $null
 $script:autoNdisAffinityMode = 'RSS'
 $script:secretNdisAffinityMode = 'RSS'
 
-$script:cachedCmdLineFlagSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($_deviceTweakerArg in [Environment]::GetCommandLineArgs()) {
+$script:cachedCmdLineFlagValues = [System.Collections.Generic.Dictionary[string,bool]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$_rawCmdArgs = @([Environment]::GetCommandLineArgs())
+for ($_argIdx = 0; $_argIdx -lt $_rawCmdArgs.Count; $_argIdx++) {
+    $_deviceTweakerArg = $_rawCmdArgs[$_argIdx]
     if ($null -eq $_deviceTweakerArg) { continue }
     $_deviceTweakerArgText = [string]$_deviceTweakerArg
     $_deviceTweakerArgTextLength = $_deviceTweakerArgText.Length
@@ -35078,40 +35482,58 @@ foreach ($_deviceTweakerArg in [Environment]::GetCommandLineArgs()) {
         $_deviceTweakerArgScanStart = 1
     }
 
-    $_deviceTweakerArgEqualsIndex = if ($_deviceTweakerArgScanStart -lt $_deviceTweakerArgTextLength) { $_deviceTweakerArgText.IndexOf('=', $_deviceTweakerArgScanStart) } else { -1 }
-    if ($_deviceTweakerArgEqualsIndex -ge 0) {
-        $_deviceTweakerArgNameLength = $_deviceTweakerArgEqualsIndex - $_deviceTweakerArgScanStart
-        if ($_deviceTweakerArgNameLength -gt 0 -and [string]::Equals($_deviceTweakerArgText.Substring($_deviceTweakerArgEqualsIndex + 1), 'true', [System.StringComparison]::OrdinalIgnoreCase)) {
-            [void]$script:cachedCmdLineFlagSet.Add($_deviceTweakerArgText.Substring($_deviceTweakerArgScanStart, $_deviceTweakerArgNameLength))
+    $_deviceTweakerArgSepIndex = if ($_deviceTweakerArgScanStart -lt $_deviceTweakerArgTextLength) { $_deviceTweakerArgText.IndexOfAny([char[]]@('=',':'), $_deviceTweakerArgScanStart) } else { -1 }
+    if ($_deviceTweakerArgSepIndex -ge 0) {
+        $_deviceTweakerArgNameLength = $_deviceTweakerArgSepIndex - $_deviceTweakerArgScanStart
+        if ($_deviceTweakerArgNameLength -gt 0) {
+            $_flagName = $_deviceTweakerArgText.Substring($_deviceTweakerArgScanStart, $_deviceTweakerArgNameLength)
+            $_flagValText = $_deviceTweakerArgText.Substring($_deviceTweakerArgSepIndex + 1).Trim().TrimStart('$')
+            if ($_flagValText -ieq 'true' -or $_flagValText -eq '1') {
+                $script:cachedCmdLineFlagValues[$_flagName] = $true
+            } elseif ($_flagValText -ieq 'false' -or $_flagValText -eq '0') {
+                $script:cachedCmdLineFlagValues[$_flagName] = $false
+            }
         }
     } elseif ($_deviceTweakerArgHadPrefix -and $_deviceTweakerArgScanStart -lt $_deviceTweakerArgTextLength) {
-        [void]$script:cachedCmdLineFlagSet.Add($_deviceTweakerArgText.Substring($_deviceTweakerArgScanStart))
+        $_flagName = $_deviceTweakerArgText.Substring($_deviceTweakerArgScanStart)
+        $_nextVal = if (($_argIdx + 1) -lt $_rawCmdArgs.Count) { ([string]$_rawCmdArgs[$_argIdx + 1]).Trim().TrimStart('$') } else { '' }
+        if ($_nextVal -ieq 'false' -or $_nextVal -eq '0') {
+            $script:cachedCmdLineFlagValues[$_flagName] = $false
+        } else {
+            $script:cachedCmdLineFlagValues[$_flagName] = $true
+        }
     }
 }
-Remove-Variable -Name _deviceTweakerArg, _deviceTweakerArgText, _deviceTweakerArgTextLength, _deviceTweakerArgHadPrefix, _deviceTweakerArgScanStart, _deviceTweakerArgEqualsIndex, _deviceTweakerArgNameLength -ErrorAction SilentlyContinue
+Remove-Variable -Name _rawCmdArgs, _argIdx, _deviceTweakerArg, _deviceTweakerArgText, _deviceTweakerArgTextLength, _deviceTweakerArgHadPrefix, _deviceTweakerArgScanStart, _deviceTweakerArgSepIndex, _deviceTweakerArgNameLength, _flagName, _flagValText, _nextVal -ErrorAction SilentlyContinue
 function Test-DebugFlagArg {
     param([string]$FlagName)
 
     if ([string]::IsNullOrWhiteSpace([string]$FlagName)) { return $false }
-    return [bool]($null -ne $script:cachedCmdLineFlagSet -and $script:cachedCmdLineFlagSet.Contains([string]$FlagName))
+    if ($null -ne $script:cachedCmdLineFlagValues -and $script:cachedCmdLineFlagValues.ContainsKey([string]$FlagName)) {
+        return [bool]$script:cachedCmdLineFlagValues[[string]$FlagName]
+    }
+    return $false
 }
 
-function Test-DeviceTweakerRWEnNVMeDisabled {
-    return [bool]$script:DisableRWEnNVMe
+function Resolve-ExovanceBoolFlag {
+    param([string]$Name, [bool]$BoundValue, [bool]$CurrentValue, [hashtable]$BoundParams)
+    if ($null -ne $BoundParams -and $BoundParams.ContainsKey($Name)) { return [bool]$BoundValue }
+    if ($null -ne $script:cachedCmdLineFlagValues -and $script:cachedCmdLineFlagValues.ContainsKey($Name)) { return [bool]$script:cachedCmdLineFlagValues[$Name] }
+    return [bool]$CurrentValue
 }
 
-if ($PSBoundParameters.ContainsKey('randomCPPCRatings')  -or (Test-DebugFlagArg 'randomCPPCRatings'))  { $script:randomCPPCRatings = $true }
-if ($PSBoundParameters.ContainsKey('doubleccddebug')     -or (Test-DebugFlagArg 'doubleccddebug'))     { $script:doubleccddebug   = $true }
-if ($PSBoundParameters.ContainsKey('ecoresdebug')        -or (Test-DebugFlagArg 'ecoresdebug'))        { $script:ecoresdebug      = $true }
-if ($PSBoundParameters.ContainsKey('DisableLogs')        -or (Test-DebugFlagArg 'DisableLogs'))        { $script:DisableLogs      = $true }
-if ($PSBoundParameters.ContainsKey('DisableRWEnNVMe')    -or (Test-DebugFlagArg 'DisableRWEnNVMe'))    { $script:DisableRWEnNVMe  = $true }
+$script:randomCPPCRatings           = Resolve-ExovanceBoolFlag 'randomCPPCRatings' ([bool]$randomCPPCRatings) $script:randomCPPCRatings $PSBoundParameters
+$script:doubleccddebug              = Resolve-ExovanceBoolFlag 'doubleccddebug' ([bool]$doubleccddebug) $script:doubleccddebug $PSBoundParameters
+$script:ecoresdebug                 = Resolve-ExovanceBoolFlag 'ecoresdebug' ([bool]$ecoresdebug) $script:ecoresdebug $PSBoundParameters
+$script:DisableLogs                 = Resolve-ExovanceBoolFlag 'DisableLogs' ([bool]$DisableLogs) $script:DisableLogs $PSBoundParameters
+$script:DisableRWEnNVMe             = Resolve-ExovanceBoolFlag 'DisableRWEnNVMe' ([bool]$DisableRWEnNVMe) $script:DisableRWEnNVMe $PSBoundParameters
 try { [DeviceEditorBuilder]::DisableRWEnNVMe = [bool]$script:DisableRWEnNVMe } catch { throw [System.InvalidOperationException]::new(('DisableRWEnNVMe native UI configuration failed after CLI argument binding. ' + $_.Exception.Message), $_.Exception) }
-if ($PSBoundParameters.ContainsKey('DebugFunctions')     -or (Test-DebugFlagArg 'DebugFunctions'))     { $script:DebugFunctions   = $true }
-if ($PSBoundParameters.ContainsKey('simulate32cores')    -or (Test-DebugFlagArg 'simulate32cores'))    { $script:simulate32cores  = $true }
-if ($PSBoundParameters.ContainsKey('simulate32logical16physical') -or (Test-DebugFlagArg 'simulate32logical16physical')) { $script:simulate32logical16physical = $true }
-if ($PSBoundParameters.ContainsKey('SwitchRealHyperThreadStatus') -or (Test-DebugFlagArg 'SwitchRealHyperThreadStatus')) { $script:SwitchRealHyperThreadStatus = $true }
-if ($PSBoundParameters.ContainsKey('forceNDIS')          -or (Test-DebugFlagArg 'forceNDIS'))          { $script:forceNDIS        = $true }
-if ($PSBoundParameters.ContainsKey('forceNetAdapterCx')  -or (Test-DebugFlagArg 'forceNetAdapterCx'))  { $script:forceNetAdapterCx = $true }
+$script:DebugFunctions              = Resolve-ExovanceBoolFlag 'DebugFunctions' ([bool]$DebugFunctions) $script:DebugFunctions $PSBoundParameters
+$script:simulate32cores             = Resolve-ExovanceBoolFlag 'simulate32cores' ([bool]$simulate32cores) $script:simulate32cores $PSBoundParameters
+$script:simulate32logical16physical = Resolve-ExovanceBoolFlag 'simulate32logical16physical' ([bool]$simulate32logical16physical) $script:simulate32logical16physical $PSBoundParameters
+$script:SwitchRealHyperThreadStatus = Resolve-ExovanceBoolFlag 'SwitchRealHyperThreadStatus' ([bool]$SwitchRealHyperThreadStatus) $script:SwitchRealHyperThreadStatus $PSBoundParameters
+$script:forceNDIS                   = Resolve-ExovanceBoolFlag 'forceNDIS' ([bool]$forceNDIS) $script:forceNDIS $PSBoundParameters
+$script:forceNetAdapterCx           = Resolve-ExovanceBoolFlag 'forceNetAdapterCx' ([bool]$forceNetAdapterCx) $script:forceNetAdapterCx $PSBoundParameters
 
 if ($script:simulate32cores) {
     $script:cachedLogicalCount = 32
@@ -35315,7 +35737,7 @@ function Get-DeviceIRQCounts {
                 $entry = $irqInfo[$formattedId]
                 $entry.Count++
                 $entry.IrqNumbers.Add($irqNumber)
-                if ($irqNumber -gt 999) { $entry.MsiStatus = "Enabled" }
+                if ($irqNumber -gt 999 -or $irqNumber -lt 0) { $entry.MsiStatus = "Enabled" }
                 elseif ($entry.MsiStatus -eq "Unknown") { $entry.MsiStatus = "Disabled" }
                 continue
             }
@@ -35353,7 +35775,7 @@ function Get-DeviceIRQCounts {
                 $entry.Count++
                 $entry.IrqNumbers.Add($irqNumber)
 
-                if ($irqNumber -gt 999) {
+                if ($irqNumber -gt 999 -or $irqNumber -lt 0) {
                     $entry.MsiStatus = "Enabled"
                 }
                 elseif ($entry.MsiStatus -eq "Unknown") {
@@ -35545,11 +35967,13 @@ function Register-ReservedCpuSetsUiHandlers {
     param([AllowNull()][object]$ReservedBuild)
 
     if ($null -eq $ReservedBuild) { return }
+    $script:reservedCpuSetsRoot = $ReservedBuild.Root
     $script:reservedCpuGrid = $ReservedBuild.Grid
     $script:reservedCheckboxes = if ($null -ne $ReservedBuild.Cells) { $ReservedBuild.Cells } else { @() }
     $script:reservedCppcLabels = if ($script:cppcEnabled -and $null -ne $script:reservedCpuGrid) { $script:reservedCpuGrid.AnnotationCells } else { @() }
+    $script:reservedButtons = if ($null -ne $ReservedBuild.Buttons) { $ReservedBuild.Buttons } else { @() }
 
-    $reservedButtons = if ($null -ne $ReservedBuild.Buttons) { $ReservedBuild.Buttons } else { @() }
+    $reservedButtons = $script:reservedButtons
     $reservedButtonIndex = 0
     $btnSetReserved = if ($reservedButtons.Count -gt $reservedButtonIndex) { $reservedButtons[$reservedButtonIndex] } else { $null }
     $reservedButtonIndex++
@@ -35686,20 +36110,21 @@ function Get-CurrentDevicePolicy {
 
 function Set-DevicePolicy($registryPath, $policy) {
     $failureDetail = 'registry operation failed (no writable key returned).'
-    $relativePath = Get-RelativeRegistryPath $registryPath
-    if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DevicePolicy' 'Set-DevicePolicy: registry operation failed.'; return $false }
-    $targetSubkey = "$relativePath\Device Parameters\Interrupt Management\Affinity Policy"
+    $regKey = $null
     try {
+        $relativePath = Get-RelativeRegistryPath $registryPath
+        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DevicePolicy' 'Set-DevicePolicy: registry operation failed.'; return $false }
+        $targetSubkey = "$relativePath\Device Parameters\Interrupt Management\Affinity Policy"
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey(
             $targetSubkey,
             [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
         )
         if ($regKey -ne $null) {
             $regKey.SetValue("DevicePolicy", [int]$policy, [Microsoft.Win32.RegistryValueKind]::DWord)
-            $regKey.Close()
             try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'DevicePolicy' -Value $policy } catch { }; return $true
         }
     } catch { $failureDetail = $_.Exception.Message }
+    finally { if ($null -ne $regKey) { $regKey.Dispose() } }
     Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DevicePolicy' ('Set-DevicePolicy: '+$failureDetail); return $false
 }
 
@@ -36543,7 +36968,8 @@ function Get-SecretOptimizationReservedCpuSetsPlan {
         [int]$LogicalCount,
         [int[]]$AllPCores,
         [int[]]$AllECores,
-        $CcdSelection
+        $CcdSelection,
+        [bool]$HasSecretTweakExe = $false
     )
 
     $reserved = @()
@@ -36552,9 +36978,17 @@ function Get-SecretOptimizationReservedCpuSetsPlan {
     $allPCoresArr = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $AllPCores 0 ([Math]::Max(0, $LogicalCount - 1)))
     $allECoresArr = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $AllECores 0 ([Math]::Max(0, $LogicalCount - 1)))
 
+    if (-not $HasSecretTweakExe) {
+        return [PSCustomObject]@{
+            ShouldApply   = $false
+            ReservedCores = @()
+            Reason        = 'Safe default: P-cores and preferred CCD remain unreserved so Windows scheduler keeps games on fast cores'
+        }
+    }
+
     if ($allECoresArr.Count -ge 4 -and $allPCoresArr.Count -gt 0) {
         $reserved += $allPCoresArr
-        $reasons += ("4+ E-cores present ({0}); reserving all P-cores" -f $allECoresArr.Count)
+        $reasons += ("4+ E-cores present ({0}); reserving all P-cores for external affinity manager" -f $allECoresArr.Count)
     }
 
     if ($script:IsDualCCDCpu -and $null -ne $CcdSelection) {
@@ -36579,6 +37013,177 @@ function Get-SecretOptimizationReservedCpuSetsPlan {
         ReservedCores = @($reserved)
         Reason        = [string]$reasonText
     }
+}
+
+function Get-CurrentRssBaseProcessor {
+    param(
+        [string]$RegistryPath,
+        [switch]$PreserveAbsence
+    )
+    if ([string]::IsNullOrWhiteSpace($RegistryPath)) {
+        return $(if ($PreserveAbsence) { $null } else { 0 })
+    }
+    try {
+        $st = Get-ExovanceRegistryState -RegistryPath $RegistryPath -Name '*RssBaseProcNumber'
+        if ($null -eq $st -or -not $st.Present) {
+            return $(if ($PreserveAbsence) { $null } else { 0 })
+        }
+        $parsed = 0
+        if ([int]::TryParse(([string]$st.Value).Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+            return [int]$parsed
+        }
+    } catch { }
+    return $(if ($PreserveAbsence) { $null } else { 0 })
+}
+
+function Get-ExovanceUsbPollingHz {
+    param($Device)
+    if ($null -eq $Device) { return 0 }
+    try {
+        $maxHz = 0
+        foreach ($prop in @('MaxMousePollingHz', 'MaxControllerPollingHz', 'MaxPollingHz')) {
+            if ($Device.PSObject.Properties[$prop]) {
+                $v = [int][Math]::Round([double]$Device.$prop)
+                if ($v -gt $maxHz) { $maxHz = $v }
+            }
+        }
+        if ($maxHz -gt 0) { return $maxHz }
+        $dn = [string]$Device.DisplayName
+        foreach ($m in [regex]::Matches($dn, '(\d{3,5})\s*Hz', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+            $v = [int]$m.Groups[1].Value
+            if ($v -gt $maxHz) { $maxHz = $v }
+        }
+        foreach ($m in [regex]::Matches($dn, '(?<![0-9A-Za-z])(\d+(?:\.\d+)?)\s*K(?:Hz)?\b', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+            $v = [int][Math]::Round([double]::Parse($m.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture) * 1000.0)
+            if ($v -gt $maxHz) { $maxHz = $v }
+        }
+        if ($maxHz -gt 0) { return $maxHz }
+    } catch { }
+    return 0
+}
+
+function Split-ExovanceECoreTiers {
+    param([int[]]$ECoreIndices)
+    $all = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $ECoreIndices)
+    if ($all.Count -eq 0) {
+        return [pscustomobject]@{ RingE = @(); LpE = @() }
+    }
+    if ($null -eq $global:coreEfficiencyMap -or $global:coreEfficiencyMap.Count -eq 0) {
+        return [pscustomobject]@{ RingE = @($all); LpE = @() }
+    }
+    $effVals = @()
+    foreach ($c in $all) {
+        if ($global:coreEfficiencyMap.ContainsKey([int]$c)) {
+            $v = [int]$global:coreEfficiencyMap[[int]$c]
+            if ($effVals -notcontains $v) { $effVals += $v }
+        }
+    }
+    if ($effVals.Count -le 1) {
+        return [pscustomobject]@{ RingE = @($all); LpE = @() }
+    }
+    $minEff = ($effVals | Measure-Object -Minimum).Minimum
+    $ringE = @($all | Where-Object { $global:coreEfficiencyMap.ContainsKey([int]$_) -and [int]$global:coreEfficiencyMap[[int]$_] -gt $minEff })
+    $lpE   = @($all | Where-Object { (-not $global:coreEfficiencyMap.ContainsKey([int]$_)) -or [int]$global:coreEfficiencyMap[[int]$_] -le $minEff })
+    return [pscustomobject]@{ RingE = @($ringE); LpE = @($lpE) }
+}
+
+function Test-ExovanceDeviceMsiCapable {
+    param($Device)
+    if ($null -eq $Device) { return $true }
+    try {
+        if ($deviceControls -and $deviceControls.ContainsKey($Device)) {
+            $c = $deviceControls[$Device]
+            if ($c -and $c.ContainsKey('MsiCapKnown') -and [bool]$c['MsiCapKnown']) {
+                return [bool]$c['MsiCapSupported']
+            }
+        }
+        $probePath = if ($Device.Category -eq 'Network' -and -not [string]::IsNullOrWhiteSpace([string]$Device.ConfigPath)) {
+            [string]$Device.ConfigPath
+        } elseif (-not [string]::IsNullOrWhiteSpace([string]$Device.RegistryPath)) {
+            [string]$Device.RegistryPath
+        } else {
+            [string]$Device.PNPID
+        }
+        if (-not [string]::IsNullOrWhiteSpace($probePath) -and ('DeviceTweakerPciMsiNative' -as [type])) {
+            $cap = [DeviceTweakerPciMsiNative]::QueryByPath($probePath)
+            if ($null -ne $cap -and $cap.Known) {
+                return ([bool]$cap.SupportsMsi -or [bool]$cap.SupportsMsiX)
+            }
+        }
+    } catch { }
+    return $true
+}
+
+function Test-ExovanceProtectedPciAudio {
+    param($Device)
+    if ($null -eq $Device -or $Device.Category -ne 'PCI') { return $false }
+    if ($Device.Role -eq 'Audio' -or $Device.Role -eq 'AudioGPU') { return $true }
+    try {
+        if ($Device.PSObject.Properties['IsHdaController'] -and [bool]$Device.IsHdaController) { return $true }
+    } catch { }
+    return $false
+}
+
+function Get-ExovanceRecommendedPriority {
+    param($Device)
+    if ($null -eq $Device) { return 2 }
+    if ($Device.Category -eq 'PCI' -and $Device.Role -eq 'GPU') { return 3 }
+    if ($Device.Category -eq 'USB') {
+        $roles = Get-AutoOptRoles $Device
+        if (($roles -contains 'Mouse') -or ($roles -contains 'Controller')) { return 3 }
+    }
+    return 2
+}
+
+function Invoke-ExovanceSafeMsiAndPriority {
+    param(
+        $Device,
+        [bool]$ApplyNdisMsi = $false,
+        [string]$NdisMode = 'RSS',
+        [int[]]$AssignedCores = @()
+    )
+    if ($null -eq $Device) { return }
+    $msiPath = if ($Device.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $Device } else { $Device.RegistryPath }
+
+    if ($Device.Category -eq 'Network') {
+        if ($Device.Role -eq 'NDIS') {
+            $irqPolicyPath = if ($Device.ConfigPath) { $Device.ConfigPath } else { $Device.RegistryPath }
+            if ($NdisMode -eq 'IRQ' -or $NdisMode -eq 'BOTH') {
+                if (@($AssignedCores).Count -gt 0) {
+                    Set-DevicePolicy $irqPolicyPath 4 | Out-Null
+                }
+            } elseif ($NdisMode -eq 'RSS') {
+                # Clean stale IRQ affinity so old IRQ pinning does not conflict with RSS-only mode
+                Remove-DeviceTweakerRegistryValue -RegistryPath $irqPolicyPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
+                Set-DevicePolicy $irqPolicyPath 0 | Out-Null
+            }
+            if ($ApplyNdisMsi -and (Test-ExovanceDeviceMsiCapable -Device $Device)) {
+                Set-DeviceMSI $msiPath 1 "" -PreserveMessageLimit | Out-Null
+                Set-DevicePriority $msiPath 2 | Out-Null
+            }
+        } elseif ($Device.Role -eq 'NetAdapterCx') {
+            $policyPath = Get-NetworkAdapterAffinityRegistryPath $Device
+            if (@($AssignedCores).Count -gt 0) {
+                Set-DevicePolicy $policyPath 4 | Out-Null
+            }
+            if ($ApplyNdisMsi -and (Test-ExovanceDeviceMsiCapable -Device $Device)) {
+                Set-DeviceMSI $msiPath 1 "" -PreserveMessageLimit | Out-Null
+                Set-DevicePriority $msiPath 2 | Out-Null
+            }
+        }
+        return
+    }
+
+    # Storage (NVMe/AHCI) and PCI HDA Audio (including GPU HDMI/DP HDA): keep Windows/driver MSI & Priority defaults for stability
+    if ((Test-DeviceTweakerStorageDevice $Device) -or (Test-ExovanceProtectedPciAudio -Device $Device)) {
+        return
+    }
+
+    if (Test-ExovanceDeviceMsiCapable -Device $Device) {
+        Set-DeviceMSI $msiPath 1 "" -PreserveMessageLimit | Out-Null
+    }
+    $pri = Get-ExovanceRecommendedPriority -Device $Device
+    Set-DevicePriority $msiPath $pri | Out-Null
 }
 
 
@@ -37766,7 +38371,7 @@ function Get-DeviceUiBuildState {
 
     $pnpId = Get-PNPId $pnpIdPath
 
-    $initialAffinity = '0x0'
+    $initialAffinity = if ($isNDIS) { '' } else { '0x0' }
     $ndisIrqAffinity = '0x0'
     $numQueues = $null
     $msiEnabled = 0
@@ -38206,6 +38811,7 @@ function Get-CurrentNumRssQueues {
 
     $relativePath = Get-RelativeRegistryPath $registryPath
     if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { return $null }
+    $regKey = $null
     try {
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($relativePath, $false)
         if ($regKey -ne $null) {
@@ -38218,6 +38824,9 @@ function Get-CurrentNumRssQueues {
     }
     catch {
         return $null
+    }
+    finally {
+        if ($null -ne $regKey) { $regKey.Dispose() }
     }
 }
 
@@ -38235,6 +38844,7 @@ function Get-CurrentPriority {
 
 function Set-DevicePriority($registryPath, $priority) {
     $failureDetail = 'registry operation failed (no writable key returned).'
+    $regKey = $null
     try {
         $relativePath = Get-RelativeRegistryPath $registryPath
         if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DevicePriority' 'Set-DevicePriority: registry operation failed.'; return $false }
@@ -38242,10 +38852,10 @@ function Set-DevicePriority($registryPath, $priority) {
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($targetSubkey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
         if ($regKey -ne $null) {
             $regKey.SetValue("DevicePriority", [int]$priority, [Microsoft.Win32.RegistryValueKind]::DWord)
-            $regKey.Close()
             try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'DevicePriority' -Value $priority } catch { }; return $true
         }
     } catch { $failureDetail = $_.Exception.Message }
+    finally { if ($null -ne $regKey) { $regKey.Dispose() } }
     Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DevicePriority' ('Set-DevicePriority: '+$failureDetail); return $false
 }
 
@@ -38264,36 +38874,49 @@ function Get-CurrentMSI {
     return @{ MSIEnabled = $msi; MessageLimit = $msgLimit }
 }
 
-function Set-DeviceMSI($registryPath, $msiEnabled, $msgLimit) {
+function Set-DeviceMSI($registryPath, $msiEnabled, $msgLimit, [switch]$PreserveMessageLimit) {
     $failureDetail = 'registry operation failed (no writable key returned).'
-    $relativePath = Get-RelativeRegistryPath $registryPath
-    if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DeviceMSI' 'Set-DeviceMSI: registry operation failed.'; return $false }
     $subkeySuffix = 'Device Parameters\Interrupt Management\MessageSignaledInterruptProperties'
-    $subkeyPath = "$relativePath\$subkeySuffix"
+    $regKey = $null
     try {
+        $relativePath = Get-RelativeRegistryPath $registryPath
+        if ([string]::IsNullOrWhiteSpace([string]$relativePath)) { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DeviceMSI' 'Set-DeviceMSI: registry operation failed.'; return $false }
+        $subkeyPath = "$relativePath\$subkeySuffix"
         if (Test-DeviceTweakerNullLike $msiEnabled) {
-            Remove-DeviceTweakerRegistryValue -RegistryPath $registryPath -SubkeySuffix $subkeySuffix -ValueName 'MSISupported' | Out-Null
-            if (Test-DeviceTweakerNullLike $msgLimit) {
-                Remove-DeviceTweakerRegistryValue -RegistryPath $registryPath -SubkeySuffix $subkeySuffix -ValueName 'MessageNumberLimit' | Out-Null
+            $ok1 = Remove-DeviceTweakerRegistryValue -RegistryPath $registryPath -SubkeySuffix $subkeySuffix -ValueName 'MSISupported'
+            $ok2 = $true
+            if (-not $PreserveMessageLimit -and (Test-DeviceTweakerNullLike $msgLimit)) {
+                $ok2 = Remove-DeviceTweakerRegistryValue -RegistryPath $registryPath -SubkeySuffix $subkeySuffix -ValueName 'MessageNumberLimit'
             }
-            try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'MSI / MessageNumberLimit' -Value ([string]$msiEnabled+'; limit='+$(if(Test-DeviceTweakerNullLike $msgLimit){'<удалить / не задано>'}else{[string]$msgLimit})) } catch { }; return $true
+            if (-not ($ok1 -and $ok2)) { return $false }
+            try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'MSI / MessageNumberLimit' -Value ('<removed>; limit='+$(if($PreserveMessageLimit){'<preserved>'}elseif(Test-DeviceTweakerNullLike $msgLimit){'<removed>'}else{[string]$msgLimit})) } catch { }; return $true
+        }
+
+        $parsedLimit = $null
+        if (-not $PreserveMessageLimit) {
+            $limitRes = Resolve-ExovanceMsiLimit -Value $msgLimit -DeviceName $registryPath
+            if (-not $limitRes.Valid) { throw $limitRes.Error }
+            $parsedLimit = $limitRes.Value
         }
 
         $regKey = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subkeyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree)
         if ($regKey -ne $null) {
             $regKey.SetValue("MSISupported", [int]$msiEnabled, [Microsoft.Win32.RegistryValueKind]::DWord)
-            if ((Test-DeviceTweakerNullLike $msgLimit) -or $msgLimit -eq "" -or $msgLimit -eq "Unlimited" -or ([int]$msgLimit) -eq 0) {
-                if ($regKey.GetValue("MessageNumberLimit", $null) -ne $null) {
-                    $regKey.DeleteValue("MessageNumberLimit", $false)
+            if (-not $PreserveMessageLimit) {
+                if ($null -eq $parsedLimit) {
+                    if ($regKey.GetValue("MessageNumberLimit", $null) -ne $null) {
+                        $regKey.DeleteValue("MessageNumberLimit", $false)
+                    }
+                }
+                else {
+                    $regKey.SetValue("MessageNumberLimit", [int]$parsedLimit, [Microsoft.Win32.RegistryValueKind]::DWord)
                 }
             }
-            else {
-                $regKey.SetValue("MessageNumberLimit", [int]$msgLimit, [Microsoft.Win32.RegistryValueKind]::DWord)
-            }
-            $regKey.Close()
-            try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'MSI / MessageNumberLimit' -Value ([string]$msiEnabled+'; limit='+$(if(Test-DeviceTweakerNullLike $msgLimit){'<удалить / не задано>'}else{[string]$msgLimit})) } catch { }; return $true
+            $limitLog = if ($PreserveMessageLimit) { '<preserved>' } elseif ($null -eq $parsedLimit) { 'Unlimited' } else { [string]$parsedLimit }
+            try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'MSI / MessageNumberLimit' -Value ([string]$msiEnabled+'; limit='+$limitLog) } catch { }; return $true
         }
     } catch { $failureDetail = $_.Exception.Message }
+    finally { if ($null -ne $regKey) { $regKey.Dispose() } }
     Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DeviceMSI' ('Set-DeviceMSI: '+$failureDetail); return $false
 }
 
@@ -40911,17 +41534,33 @@ function Set-ExovanceReadOnlyAdapterUI {
         if ($device.Category -ne 'Network' -or (Test-ExovanceNetworkWritable $device)) { continue }
         $controls = $deviceControls[$device]
         if ($null -eq $controls) { continue }
-        if ($null -ne $controls.NativeState -and $null -ne $controls.NativeState.GroupBox) {
-            $controls.NativeState.GroupBox.Enabled = $false
+        foreach ($key in @('CpuGrid','MSICombo','MsgLimitBox','PriorityCombo','PolicyCombo','NumQueues','NdisIrqToggle')) {
+            if ($controls.ContainsKey($key) -and $null -ne $controls[$key]) {
+                try { $controls[$key].Enabled = $false } catch { }
+            }
+        }
+        if ($null -ne $controls.NativeState) {
+            if ($null -ne $controls.NativeState.GroupBox) { try { $controls.NativeState.GroupBox.Enabled = $false } catch { } }
+            if ($null -ne $controls.NativeState.MsgLimitBox -and $null -ne $controls.NativeState.MsgLimitBox.Parent) {
+                try { $controls.NativeState.MsgLimitBox.Parent.Enabled = $false } catch { }
+            }
+        }
+        if ($controls.ContainsKey('CardSlot') -and $null -ne $controls['CardSlot'] -and $null -ne $controls['CardSlot'].Frame) {
+            $controls['CardSlot'].Frame.BadgeText = 'READ-ONLY'
+            $controls['CardSlot'].Frame.BadgeColor = [ExovancePalette]::Warning
         }
         if ($null -ne $controls.MaskLabel) { $controls.MaskLabel.Text = 'Exovance: ' }
-        if ($null -ne $controls.MaskValue) { $controls.MaskValue.Text = 'Read only - unsupported network adapter' }
+        if ($null -ne $controls.MaskValue) {
+            $controls.MaskValue.Text = 'Read only - virtual or non-PCI network adapter'
+            $controls.MaskValue.ForeColor = [ExovancePalette]::Warning
+        }
     }
 }
 
 function Refresh-DeviceUI {
     foreach ($device in $deviceList) {
         $ctrls = $deviceControls[$device]
+        if ($null -eq $ctrls) { continue }
 
         $ndisIrqMode = $false
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
@@ -40945,25 +41584,35 @@ function Refresh-DeviceUI {
 
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS" -and $ndisIrqMode) {
             $newVal = Get-CurrentAffinity $affinityPath $false
-        } else {
-            $newVal = Get-CurrentAffinity $affinityPath ($device.Category -eq "Network" -and $device.Role -eq "NDIS")
-        }
-        $ctrls.InitialValue = $newVal
-        if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
-            try { $ctrls.NativeState.InitialValue = [string]$newVal } catch { }
-            if ($device.Category -eq "Network" -and $device.Role -eq "NDIS" -and $ndisIrqMode) {
+            $rssBaseVal = Get-CurrentAffinity $device.RegistryPath $true -PreserveAbsence
+            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
                 try { $ctrls.NativeState.NdisIrqAffinity = [string]$newVal } catch { }
+                try { $ctrls.NativeState.InitialValue = if ($null -ne $rssBaseVal) { [string]$rssBaseVal } else { '' } } catch { }
+            }
+        } elseif ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
+            $newVal = Get-CurrentAffinity $affinityPath $true -PreserveAbsence
+            $ctrls.InitialValue = if ($null -ne $newVal) { [string]$newVal } else { '' }
+            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
+                try { $ctrls.NativeState.InitialValue = $ctrls.InitialValue } catch { }
+            }
+        } else {
+            $newVal = Get-CurrentAffinity $affinityPath $false
+            $ctrls.InitialValue = $newVal
+            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
+                try { $ctrls.NativeState.InitialValue = [string]$newVal } catch { }
             }
         }
 
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS" -and (-not $ndisIrqMode)) {
-            try {
-                $selectedBase = [Convert]::ToInt32($newVal,16)
-            } catch {
-                $selectedBase = -1
+            $selectedBase = -1
+            if (-not [string]::IsNullOrWhiteSpace([string]$newVal)) {
+                try { $selectedBase = [Convert]::ToInt32([string]$newVal, 16) } catch { $selectedBase = -1 }
             }
             $numQueues = 1
-            try { $numQueues = Get-CurrentNumRssQueues $affinityPath } catch { $numQueues = 1 }
+            try {
+                $readQ = Get-CurrentNumRssQueues $affinityPath
+                if ($null -ne $readQ) { $numQueues = [int]$readQ }
+            } catch { $numQueues = 1 }
 
             if ($numQueues -lt 1) { $numQueues = 1 }
             if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
@@ -40986,41 +41635,49 @@ function Refresh-DeviceUI {
             }
 
             $script:NDISUpdating = $true; [DeviceTweakerUiHandlers]::SetNdisUpdating($true)
-            foreach ($chk in $ctrls.CheckBoxes) {
-                $core = [int]$chk.Tag
-                if ($selectedSet.Contains($core)) {
-                    $chk.Checked = $true
-                    $chk.AutoCheck = $false
-                } else {
-                    $chk.Checked = $false
-                    $chk.AutoCheck = $true
+            try {
+                foreach ($chk in $ctrls.CheckBoxes) {
+                    $core = [int]$chk.Tag
+                    if ($selectedSet.Contains($core)) {
+                        $chk.Checked = $true
+                        $chk.AutoCheck = $false
+                    } else {
+                        $chk.Checked = $false
+                        $chk.AutoCheck = $true
+                    }
                 }
+            } finally {
+                $script:NDISUpdating = $false; [DeviceTweakerUiHandlers]::SetNdisUpdating($false)
             }
-            $script:NDISUpdating = $false; [DeviceTweakerUiHandlers]::SetNdisUpdating($false)
 
             if ($selectedBase -ge 0) {
                 $maskInt = [uint64]0
                 foreach ($c in $selectedSet) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
                 $displayVal = if ($rssRangeInvalid) { 'Invalid RSS range - reduce queues' } else { "0x" + $maskInt.ToString('X') }
             } else {
-                $displayVal = "0x0"
+                $displayVal = "(Default)"
             }
 
+            $cardSlotRef = if ($ctrls.ContainsKey('CardSlot') -and $ctrls['CardSlot'] -is [DeviceCardSlot]) { $ctrls['CardSlot'] } else { $null }
             if ($ctrls.ContainsKey('NumQueues') -and $ctrls.NumQueues -ne $null) {
-                try { $ctrls.NumQueues.Value = $numQueues } catch {}
-                $ctrls.NumQueues.Visible = $true
+                try {
+                    $clampedQ = [Math]::Max([decimal]$ctrls.NumQueues.Minimum, [Math]::Min([decimal]$numQueues, [decimal]$ctrls.NumQueues.Maximum))
+                    $ctrls.NumQueues.Value = $clampedQ
+                } catch {}
+                if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueues, $true) } else { $ctrls.NumQueues.Visible = $true }
             }
-            if ($ctrls.ContainsKey('NumQueuesLabel') -and $ctrls.NumQueuesLabel -ne $null) { $ctrls.NumQueuesLabel.Visible = $true }
-            if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo -ne $null) { $ctrls.PolicyCombo.Visible = $false }
-            if ($ctrls.ContainsKey('PolicyLabel') -and $ctrls.PolicyLabel -ne $null) { $ctrls.PolicyLabel.Visible = $false }
+            if ($ctrls.ContainsKey('NumQueuesLabel') -and $ctrls.NumQueuesLabel -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueuesLabel, $true) } else { $ctrls.NumQueuesLabel.Visible = $true } }
+            if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyCombo, $false) } else { $ctrls.PolicyCombo.Visible = $false } }
+            if ($ctrls.ContainsKey('PolicyLabel') -and $ctrls.PolicyLabel -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyLabel, $false) } else { $ctrls.PolicyLabel.Visible = $false } }
         } elseif ($device.Category -eq "Network" -and $device.Role -eq "NDIS" -and $ndisIrqMode) {
             Set-CheckboxesFromAffinity $ctrls.CheckBoxes $newVal
             $displayVal = $newVal
+            $cardSlotRef = if ($ctrls.ContainsKey('CardSlot') -and $ctrls['CardSlot'] -is [DeviceCardSlot]) { $ctrls['CardSlot'] } else { $null }
 
-            if ($ctrls.ContainsKey('NumQueues') -and $ctrls.NumQueues -ne $null) { $ctrls.NumQueues.Visible = $false }
-            if ($ctrls.ContainsKey('NumQueuesLabel') -and $ctrls.NumQueuesLabel -ne $null) { $ctrls.NumQueuesLabel.Visible = $false }
-            if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo -ne $null) { $ctrls.PolicyCombo.Visible = $true }
-            if ($ctrls.ContainsKey('PolicyLabel') -and $ctrls.PolicyLabel -ne $null) { $ctrls.PolicyLabel.Visible = $true }
+            if ($ctrls.ContainsKey('NumQueues') -and $ctrls.NumQueues -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueues, $false) } else { $ctrls.NumQueues.Visible = $false } }
+            if ($ctrls.ContainsKey('NumQueuesLabel') -and $ctrls.NumQueuesLabel -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueuesLabel, $false) } else { $ctrls.NumQueuesLabel.Visible = $false } }
+            if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyCombo, $true) } else { $ctrls.PolicyCombo.Visible = $true } }
+            if ($ctrls.ContainsKey('PolicyLabel') -and $ctrls.PolicyLabel -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyLabel, $true) } else { $ctrls.PolicyLabel.Visible = $true } }
 
             $policyReadPath = $affinityPath
             $policy = Get-CurrentDevicePolicy $policyReadPath
@@ -41034,14 +41691,15 @@ function Refresh-DeviceUI {
         } else {
             Set-CheckboxesFromAffinity $ctrls.CheckBoxes $newVal
             $displayVal = $newVal
+            $cardSlotRef = if ($ctrls.ContainsKey('CardSlot') -and $ctrls['CardSlot'] -is [DeviceCardSlot]) { $ctrls['CardSlot'] } else { $null }
             if ($ctrls.ContainsKey('NumQueues') -and $ctrls.NumQueues -ne $null) {
-                $ctrls.NumQueues.Visible = $false
+                if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueues, $false) } else { $ctrls.NumQueues.Visible = $false }
             }
         }
         $ctrls.MaskLabel.Text = "IRQ Affinity Mask: "
         $maskValue = $ctrls.MaskValue
         $maskValue.Text = $displayVal
-        $maskValue.ForeColor = [System.Drawing.Color]::FromArgb(255,100,45)
+        $maskValue.ForeColor = [ExovancePalette]::Accent
 
         if ($device.Category -eq "Network") {
             $msiPath = Get-NetworkAdapterMSIRegistryPath $device
@@ -41054,7 +41712,7 @@ function Refresh-DeviceUI {
         } else {
             $ctrls.MSICombo.SelectedIndex = 0
         }
-        if ($msi.MessageLimit -eq "") {
+        if ([string]::IsNullOrWhiteSpace([string]$msi.MessageLimit) -or ([string]$msi.MessageLimit -eq '0')) {
             $ctrls.MsgLimitBox.Text = "Unlimited"
         }
         else {
@@ -41076,15 +41734,15 @@ function Refresh-DeviceUI {
         if (-not ($device.Category -eq "Network" -and $device.Role -eq "NDIS")) {
             $policyReadPath = if ($device.Category -eq "Network" -and $device.Role -eq "NetAdapterCx") { Get-NetworkAdapterAffinityRegistryPath $device } else { $device.RegistryPath }
             $policy = Get-CurrentDevicePolicy $policyReadPath
-            $ctrls.PolicyCombo.SelectedIndex = $policy
+            $ctrls.PolicyCombo.SelectedIndex = if ($policy -ge 0 -and $policy -lt $ctrls.PolicyCombo.Items.Count) { $policy } else { 0 }
 
-        $enableAffinity = ($policy -eq 4)
-        foreach ($chk in $ctrls.CheckBoxes) {
-            $chk.AutoCheck = $enableAffinity
-            $chk.Enabled   = $true
+            $enableAffinity = ($policy -eq 4)
+            foreach ($chk in $ctrls.CheckBoxes) {
+                $chk.AutoCheck = $enableAffinity
+                $chk.Enabled   = $true
+            }
         }
-        }
-
+        if ($ctrls.ContainsKey('CpuGrid') -and $null -ne $ctrls.CpuGrid) { try { $ctrls.CpuGrid.Invalidate() } catch { } }
     }
 
     try {
@@ -41092,7 +41750,7 @@ function Refresh-DeviceUI {
         [ReservedCpuSetsUiNative]::ApplyReservedColoring($deviceList, $deviceControls, $script:reservedCheckboxes, $reservedArr, [bool]$script:IsDualCCDCpu, $script:Ccd0CoreSet, $script:Ccd1CoreSet, $script:_isPCoreLookup)
     } catch { }
     Set-ExovanceReadOnlyAdapterUI
-
+    try { if (Get-Command Update-ExovanceHealthSummary -ErrorAction SilentlyContinue) { Update-ExovanceHealthSummary } } catch { }
 }
 
 function Get-FreeCore {
@@ -41329,6 +41987,7 @@ function Restore-DeviceSettings {
             } catch {
                 Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "FAILED") -ForegroundColor Red
                 Write-Host ("  {0} : {1}" -f "Error".PadRight($pad1), $_) -ForegroundColor Red
+                Add-ExovanceWriteFailure ("ReservedCpuSets restore failed: " + $_.Exception.Message)
             }
         } else {
             try {
@@ -41341,6 +42000,7 @@ function Restore-DeviceSettings {
             } catch {
                 Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "FAILED to clear") -ForegroundColor Red
                 Write-Host ("  {0} : {1}" -f "Error".PadRight($pad1), $_) -ForegroundColor Red
+                Add-ExovanceWriteFailure ("ReservedCpuSets clear failed: " + $_.Exception.Message)
             }
         }
         Write-Host ""
@@ -41428,19 +42088,23 @@ function Restore-DeviceSettings {
                             Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "$($deviceBackup.RssBaseProcNumber)") -ForegroundColor Green
                         } catch {
                             Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "FAILED - $_") -ForegroundColor Red
+                            Add-ExovanceWriteFailure ("Legacy RSS Base Proc restore failed ($rssClassPath): " + $_.Exception.Message)
                         }
                     } else {
                         try {
                             $rssRelTmp = Get-RelativeRegistryPath $rssClassPath
                             $rssKeyTmp = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rssRelTmp, $true)
-                            if ($rssKeyTmp -ne $null -and $rssKeyTmp.GetValue("*RssBaseProcNumber", $null) -ne $null) {
-                                $rssKeyTmp.DeleteValue("*RssBaseProcNumber", $false)
-                                Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
-                            } else {
-                                Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "(not set in backup, already absent)")
-                            }
-                            if ($rssKeyTmp) { $rssKeyTmp.Close() }
-                        } catch { }
+                            try {
+                                if ($rssKeyTmp -ne $null -and $rssKeyTmp.GetValue("*RssBaseProcNumber", $null) -ne $null) {
+                                    $rssKeyTmp.DeleteValue("*RssBaseProcNumber", $false)
+                                    Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
+                                } else {
+                                    Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "(not set in backup, already absent)")
+                                }
+                            } finally { if ($rssKeyTmp) { $rssKeyTmp.Close() } }
+                        } catch {
+                            Add-ExovanceWriteFailure ("Legacy RSS Base Proc delete failed ($rssClassPath): " + $_.Exception.Message)
+                        }
                     }
                     if ($deviceBackup.NumRssQueues -ne $null) {
                         try {
@@ -41448,19 +42112,23 @@ function Restore-DeviceSettings {
                             Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "$($deviceBackup.NumRssQueues)") -ForegroundColor Green
                         } catch {
                             Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "FAILED - $_") -ForegroundColor Red
+                            Add-ExovanceWriteFailure ("Legacy RSS Queues restore failed ($rssClassPath): " + $_.Exception.Message)
                         }
                     } else {
                         try {
                             $rssRelTmp2 = Get-RelativeRegistryPath $rssClassPath
                             $rssKeyTmp2 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rssRelTmp2, $true)
-                            if ($rssKeyTmp2 -ne $null -and $rssKeyTmp2.GetValue("*NumRssQueues", $null) -ne $null) {
-                                $rssKeyTmp2.DeleteValue("*NumRssQueues", $false)
-                                Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
-                            } else {
-                                Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "(not set in backup, already absent)")
-                            }
-                            if ($rssKeyTmp2) { $rssKeyTmp2.Close() }
-                        } catch { }
+                            try {
+                                if ($rssKeyTmp2 -ne $null -and $rssKeyTmp2.GetValue("*NumRssQueues", $null) -ne $null) {
+                                    $rssKeyTmp2.DeleteValue("*NumRssQueues", $false)
+                                    Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
+                                } else {
+                                    Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "(not set in backup, already absent)")
+                                }
+                            } finally { if ($rssKeyTmp2) { $rssKeyTmp2.Close() } }
+                        } catch {
+                            Add-ExovanceWriteFailure ("Legacy RSS Queues delete failed ($rssClassPath): " + $_.Exception.Message)
+                        }
                     }
                     Write-Host ("        {0} : {1}" -f "RSS Reg".PadRight($pad1 - 2), $fmtRssClassPath) -ForegroundColor DarkGray
 
@@ -41485,19 +42153,23 @@ function Restore-DeviceSettings {
                             Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "$($deviceBackup.RssBaseProcNumber)") -ForegroundColor Green
                         } catch {
                             Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "FAILED - $_") -ForegroundColor Red
+                            Add-ExovanceWriteFailure ("Legacy NetAdapterCx RSS Base Proc restore failed ($rssClassPathCx): " + $_.Exception.Message)
                         }
                     } else {
                         try {
                             $rssRelCx = Get-RelativeRegistryPath $rssClassPathCx
                             $rssKeyCx = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rssRelCx, $true)
-                            if ($rssKeyCx -ne $null -and $rssKeyCx.GetValue("*RssBaseProcNumber", $null) -ne $null) {
-                                $rssKeyCx.DeleteValue("*RssBaseProcNumber", $false)
-                                Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
-                            } else {
-                                Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "(not set in backup, already absent)")
-                            }
-                            if ($rssKeyCx) { $rssKeyCx.Close() }
-                        } catch { }
+                            try {
+                                if ($rssKeyCx -ne $null -and $rssKeyCx.GetValue("*RssBaseProcNumber", $null) -ne $null) {
+                                    $rssKeyCx.DeleteValue("*RssBaseProcNumber", $false)
+                                    Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
+                                } else {
+                                    Write-Host ("      {0} : {1}" -f "RSS Base Proc".PadRight($pad1), "(not set in backup, already absent)")
+                                }
+                            } finally { if ($rssKeyCx) { $rssKeyCx.Close() } }
+                        } catch {
+                            Add-ExovanceWriteFailure ("Legacy NetAdapterCx RSS Base Proc delete failed ($rssClassPathCx): " + $_.Exception.Message)
+                        }
                     }
                     if ($deviceBackup.NumRssQueues -ne $null) {
                         try {
@@ -41505,19 +42177,23 @@ function Restore-DeviceSettings {
                             Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "$($deviceBackup.NumRssQueues)") -ForegroundColor Green
                         } catch {
                             Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "FAILED - $_") -ForegroundColor Red
+                            Add-ExovanceWriteFailure ("Legacy NetAdapterCx RSS Queues restore failed ($rssClassPathCx): " + $_.Exception.Message)
                         }
                     } else {
                         try {
                             $rssRelCx2 = Get-RelativeRegistryPath $rssClassPathCx
                             $rssKeyCx2 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($rssRelCx2, $true)
-                            if ($rssKeyCx2 -ne $null -and $rssKeyCx2.GetValue("*NumRssQueues", $null) -ne $null) {
-                                $rssKeyCx2.DeleteValue("*NumRssQueues", $false)
-                                Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
-                            } else {
-                                Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "(not set in backup, already absent)")
-                            }
-                            if ($rssKeyCx2) { $rssKeyCx2.Close() }
-                        } catch { }
+                            try {
+                                if ($rssKeyCx2 -ne $null -and $rssKeyCx2.GetValue("*NumRssQueues", $null) -ne $null) {
+                                    $rssKeyCx2.DeleteValue("*NumRssQueues", $false)
+                                    Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "Deleted (backup had none)") -ForegroundColor Yellow
+                                } else {
+                                    Write-Host ("      {0} : {1}" -f "RSS Queues".PadRight($pad1), "(not set in backup, already absent)")
+                                }
+                            } finally { if ($rssKeyCx2) { $rssKeyCx2.Close() } }
+                        } catch {
+                            Add-ExovanceWriteFailure ("Legacy NetAdapterCx RSS Queues delete failed ($rssClassPathCx): " + $_.Exception.Message)
+                        }
                     }
                     Write-Host ("        {0} : {1}" -f "RSS Reg".PadRight($pad1 - 2), $fmtRssClassPathCx) -ForegroundColor DarkGray
 
@@ -41692,10 +42368,10 @@ $script:RegPathMouseLeave = {
     $target.ForeColor = $script:colOrange
 }
 $script:LinkLabelMouseEnter = {
-    $this.LinkColor = $script:colOrange
+    $this.LinkColor = [ExovancePalette]::Text
 }
 $script:LinkLabelMouseLeave = {
-    $this.LinkColor = $script:colBlue
+    $this.LinkColor = [ExovancePalette]::Accent
 }
 $script:BorderToHoverRefreshHandler = {
     $this.FlatAppearance.BorderColor = $script:colBtnHover
@@ -42035,34 +42711,39 @@ function Show-DarkMessageBox {
     $msgFont  = $script:fontCache10
     $formFont = $script:fontCache10
 
-    $bgColor      = $script:colBlack
-    $accentColor  = $script:colOrange
-    $textColor    = $script:colOrange
-    $btnFgColor   = $script:colWhite
-    $hoverBorder  = $script:colWhite
-    $sepColor     = $script:colDarkGray50
-    $btnDownColor = $script:colDarkGray60
+    $bgColor      = [ExovancePalette]::Card
+    $accentColor  = [ExovancePalette]::Accent
+    $textColor    = [ExovancePalette]::Text
+    $btnFgColor   = [ExovancePalette]::Text
+    $hoverBorder  = [ExovancePalette]::Accent
+    $sepColor     = [ExovancePalette]::Border
+    $btnDownColor = [ExovancePalette]::Border
 
     $iconText = "EXO"; $iconFontObj = $script:fontCache22
+    $iconColor = [ExovancePalette]::Accent
     $iconLabelW = 44; $iconLabelH = 38
     switch ($Icon) {
         ([System.Windows.Forms.MessageBoxIcon]::Error) {
             $iconText = [char]0x2716   # ✖
+            $iconColor = [ExovancePalette]::Error
             $iconFontObj = $script:fontSegoe22
             $iconLabelW = 38; $iconLabelH = 38
         }
         ([System.Windows.Forms.MessageBoxIcon]::Warning) {
             $iconText = [char]0x26A0   # ⚠
+            $iconColor = [ExovancePalette]::Warning
             $iconFontObj = $script:fontSegoe22
             $iconLabelW = 38; $iconLabelH = 38
         }
         ([System.Windows.Forms.MessageBoxIcon]::Question) {
             $iconText = "?"
+            $iconColor = [ExovancePalette]::Info
             $iconFontObj = $script:fontCache22Bold
             $iconLabelW = 34; $iconLabelH = 38
         }
         default {
             $iconText = "EXO"
+            $iconColor = [ExovancePalette]::Accent
             $iconFontObj = $script:fontCache22
             $iconLabelW = 75; $iconLabelH = 40
         }
@@ -42139,7 +42820,7 @@ function Show-DarkMessageBox {
     $iconTop = $padTop + [Math]::Max(0, [Math]::Floor(($contentAreaH - $iconLabelH) / 2))
     $iconLabel = [System.Windows.Forms.Label]::new()
     $iconLabel.Text = $iconText
-    $iconLabel.ForeColor = $accentColor
+    $iconLabel.ForeColor = $iconColor
     $iconLabel.BackColor = $bgColor
     $iconLabel.Font = $iconFontObj
     $iconLabel.Location = [System.Drawing.Point]::new($padLeft, $iconTop)
@@ -42168,24 +42849,14 @@ function Show-DarkMessageBox {
     $script:darkMsgResult = [System.Windows.Forms.DialogResult]::None
 
     $createDarkButton = {
-        param([string]$text, [int]$x, [int]$y)
-        $btn = [System.Windows.Forms.Button]::new()
+        param([string]$text, [int]$x, [int]$y, [bool]$isPrimary = $false)
+        $btn = [ExovanceActionButton]::new()
         $btn.Text = $text
+        $btn.Primary = $isPrimary
         $btn.Size = [System.Drawing.Size]::new($btnWidth, $btnHeight)
         $btn.Location = [System.Drawing.Point]::new($x, $y)
-        $btn.BackColor = $bgColor
-        $btn.ForeColor = $btnFgColor
-        $btn.FlatStyle = "Flat"
-        $btn.FlatAppearance.BorderColor = $accentColor
-        $btn.FlatAppearance.MouseOverBackColor = $bgColor
-        $btn.FlatAppearance.MouseDownBackColor = $btnDownColor
-        $btn.FlatAppearance.BorderSize = 1
         $btn.Font = $formFont
         Register-DeviceTweakerStableButtonText -Button $btn
-        $btn.Add_MouseEnter($script:BorderToWhiteHandler)
-        $btn.Add_MouseLeave($script:BorderToOrangeHandler)
-        $btn.Add_GotFocus({   $this.FlatAppearance.BorderColor = $script:colOrange })
-        $btn.Add_LostFocus({  $this.FlatAppearance.BorderColor = $script:colOrange })
         return $btn
     }
 
@@ -42195,11 +42866,11 @@ function Show-DarkMessageBox {
         $btnNoLeft  = $formWidth - $padRight - $btnWidth
         $btnYesLeft = $btnNoLeft - $btnGap - $btnWidth
 
-        $btnNo = & $createDarkButton "No" $btnNoLeft $buttonTop
+        $btnNo = & $createDarkButton "No" $btnNoLeft $buttonTop $false
         $btnNo.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::No; $msgForm.Close() })
         $msgForm.Controls.Add($btnNo)
 
-        $btnYes = & $createDarkButton "Yes" $btnYesLeft $buttonTop
+        $btnYes = & $createDarkButton "Yes" $btnYesLeft $buttonTop $true
         $btnYes.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::Yes; $msgForm.Close() })
         $msgForm.Controls.Add($btnYes)
 
@@ -42210,15 +42881,15 @@ function Show-DarkMessageBox {
         $btnNoLeft     = $btnCancelLeft - $btnGap - $btnWidth
         $btnYesLeft    = $btnNoLeft - $btnGap - $btnWidth
 
-        $btnCancel = & $createDarkButton "Cancel" $btnCancelLeft $buttonTop
+        $btnCancel = & $createDarkButton "Cancel" $btnCancelLeft $buttonTop $false
         $btnCancel.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::Cancel; $msgForm.Close() })
         $msgForm.Controls.Add($btnCancel)
 
-        $btnNo = & $createDarkButton "No" $btnNoLeft $buttonTop
+        $btnNo = & $createDarkButton "No" $btnNoLeft $buttonTop $false
         $btnNo.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::No; $msgForm.Close() })
         $msgForm.Controls.Add($btnNo)
 
-        $btnYes = & $createDarkButton "Yes" $btnYesLeft $buttonTop
+        $btnYes = & $createDarkButton "Yes" $btnYesLeft $buttonTop $true
         $btnYes.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::Yes; $msgForm.Close() })
         $msgForm.Controls.Add($btnYes)
 
@@ -42227,7 +42898,7 @@ function Show-DarkMessageBox {
     } else {
         $btnOKLeft = $formWidth - $padRight - $btnWidth
 
-        $btnOK = & $createDarkButton "OK" $btnOKLeft $buttonTop
+        $btnOK = & $createDarkButton "OK" $btnOKLeft $buttonTop $true
         $btnOK.Add_Click({ $script:darkMsgResult = [System.Windows.Forms.DialogResult]::OK; $msgForm.Close() })
         $msgForm.Controls.Add($btnOK)
 
@@ -42709,32 +43380,25 @@ $lnkService.Add_LinkClicked({ Start-Process -FilePath (Join-Path $script:cachedS
 $lnkGuides.Add_LinkClicked({ Start-Process -FilePath (Join-Path $script:cachedScriptDir 'CREDITS.md') })
 $lnkLogs.Add_LinkClicked({
     if ($null -eq $script:ExovanceLogSession) {
-        Show-DarkMessageBox -Message 'Журнал отключён или не был создан. Проверь сообщения консоли.' -Title 'Логи Exovance' -Icon Information
+        Show-DarkMessageBox -Message 'Session logging is disabled or unavailable. Check console output for details.' -Title 'Exovance Logs' -Icon Information
         return
     }
     Save-ExovanceLogReport
     try { Invoke-Item -LiteralPath $script:ExovanceLogSession.ReportPath -ErrorAction Stop }
-    catch { Show-DarkMessageBox -Message ('Не удалось открыть отчёт: '+$_.Exception.Message) -Title 'Логи Exovance' -Icon Error }
+    catch { Show-DarkMessageBox -Message ('Failed to open log report: ' + $_.Exception.Message) -Title 'Exovance Logs' -Icon Error }
 })
 $linkLabels = @($lnkService, $lnkGuides, $lnkLogs)
 [ExovanceInteractionState]::add_SelectionChanged({
-    if (-not $script:deviceTweakerBusy) { Set-ExovanceUiFeedback -State Changed -Text 'Selection updated - review before applying' }
+    if (-not $script:deviceTweakerBusy) {
+        Set-ExovanceUiFeedback -State Changed -Text 'Selection updated - review before applying'
+        try { if (Get-Command Update-ExovanceHealthSummary -ErrorAction SilentlyContinue) { Update-ExovanceHealthSummary } } catch { }
+    }
 })
 foreach ($lnk in $linkLabels) {
     $lnk.Add_MouseEnter($script:LinkLabelMouseEnter)
     $lnk.Add_MouseLeave($script:LinkLabelMouseLeave)
 }
 
-$btnApply.Add_MouseEnter($script:BorderToHoverRefreshHandler)
-$btnApply.Add_MouseLeave($script:BorderToOrangeRefreshHandler)
-$btnAutoOpt.Add_MouseEnter($script:BorderToHoverRefreshHandler)
-$btnAutoOpt.Add_MouseLeave($script:BorderToOrangeRefreshHandler)
-$btnSecretOpt.Add_MouseEnter($script:BorderToHoverRefreshHandler)
-$btnSecretOpt.Add_MouseLeave($script:BorderToOrangeRefreshHandler)
-$btnBackup.Add_MouseEnter($script:BorderToWhiteRefreshHandler)
-$btnBackup.Add_MouseLeave($script:BorderToOrangeRefreshHandler)
-$btnReset.Add_MouseEnter($script:BorderToWhiteRefreshHandler)
-$btnReset.Add_MouseLeave($script:BorderToOrangeRefreshHandler)
 foreach ($_dtBtn in $script:deviceTweakerActionButtons) {
     try {
         Register-DeviceTweakerStableButtonText -Button $_dtBtn
@@ -42847,6 +43511,7 @@ $btnBackup.Add_Click({
 
         Show-DarkMessageBox -Message "Settings backed up successfully to:`n$backupFile" -Title "Backup Complete" -Icon Information
     } catch {
+        Set-ExovanceUiFeedback -State Error -Text 'Backup failed - review error details'
         Write-Host ""
         Write-Host "  ================================================================" -ForegroundColor DarkCyan
         Write-Host "    BACKUP FAILED" -ForegroundColor Red
@@ -42861,9 +43526,206 @@ $btnBackup.Add_Click({
     }
 })
 
+function Show-ExovanceResetChoiceDialog {
+    param([System.Windows.Forms.IWin32Window]$Owner = $null)
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'Exovance - Reset Options'
+        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MaximizeBox = $false
+        $dialog.MinimizeBox = $false
+        $dialog.BackColor = [ExovancePalette]::Card
+        $dialog.Font = $script:fontCache10
+        $dialog.ClientSize = [System.Drawing.Size]::new(660, 250)
+        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
+
+        $title = [System.Windows.Forms.Label]::new()
+        $title.Text = 'Choose how you want to reset device interrupt settings'
+        $title.ForeColor = [ExovancePalette]::Accent
+        $title.Font = $script:fontCache12
+        $title.SetBounds(24, 20, 612, 28)
+        $dialog.Controls.Add($title)
+
+        $desc = [System.Windows.Forms.Label]::new()
+        $desc.Text = "Restore from Backup JSON: restores every saved affinity, RSS, MSI, priority, and ReservedCpuSets value from your backup file.`n`nReset to Windows Defaults: clears custom IRQ affinity masks, sets IRQ policy to Default, removes custom IRQ priorities, and clears ReservedCpuSets (MSI flags are left untouched for safety)."
+        $desc.ForeColor = [ExovancePalette]::Text
+        $desc.Font = $script:fontCache10
+        $desc.SetBounds(24, 56, 612, 92)
+        $dialog.Controls.Add($desc)
+
+        $btnRestore = [ExovanceActionButton]::new()
+        $btnRestore.Text = 'RESTORE BACKUP'
+        $btnRestore.Primary = $true
+        $btnRestore.Font = $script:fontCache10
+        $btnRestore.SetBounds(24, 174, 200, 42)
+        $btnRestore.Add_Click({ $f = $this.FindForm(); $f.Tag = 'BACKUP'; $f.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.Close() })
+        $dialog.Controls.Add($btnRestore)
+
+        $btnDefaults = [ExovanceActionButton]::new()
+        $btnDefaults.Text = 'WINDOWS DEFAULTS'
+        $btnDefaults.Primary = $false
+        $btnDefaults.Font = $script:fontCache10
+        $btnDefaults.SetBounds(238, 174, 210, 42)
+        $btnDefaults.Add_Click({ $f = $this.FindForm(); $f.Tag = 'DEFAULTS'; $f.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.Close() })
+        $dialog.Controls.Add($btnDefaults)
+
+        $btnCancel = [ExovanceActionButton]::new()
+        $btnCancel.Text = 'Cancel'
+        $btnCancel.Primary = $false
+        $btnCancel.Font = $script:fontCache10
+        $btnCancel.SetBounds(506, 174, 130, 42)
+        $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.CancelButton = $btnCancel
+        $dialog.Controls.Add($btnCancel)
+
+        $dialog.AcceptButton = $btnRestore
+        $dialog.Tag = $null
+        $res = if ($Owner) { $dialog.ShowDialog($Owner) } else { $dialog.ShowDialog() }
+        if ($res -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+        return [string]$dialog.Tag
+    } finally { $dialog.Dispose() }
+}
+
+function Invoke-ExovanceResetToWindowsDefaults {
+    $backupChoice = Show-DarkMessageBox -Message "Do you want to create a safety backup before resetting all IRQ policies, affinity masks, custom priorities, and ReservedCpuSets to Windows defaults?" -Title "Reset to Windows Defaults" -Buttons YesNoCancel -Icon Question
+    if ($backupChoice -eq [System.Windows.Forms.DialogResult]::Cancel) { return $false }
+    if ($backupChoice -eq [System.Windows.Forms.DialogResult]::Yes) {
+        try {
+            $bf = Backup-DeviceSettings
+            Show-DarkMessageBox -Message "Settings backed up to:`n$bf" -Title "Backup Complete" -Icon Information
+        } catch {
+            Set-ExovanceUiFeedback -State Error -Text 'Backup failed - reset cancelled'
+            Show-DarkMessageBox -Message "Backup failed: $_`n`nReset was not started." -Title "Backup Error" -Icon Error
+            return $false
+        }
+    }
+
+    $rssDefaultResetKeys = @('*RssBaseProcNumber','*NumRssQueues','*RssBaseProcGroup','*RssMaxProcNumber','*RssMaxProcGroup','*MaxRssProcessors')
+    $writableDevices = @(Get-ExovanceWritableDevices -Devices $script:deviceList)
+    $changes = [System.Collections.Generic.List[object]]::new()
+    foreach ($dev in $writableDevices) {
+        $isNdisDev = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
+        $affPath = if ($isNdisDev) {
+            if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
+        } elseif ($dev.Category -eq 'Network') {
+            Get-NetworkAdapterAffinityRegistryPath $dev
+        } else {
+            $dev.RegistryPath
+        }
+        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
+        $curPol = Get-CurrentDevicePolicy $affPath
+        $curMask = Get-CurrentAffinity $affPath
+        $curPri = Get-DeviceTweakerRegistryValueState -RegistryPath $msiPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePriority'
+        $rssPresent = @()
+        if ($isNdisDev -and -not [string]::IsNullOrWhiteSpace([string]$dev.RegistryPath)) {
+            foreach ($rk in $rssDefaultResetKeys) {
+                $rst = Get-ExovanceRegistryState -RegistryPath $dev.RegistryPath -Name $rk
+                if ($rst -and $rst.Present) { $rssPresent += "$rk=$($rst.Value)" }
+            }
+        }
+        $willChange = ($curPol -ne 0) -or ($curMask -ne '0x0' -and $curMask -ne '') -or ($curPri.Present) -or ($rssPresent.Count -gt 0)
+        if ($willChange) {
+            $beforeParts = @()
+            if ($curPol -ne 0) { $beforeParts += ("Policy=" + (Get-ExovancePolicyDisplayName -Policy $curPol)) }
+            if ($curMask -ne '0x0' -and $curMask -ne '') { $beforeParts += ("Mask=$curMask") }
+            if ($curPri.Present) { $beforeParts += ("Priority=$($curPri.Value)") }
+            if ($rssPresent.Count -gt 0) { $beforeParts += ("RSS(" + ($rssPresent -join ',') + ")") }
+            $changes.Add([pscustomobject]@{
+                Device = [string]$dev.DisplayName
+                Role = if ($dev.Role) { "$($dev.Category)/$($dev.Role)" } else { [string]$dev.Category }
+                Before = ($beforeParts -join ', ')
+                After = $(if ($isNdisDev) { 'Windows Default (Policy=Default, Mask/Priority/RSS bounds cleared)' } else { 'Windows Default (Policy=Default, Mask cleared, Priority cleared)' })
+                Severity = 'Info'
+            })
+        }
+    }
+    $curReserved = @()
+    try {
+        $resArr = [ReservedCpuSetsUiNative]::GetReservedCoresLocal([int]$script:cachedLogicalCount, $script:StartupModel)
+        for ($i = 0; $i -lt $resArr.Length; $i++) { if ($resArr[$i]) { $curReserved += $i } }
+    } catch { }
+    if ($curReserved.Count -gt 0) {
+        $changes.Add([pscustomobject]@{
+            Device = 'System ReservedCpuSets'
+            Role = 'Kernel'
+            Before = ('Reserved: CPU ' + ($curReserved -join ','))
+            After = 'Cleared (Windows Default)'
+            Severity = 'Info'
+        })
+    }
+
+    if ($changes.Count -eq 0) {
+        Show-DarkMessageBox -Message "All devices and ReservedCpuSets are already at Windows default IRQ settings. No registry writes needed." -Title "Already Default" -Icon Information
+        return $false
+    }
+
+    if (-not $script:CLIMode) {
+        $proceed = Show-ExovancePlanPreviewDialog -Title 'Reset to Windows Defaults - Plan Preview' -Summary 'Custom IRQ affinity masks, non-default IRQ policies, custom IRQ priorities, NDIS RSS bounds, and ReservedCpuSets will be cleared. Hardware MSI Mode flags are preserved.' -Changes $changes -Warnings @() -Owner $form
+        if (-not $proceed) { return $false }
+    }
+
+    foreach ($dev in $writableDevices) {
+        $isNdisDev = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
+        $affPath = if ($isNdisDev) {
+            if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
+        } elseif ($dev.Category -eq 'Network') {
+            Get-NetworkAdapterAffinityRegistryPath $dev
+        } else {
+            $dev.RegistryPath
+        }
+        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
+        Remove-DeviceTweakerRegistryValue -RegistryPath $affPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
+        Set-DevicePolicy $affPath 0 | Out-Null
+        Remove-DeviceTweakerRegistryValue -RegistryPath $msiPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePriority' | Out-Null
+        if ($isNdisDev -and -not [string]::IsNullOrWhiteSpace([string]$dev.RegistryPath)) {
+            foreach ($rk in $rssDefaultResetKeys) {
+                Remove-ExovanceRegistryValue -RegistryPath $dev.RegistryPath -Name $rk | Out-Null
+            }
+        }
+    }
+    try {
+        [void][ReservedCpuSetsUiNative]::DeleteReservedCpuSetsValue($script:StartupModel)
+    } catch {
+        Add-ExovanceWriteFailure ("Failed to clear ReservedCpuSets: " + $_.Exception.Message)
+    }
+
+    try { Refresh-DeviceUI } catch { }
+    try {
+        $newRes = [ReservedCpuSetsUiNative]::GetReservedCoresLocal([int]$script:cachedLogicalCount, $script:StartupModel)
+        [ReservedCpuSetsUiNative]::SetCellsCheckedFromReservedArray($script:reservedCheckboxes, $newRes)
+        [ReservedCpuSetsUiNative]::ApplyReservedColoring($deviceList, $deviceControls, $script:reservedCheckboxes, $newRes, [bool]$script:IsDualCCDCpu, $script:Ccd0CoreSet, $script:Ccd1CoreSet, $script:_isPCoreLookup)
+    } catch { }
+    try { Update-ExovanceHealthSummary } catch { }
+
+    Assert-ExovanceWritesSucceeded
+    Set-ExovanceUiFeedback -State Applied -Text 'Reset to Windows defaults - restart recommended'
+    Show-DarkMessageBox -Message "Custom IRQ affinity masks, policies, priorities, and ReservedCpuSets have been reset to Windows defaults.`nA system restart is recommended." -Title "Reset Complete" -Icon Information
+    return $true
+}
+
 $btnReset.Add_Click({
     if (-not (Enter-DeviceTweakerUiAction -Name 'Reset' -Button $this)) { return }
     try {
+    $resetMode = if ($script:CLIMode) { 'BACKUP' } else { Show-ExovanceResetChoiceDialog -Owner $form }
+    if ([string]::IsNullOrWhiteSpace($resetMode)) { return }
+
+    if ($resetMode -eq 'DEFAULTS') {
+        $btnReset.Enabled = $false
+        $btnReset.Text = "Resetting..."
+        $btnReset.Refresh()
+        try {
+            [void](Invoke-ExovanceResetToWindowsDefaults)
+        } catch {
+            Set-ExovanceUiFeedback -State Error -Text 'Reset failed - review error details'
+            Show-DarkMessageBox -Message "Failed to reset to Windows defaults: $_" -Title "Error" -Icon Error
+        } finally {
+            $btnReset.Enabled = $true
+            $btnReset.Text = "RESET"
+        }
+        return
+    }
+
     $backupFile = Get-DeviceTweakerBackupPath -ForRead
 
     if ([string]::IsNullOrWhiteSpace($backupFile) -or -not [System.IO.File]::Exists($backupFile)) {
@@ -42878,6 +43740,7 @@ $btnReset.Add_Click({
     }
 
     if (-not (Test-DeviceTweakerBackupJson -Path $backupFile)) {
+        Set-ExovanceUiFeedback -State Error -Text 'Invalid backup file selected'
         $searchReport = Get-DeviceTweakerBackupSearchReport
         Show-DarkMessageBox -Message "Backup file was found, but it is not a valid device settings backup.`n`nFile:`n$backupFile`n`n$searchReport" -Title "Invalid Backup" -Icon Error
         return
@@ -42898,6 +43761,7 @@ $btnReset.Add_Click({
                 Show-DarkMessageBox -Message "Settings restored successfully from backup.`nA system restart may be required.`n`nBackup file:`n$backupFile" -Title "Restore Complete" -Icon Information
             }
         } catch {
+            Set-ExovanceUiFeedback -State Error -Text 'Restore failed - review error details'
             Show-DarkMessageBox -Message "Failed to restore settings: $_" -Title "Error" -Icon Error
         } finally {
             $btnReset.Enabled = $true
@@ -45448,10 +46312,544 @@ $script:DeviceTweakerHdaRingSizeSetClickHandler = {
     }
 }
 
+$script:ExovanceActiveFilterCategory = 'All'
+$script:ExovanceActiveFilterQuery = ''
+$script:ExovanceFilterButtons = @{}
+$script:ExovanceToolTip = $null
+
+function Get-ExovanceDeviceHealthSnapshot {
+    $logicalCount = [Math]::Max(1, [int]$script:cachedLogicalCount)
+    $coreMap = @{}
+    for ($i = 0; $i -lt $logicalCount; $i++) { $coreMap[$i] = [System.Collections.Generic.List[string]]::new() }
+
+    $core0Devices = [System.Collections.Generic.List[string]]::new()
+    $msiOffCapable = [System.Collections.Generic.List[string]]::new()
+    $pinnedDevices = 0
+
+    $allDevs = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) }
+    foreach ($dev in $allDevs) {
+        if ($null -eq $dev -or -not $deviceControls -or -not $deviceControls.ContainsKey($dev)) { continue }
+        $ctrls = $deviceControls[$dev]
+        if ($null -eq $ctrls) { continue }
+        $devName = [string]$dev.DisplayName
+        $isNdis = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
+        $isIrqMode = $true
+        if ($isNdis -and $ctrls.ContainsKey('NdisIrqToggle') -and $null -ne $ctrls.NdisIrqToggle) {
+            $isIrqMode = [bool]$ctrls.NdisIrqToggle.Checked
+        }
+
+        $assigned = @()
+        if ($isNdis -and -not $isIrqMode) {
+            $baseProc = -1
+            foreach ($chk in @($ctrls.CheckBoxes)) { if ($chk.Checked) { $baseProc = [int]$chk.Tag; break } }
+            if ($baseProc -ge 0) {
+                $qCount = 1
+                try { $qCount = [Math]::Max(1, [int]$ctrls.NumQueues.Value) } catch { $qCount = 1 }
+                try {
+                    $rssPlan = Get-ExovanceRssPlan -BaseProcessor $baseProc -QueueCount $qCount -LogicalCount $logicalCount -PhysicalCoreMap $script:PhysicalCoreIdByLogicalProcessor
+                    if ($rssPlan -and $rssPlan.Processors) { $assigned = @($rssPlan.Processors) }
+                } catch { $assigned = @($baseProc) }
+            }
+        } else {
+            $polIdx = 0
+            try { if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo) { $polIdx = [int]$ctrls.PolicyCombo.SelectedIndex } } catch { $polIdx = 0 }
+            if ($polIdx -eq 4) {
+                foreach ($chk in @($ctrls.CheckBoxes)) { if ($chk.Checked) { $assigned += [int]$chk.Tag } }
+            }
+        }
+
+        if ($assigned.Count -gt 0) {
+            $pinnedDevices++
+            foreach ($cpu in $assigned) {
+                if ($coreMap.ContainsKey($cpu)) {
+                    $coreMap[$cpu].Add($devName)
+                }
+            }
+            if ($assigned -contains 0) {
+                $core0Devices.Add($devName)
+            }
+        }
+
+        $msiKnown = ($ctrls.ContainsKey('MsiCapKnown') -and [bool]$ctrls['MsiCapKnown'])
+        $msiCapable = ($ctrls.ContainsKey('MsiCapSupported') -and [bool]$ctrls['MsiCapSupported'])
+        $msiEnabledNow = ($ctrls.ContainsKey('MSICombo') -and $ctrls.MSICombo -and ([string]$ctrls.MSICombo.SelectedItem -eq 'Enabled'))
+        if ($msiKnown -and $msiCapable -and -not $msiEnabledNow) {
+            $msiOffCapable.Add($devName)
+        }
+    }
+
+    $collisionCores = [System.Collections.Generic.List[int]]::new()
+    for ($i = 0; $i -lt $logicalCount; $i++) {
+        if ($coreMap[$i].Count -gt 1) { $collisionCores.Add($i) }
+    }
+
+    return [pscustomobject]@{
+        CoreMap        = $coreMap
+        Core0Devices   = $core0Devices
+        CollisionCores = $collisionCores
+        MsiOffCapable  = $msiOffCapable
+        PinnedDevices  = $pinnedDevices
+        TotalDevices   = $allDevs.Count
+    }
+}
+
+function Update-ExovanceHealthSummary {
+    if ($null -eq $script:lblHealthCore0 -or $script:lblHealthCore0.IsDisposed) { return }
+    try {
+        $snap = Get-ExovanceDeviceHealthSnapshot
+        $c0 = $snap.Core0Devices.Count
+        $col = $snap.CollisionCores.Count
+        $msiOff = $snap.MsiOffCapable.Count
+
+        $script:lblHealthCore0.Text = if ($c0 -eq 0) { 'Core 0: Clean' } else { "Core 0: $c0 pinned" }
+        $script:lblHealthCore0.ForeColor = if ($c0 -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Error }
+
+        $script:lblHealthCollisions.Text = if ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
+        $script:lblHealthCollisions.ForeColor = if ($col -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Warning }
+
+        $script:lblHealthMsi.Text = if ($msiOff -eq 0) { 'MSI-Capable: OK' } else { "MSI Off: $msiOff" }
+        $script:lblHealthMsi.ForeColor = if ($msiOff -eq 0) { [ExovancePalette]::Muted } else { [ExovancePalette]::Warning }
+
+        if ($null -ne $script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) {
+            $vis = if ($script:scrollInnerPanel -is [DeviceTweakerMainSurface]) { $script:scrollInnerPanel.GetVisibleCardCount() } else { $snap.TotalDevices }
+            $script:lblFilterCount.Text = "$vis / $($snap.TotalDevices) devices"
+        }
+    } catch { }
+}
+
+function Apply-ExovanceDeviceFilter {
+    if (-not ($script:scrollInnerPanel -is [DeviceTweakerMainSurface])) { return }
+    try {
+        $startTop = if ($script:deviceCardsStartTop -gt 0) { [int]$script:deviceCardsStartTop } else { [int]$script:_deviceEditorNativeMetrics.StartTop }
+        $newH = $script:scrollInnerPanel.ApplyCardFilter(
+            [string]$script:ExovanceActiveFilterCategory,
+            [string]$script:ExovanceActiveFilterQuery,
+            $script:reservedCpuSetsRoot,
+            $startTop,
+            [int]$deviceBoxSpacing
+        )
+        if ($null -ne $script:scrollState) {
+            $script:scrollState.UpdateContentHeight([int]$newH)
+        }
+        foreach ($kv in $script:ExovanceFilterButtons.GetEnumerator()) {
+            $kv.Value.Primary = ($kv.Key -eq $script:ExovanceActiveFilterCategory)
+            $kv.Value.Invalidate()
+        }
+        Update-ExovanceHealthSummary
+    } catch { }
+}
+
+function Show-ExovanceCoreMapDialog {
+    param([System.Windows.Forms.IWin32Window]$Owner = $null)
+    $snap = Get-ExovanceDeviceHealthSnapshot
+    $logicalCount = [Math]::Max(1, [int]$script:cachedLogicalCount)
+    $reservedArr = [bool[]]::new($logicalCount)
+    try { $reservedArr = [ReservedCpuSetsUiNative]::GetReservedCoresLocal($logicalCount, $script:StartupModel) } catch { }
+
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'Exovance - Live CPU Core Map'
+        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MaximizeBox = $false
+        $dialog.MinimizeBox = $false
+        $dialog.BackColor = [ExovancePalette]::Background
+        $dialog.Font = $script:fontCache10
+        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
+
+        $cols = if ($logicalCount -le 8) { 4 } elseif ($logicalCount -le 16) { 8 } else { 8 }
+        $rows = [int][Math]::Ceiling($logicalCount / [double]$cols)
+        $tileW = 104
+        $tileH = 54
+        $gap = 8
+        $gridW = ($cols * $tileW) + (($cols - 1) * $gap)
+        $gridH = ($rows * $tileH) + (($rows - 1) * $gap)
+        $formW = [Math]::Max(780, $gridW + 48)
+        $formH = [Math]::Min(740, $gridH + 250)
+        $dialog.ClientSize = [System.Drawing.Size]::new($formW, $formH)
+
+        $hdr = [System.Windows.Forms.Label]::new()
+        $hdr.Text = "CPU Core Interrupt & RSS Map  ($logicalCount logical processors, $($snap.PinnedDevices) pinned devices)"
+        $hdr.ForeColor = [ExovancePalette]::Accent
+        $hdr.Font = $script:fontCache12
+        $hdr.SetBounds(24, 16, $formW - 48, 26)
+        $dialog.Controls.Add($hdr)
+
+        $legend = [System.Windows.Forms.Label]::new()
+        $legend.Text = 'Legend:  [Mint] Dedicated (1 device)   [Amber] Shared / Collision (2+)   [Coral] Core 0 BSP Warning   [Blue] E-Core   [R] ReservedCpuSet'
+        $legend.ForeColor = [ExovancePalette]::Muted
+        $legend.Font = $script:fontCache9
+        $legend.SetBounds(24, 44, $formW - 48, 22)
+        $dialog.Controls.Add($legend)
+
+        $detailBox = [System.Windows.Forms.TextBox]::new()
+        $detailBox.Multiline = $true
+        $detailBox.ReadOnly = $true
+        $detailBox.ScrollBars = 'Vertical'
+        $detailBox.BackColor = [ExovancePalette]::Card
+        $detailBox.ForeColor = [ExovancePalette]::Text
+        $detailBox.BorderStyle = 'FixedSingle'
+        $detailBox.Font = $script:fontCache9
+        $detailBox.Text = 'Click any CPU tile above to inspect assigned devices, core tier (P/E), SMT pair, CPPC score, and ReservedCpuSets state.'
+
+        $gridContainer = [System.Windows.Forms.Panel]::new()
+        $gridContainer.AutoScroll = $true
+        $gridContainer.BackColor = [ExovancePalette]::Background
+        $gridContainer.SetBounds(24, 72, $formW - 48, [Math]::Min($gridH + 10, $formH - 210))
+        $dialog.Controls.Add($gridContainer)
+
+        for ($cpu = 0; $cpu -lt $logicalCount; $cpu++) {
+            $r = [int][Math]::Floor($cpu / $cols)
+            $c = $cpu % $cols
+            $devs = @($snap.CoreMap[$cpu])
+            $cnt = $devs.Count
+            $isE = ($script:isHeteroCpu -and $null -ne $script:_isPCoreLookup -and $cpu -lt $script:_isPCoreLookup.Length -and (-not $script:_isPCoreLookup[$cpu]))
+            $isRes = ($cpu -lt $reservedArr.Length -and $reservedArr[$cpu])
+            $tagTier = if ($script:isHeteroCpu) { if ($isE) { 'E' } else { 'P' } } elseif ($script:IsDualCCDCpu) { if ($script:Ccd0CoreSet -and $script:Ccd0CoreSet.Contains($cpu)) { 'C0' } else { 'C1' } } else { '' }
+            $resMark = if ($isRes) { ' [R]' } else { '' }
+
+            $tile = [System.Windows.Forms.Button]::new()
+            $tile.FlatStyle = 'Flat'
+            $tile.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $tile.Font = $script:fontCache9
+            $tile.TextAlign = 'MiddleCenter'
+            $tile.SetBounds($c * ($tileW + $gap), $r * ($tileH + $gap), $tileW, $tileH)
+            $tile.Text = ("CPU $cpu" + $(if ($tagTier) { " ($tagTier)" } else { '' }) + $resMark + "`n" + $(if ($cnt -eq 0) { 'Free' } elseif ($cnt -eq 1) { '1 dev' } else { "$cnt devs!" }))
+            if ($cpu -eq 0 -and $cnt -gt 0) {
+                $tile.BackColor = [System.Drawing.Color]::FromArgb(62, 26, 30)
+                $tile.ForeColor = [ExovancePalette]::Error
+                $tile.FlatAppearance.BorderColor = [ExovancePalette]::Error
+            } elseif ($cnt -gt 1) {
+                $tile.BackColor = [System.Drawing.Color]::FromArgb(58, 44, 18)
+                $tile.ForeColor = [ExovancePalette]::Warning
+                $tile.FlatAppearance.BorderColor = [ExovancePalette]::Warning
+            } elseif ($cnt -eq 1) {
+                $tile.BackColor = [ExovancePalette]::CpuFill($true, $false)
+                $tile.ForeColor = [ExovancePalette]::Accent
+                $tile.FlatAppearance.BorderColor = [ExovancePalette]::Accent
+            } else {
+                $tile.BackColor = [ExovancePalette]::Card
+                $tile.ForeColor = if ($isE) { [ExovancePalette]::Info } else { [ExovancePalette]::Muted }
+                $tile.FlatAppearance.BorderColor = if ($isRes) { [ExovancePalette]::Warning } else { [ExovancePalette]::Border }
+            }
+            $tile.FlatAppearance.BorderSize = 1
+            $tile.Tag = @{ Cpu = $cpu; Devs = $devs; Tier = $tagTier; Reserved = $isRes; Detail = $detailBox }
+            $tile.Add_Click({
+                $info = $this.Tag
+                if ($null -eq $info) { return }
+                $cIdx = [int]$info.Cpu
+                $dList = @($info.Devs)
+                $tStr = [string]$info.Tier
+                $rFlag = [bool]$info.Reserved
+                $cppcInfo = if ($script:cppcEnabled -and $script:cppcRatings -and $script:cppcRatings.ContainsKey($cIdx)) { " | CPPC Rank/Score: $($script:cppcRatings[$cIdx])" } else { '' }
+                $physInfo = if ($script:PhysicalCoreIdByLogicalProcessor -and $script:PhysicalCoreIdByLogicalProcessor.ContainsKey($cIdx)) { " | Physical Unit #$($script:PhysicalCoreIdByLogicalProcessor[$cIdx])" } else { '' }
+                $lines = @("CPU $cIdx" + $(if ($tStr) { " [$tStr]" } else { '' }) + $physInfo + $cppcInfo + $(if ($rFlag) { ' | RESERVED (ReservedCpuSets)' } else { '' }))
+                if ($cIdx -eq 0) { $lines += 'Note: CPU 0 is the Bootstrap Processor (BSP - HAL clock ticks, ACPI/SCI, kernel timers). Avoid pinning gaming devices here.' }
+                if ($dList.Count -eq 0) { $lines += 'Assigned devices: None (available for game/OS threads).' }
+                else {
+                    $lines += ("Assigned devices ($($dList.Count)):")
+                    foreach ($dn in $dList) { $lines += ("  - $dn") }
+                }
+                if ($info.Detail) { $info.Detail.Text = ($lines -join "`r`n") }
+            })
+            $gridContainer.Controls.Add($tile)
+        }
+
+        $detailBox.SetBounds(24, $gridContainer.Bottom + 10, $formW - 48, 78)
+        $dialog.Controls.Add($detailBox)
+
+        $btnClose = [ExovanceActionButton]::new()
+        $btnClose.Text = 'Close'
+        $btnClose.Primary = $true
+        $btnClose.Font = $script:fontCache10
+        $btnClose.SetBounds($formW - 144, $formH - 46, 120, 34)
+        $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $dialog.AcceptButton = $btnClose
+        $dialog.CancelButton = $btnClose
+        $dialog.Controls.Add($btnClose)
+
+        if ($Owner) { [void]$dialog.ShowDialog($Owner) } else { [void]$dialog.ShowDialog() }
+    } finally { $dialog.Dispose() }
+}
+
+function Show-ExovancePlanPreviewDialog {
+    param(
+        [string]$Title = 'Confirm Plan',
+        [string]$Summary = '',
+        [System.Collections.IEnumerable]$Changes,
+        [string[]]$Warnings = @(),
+        [System.Windows.Forms.IWin32Window]$Owner = $null
+    )
+    if ($script:CLIMode) { return $true }
+    $changeList = @($Changes)
+    $warnList = @($Warnings | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'Exovance - ' + $Title
+        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MaximizeBox = $false
+        $dialog.MinimizeBox = $false
+        $dialog.BackColor = [ExovancePalette]::Background
+        $dialog.Font = $script:fontCache10
+        $dialog.ClientSize = [System.Drawing.Size]::new(920, 560)
+        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
+
+        $lblHead = [System.Windows.Forms.Label]::new()
+        $lblHead.Text = $Title
+        $lblHead.ForeColor = [ExovancePalette]::Accent
+        $lblHead.Font = $script:fontCache13
+        $lblHead.SetBounds(22, 16, 876, 26)
+        $dialog.Controls.Add($lblHead)
+
+        $curY = 46
+        if (-not [string]::IsNullOrWhiteSpace($Summary)) {
+            $lblSum = [System.Windows.Forms.Label]::new()
+            $lblSum.Text = $Summary
+            $lblSum.ForeColor = [ExovancePalette]::Text
+            $lblSum.Font = $script:fontCache9
+            $lblSum.SetBounds(22, $curY, 876, 36)
+            $dialog.Controls.Add($lblSum)
+            $curY += 40
+        }
+
+        if ($warnList.Count -gt 0) {
+            $warnBox = [System.Windows.Forms.Label]::new()
+            $warnBox.BackColor = [System.Drawing.Color]::FromArgb(52, 38, 18)
+            $warnBox.ForeColor = [ExovancePalette]::Warning
+            $warnBox.Font = $script:fontCache9
+            $warnBox.Padding = [System.Windows.Forms.Padding]::new(8, 6, 8, 6)
+            $warnBox.Text = ('Warnings: ' + ($warnList -join '  |  '))
+            $warnBox.SetBounds(22, $curY, 876, 38)
+            $dialog.Controls.Add($warnBox)
+            $curY += 44
+        }
+
+        $grid = [System.Windows.Forms.ListView]::new()
+        $grid.View = 'Details'
+        $grid.FullRowSelect = $true
+        $grid.GridLines = $true
+        $grid.BackColor = [ExovancePalette]::Card
+        $grid.ForeColor = [ExovancePalette]::Text
+        $grid.BorderStyle = 'FixedSingle'
+        $grid.Font = $script:fontCache9
+        $grid.SetBounds(22, $curY, 876, 492 - $curY)
+        [void]$grid.Columns.Add('Device', 230)
+        [void]$grid.Columns.Add('Role', 110)
+        [void]$grid.Columns.Add('Current', 230)
+        [void]$grid.Columns.Add('Planned Change', 286)
+
+        foreach ($ch in $changeList) {
+            $item = [System.Windows.Forms.ListViewItem]::new([string]$ch.Device)
+            [void]$item.SubItems.Add([string]$ch.Role)
+            [void]$item.SubItems.Add([string]$ch.Before)
+            [void]$item.SubItems.Add([string]$ch.After)
+            if ($ch.Severity -eq 'Warning') { $item.ForeColor = [ExovancePalette]::Warning }
+            elseif ($ch.Severity -eq 'Danger') { $item.ForeColor = [ExovancePalette]::Error }
+            [void]$grid.Items.Add($item)
+        }
+        $dialog.Controls.Add($grid)
+
+        $btnCancel = [ExovanceActionButton]::new()
+        $btnCancel.Text = 'Cancel'
+        $btnCancel.Primary = $false
+        $btnCancel.Font = $script:fontCache10
+        $btnCancel.SetBounds(778, 506, 120, 38)
+        $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $dialog.CancelButton = $btnCancel
+        $dialog.Controls.Add($btnCancel)
+
+        $btnGo = [ExovanceActionButton]::new()
+        $btnGo.Text = ("Apply ($($changeList.Count))")
+        $btnGo.Primary = $true
+        $btnGo.Font = $script:fontCache10
+        $btnGo.SetBounds(610, 506, 156, 38)
+        $btnGo.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $dialog.AcceptButton = $btnGo
+        $dialog.Controls.Add($btnGo)
+
+        $res = if ($Owner) { $dialog.ShowDialog($Owner) } else { $dialog.ShowDialog() }
+        return ($res -eq [System.Windows.Forms.DialogResult]::OK)
+    } finally { $dialog.Dispose() }
+}
+
+function Build-ExovanceDeviceToolbar {
+    param([System.Windows.Forms.Control]$Parent, [int]$Top, [int]$Width)
+    $bar = [System.Windows.Forms.Panel]::new()
+    $bar.BackColor = [ExovancePalette]::Card
+    $bar.SetBounds(20, $Top, $Width, 78)
+    $bar.Add_Paint({
+        param($s, $e)
+        $rect = [System.Drawing.Rectangle]::new(0, 0, [Math]::Max(1, $s.Width - 1), [Math]::Max(1, $s.Height - 1))
+        $path = [ExovanceVisuals]::Round($rect, 8)
+        $pen = [System.Drawing.Pen]::new([ExovancePalette]::Border, 1)
+        try {
+            $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $e.Graphics.DrawPath($pen, $path)
+        } finally { $pen.Dispose(); $path.Dispose() }
+    })
+
+    $cpuModel = ''
+    try {
+        if ($script:StartupModel -and -not [string]::IsNullOrWhiteSpace($script:StartupModel.CpuName)) { $cpuModel = [string]$script:StartupModel.CpuName }
+        elseif (-not [string]::IsNullOrWhiteSpace($script:cachedCpuName)) { $cpuModel = [string]$script:cachedCpuName }
+    } catch { }
+    if ([string]::IsNullOrWhiteSpace($cpuModel)) { $cpuModel = "$($script:cachedLogicalCount) Logical CPUs" }
+    else { $cpuModel = ($cpuModel -replace '\s+', ' ').Trim() }
+
+    $countW = 112
+    $msiW   = 118
+    $colW   = 134
+    $core0W = 118
+    $gapR1  = 8
+    $countX = $Width - 12 - $countW
+    $msiX   = $countX - $gapR1 - $msiW
+    $colX   = $msiX - $gapR1 - $colW
+    $core0X = $colX - $gapR1 - $core0W
+    $cpuW   = [Math]::Max(160, $core0X - 24)
+
+    $lblCpu = [System.Windows.Forms.Label]::new()
+    $lblCpu.Text = "CPU: $cpuModel"
+    $lblCpu.ForeColor = [ExovancePalette]::Text
+    $lblCpu.BackColor = [ExovancePalette]::Card
+    $lblCpu.Font = $script:fontCache9
+    $lblCpu.AutoEllipsis = $true
+    $lblCpu.SetBounds(12, 9, $cpuW, 20)
+    $bar.Controls.Add($lblCpu)
+
+    $script:lblHealthCore0 = [System.Windows.Forms.Label]::new()
+    $script:lblHealthCore0.Text = 'Core 0: ...'
+    $script:lblHealthCore0.ForeColor = [ExovancePalette]::Accent
+    $script:lblHealthCore0.BackColor = [ExovancePalette]::Card
+    $script:lblHealthCore0.Font = $script:fontCache9
+    $script:lblHealthCore0.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $script:lblHealthCore0.SetBounds($core0X, 9, $core0W, 20)
+    $script:lblHealthCore0.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
+    $bar.Controls.Add($script:lblHealthCore0)
+
+    $script:lblHealthCollisions = [System.Windows.Forms.Label]::new()
+    $script:lblHealthCollisions.Text = 'Collisions: ...'
+    $script:lblHealthCollisions.ForeColor = [ExovancePalette]::Accent
+    $script:lblHealthCollisions.BackColor = [ExovancePalette]::Card
+    $script:lblHealthCollisions.Font = $script:fontCache9
+    $script:lblHealthCollisions.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $script:lblHealthCollisions.SetBounds($colX, 9, $colW, 20)
+    $script:lblHealthCollisions.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
+    $bar.Controls.Add($script:lblHealthCollisions)
+
+    $script:lblHealthMsi = [System.Windows.Forms.Label]::new()
+    $script:lblHealthMsi.Text = 'MSI: ...'
+    $script:lblHealthMsi.ForeColor = [ExovancePalette]::Muted
+    $script:lblHealthMsi.BackColor = [ExovancePalette]::Card
+    $script:lblHealthMsi.Font = $script:fontCache9
+    $script:lblHealthMsi.SetBounds($msiX, 9, $msiW, 20)
+    $bar.Controls.Add($script:lblHealthMsi)
+
+    $script:lblFilterCount = [System.Windows.Forms.Label]::new()
+    $script:lblFilterCount.Text = ''
+    $script:lblFilterCount.ForeColor = [ExovancePalette]::Muted
+    $script:lblFilterCount.BackColor = [ExovancePalette]::Card
+    $script:lblFilterCount.Font = $script:fontCache9
+    $script:lblFilterCount.TextAlign = 'MiddleRight'
+    $script:lblFilterCount.SetBounds($countX, 9, $countW, 20)
+    $bar.Controls.Add($script:lblFilterCount)
+
+    $cats = @('All', 'GPU', 'USB', 'Network', 'Audio', 'Storage')
+    $cx = 12
+    $script:ExovanceFilterButtons = @{}
+    foreach ($cat in $cats) {
+        $fb = [ExovanceActionButton]::new()
+        $fb.Text = $cat
+        $fb.Tag = $cat
+        $fb.Primary = ($cat -eq 'All')
+        $fb.Font = $script:fontCache9
+        $fw = if ($cat -eq 'Network' -or $cat -eq 'Storage') { 78 } elseif ($cat -eq 'Audio') { 66 } else { 58 }
+        $fb.SetBounds($cx, 38, $fw, 29)
+        $fb.Add_Click({
+            $script:ExovanceActiveFilterCategory = [string]$this.Tag
+            Apply-ExovanceDeviceFilter
+        })
+        $bar.Controls.Add($fb)
+        $script:ExovanceFilterButtons[$cat] = $fb
+        $cx += $fw + 6
+    }
+
+    $searchHost = [System.Windows.Forms.Panel]::new()
+    $searchHost.BackColor = [ExovancePalette]::Background
+    $searchHost.BorderStyle = 'FixedSingle'
+    $searchW = [Math]::Max(180, $Width - $cx - 134)
+    $searchHost.SetBounds($cx + 8, 39, $searchW, 27)
+    $bar.Controls.Add($searchHost)
+
+    $script:txtDeviceSearch = [System.Windows.Forms.TextBox]::new()
+    $script:txtDeviceSearch.BorderStyle = 'None'
+    $script:txtDeviceSearch.BackColor = [ExovancePalette]::Background
+    $script:txtDeviceSearch.ForeColor = [ExovancePalette]::Text
+    $script:txtDeviceSearch.Font = $script:fontCache9
+    $script:txtDeviceSearch.SetBounds(8, 5, $searchW - 16, 18)
+    $script:txtDeviceSearch.Add_TextChanged({
+        $script:ExovanceActiveFilterQuery = [string]$this.Text
+        Apply-ExovanceDeviceFilter
+    })
+    $searchHost.Controls.Add($script:txtDeviceSearch)
+
+    $script:btnCoreMap = [ExovanceActionButton]::new()
+    $script:btnCoreMap.Text = 'CORE MAP'
+    $script:btnCoreMap.Primary = $false
+    $script:btnCoreMap.Font = $script:fontCache9
+    $script:btnCoreMap.SetBounds($Width - 116, 38, 104, 29)
+    $script:btnCoreMap.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
+    $bar.Controls.Add($script:btnCoreMap)
+
+    $Parent.Controls.Add($bar)
+    $script:deviceToolbarPanel = $bar
+    return $bar
+}
+
+function Register-ExovanceTooltips {
+    try {
+        if ($null -eq $script:ExovanceToolTip) {
+            $tt = [System.Windows.Forms.ToolTip]::new()
+            $tt.AutoPopDelay = 12000
+            $tt.InitialDelay = 450
+            $tt.ReshowDelay = 200
+            $tt.ShowAlways = $true
+            $script:ExovanceToolTip = $tt
+        }
+        $tt = $script:ExovanceToolTip
+        if ($btnApply)     { $tt.SetToolTip($btnApply,     'Preview and apply your manual device changes to Windows registry.') }
+        if ($btnAutoOpt)   { $tt.SetToolTip($btnAutoOpt,   'Smart topology-aware allocation: avoids Core 0, keeps 2K+ Hz mice on dedicated P-cores, offloads low-rate devices to E-cores/non-V-Cache CCD.') }
+        if ($btnSecretOpt) { $tt.SetToolTip($btnSecretOpt, 'Consolidated low-footprint layout: compacts background/low-rate devices onto minimal cores while preserving game P-cores and V-Cache CCD0.') }
+        if ($btnBackup)    { $tt.SetToolTip($btnBackup,    'Save a complete JSON snapshot of current IRQ affinity, RSS, MSI, priority, and ReservedCpuSets settings.') }
+        if ($btnReset)     { $tt.SetToolTip($btnReset,     'Restore settings from a Backup JSON file OR reset all custom IRQ affinity/policy/priority/ReservedCpuSets to Windows defaults.') }
+        if ($script:btnCoreMap) { $tt.SetToolTip($script:btnCoreMap, 'Open visual CPU Core Map to inspect per-core device assignments, Core 0 usage, collisions, and ReservedCpuSets.') }
+        if ($script:txtDeviceSearch) { $tt.SetToolTip($script:txtDeviceSearch, 'Filter devices by name, role, polling rate (e.g. 4K, 8K), or PNP/registry path.') }
+        if ($script:lblHealthCore0) { $tt.SetToolTip($script:lblHealthCore0, 'Click to open Core Map. Core 0 is the BSP handling OS clock ticks and ACPI/SCI - avoid pinning gaming devices there.') }
+        if ($script:lblHealthCollisions) { $tt.SetToolTip($script:lblHealthCollisions, 'Click to open Core Map. Shows logical CPUs shared by 2 or more pinned devices.') }
+
+        $allDevs = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) }
+    foreach ($dev in $allDevs) {
+            if ($null -eq $dev -or -not $deviceControls -or -not $deviceControls.ContainsKey($dev)) { continue }
+            $c = $deviceControls[$dev]
+            if ($c.ContainsKey('MSICombo') -and $c.MSICombo) { $tt.SetToolTip($c.MSICombo, 'Message Signaled Interrupts (MSI/MSI-X). Eliminates shared legacy IRQ lines when supported by hardware.') }
+            if ($c.ContainsKey('MsgLimitBox') -and $c.MsgLimitBox) { $tt.SetToolTip($c.MsgLimitBox, 'Maximum MSI/MSI-X messages (1..2048). Leave blank or "Unlimited" to let the driver choose its optimal count.') }
+            if ($c.ContainsKey('PriorityCombo') -and $c.PriorityCombo) { $tt.SetToolTip($c.PriorityCombo, 'Windows Interrupt DevicePriority. Use High only for latency-critical GPU and Mouse/Controller USB; Normal for other devices.') }
+            if ($c.ContainsKey('PolicyCombo') -and $c.PolicyCombo) { $tt.SetToolTip($c.PolicyCombo, 'Windows Interrupt Affinity Policy. Select "IrqPolicySpecifiedProcessors" to enforce the CPU checkboxes.') }
+            if ($c.ContainsKey('NumQueues') -and $c.NumQueues) { $tt.SetToolTip($c.NumQueues, 'NDIS Receive Side Scaling (RSS) hardware queue count (*NumRssQueues).') }
+            if ($c.ContainsKey('NdisIrqToggle') -and $c.NdisIrqToggle) { $tt.SetToolTip($c.NdisIrqToggle, 'Switch between NDIS RSS base processor assignment and raw PCI IRQ Affinity Policy.') }
+            if ($c.ContainsKey('CpuGrid') -and $c.CpuGrid) { $tt.SetToolTip($c.CpuGrid, 'Click or press Space to select logical CPUs. Press APPLY to write changes. Amber corner dot indicates ReservedCpuSet.') }
+        }
+    } catch { }
+}
+
 $script:StartupUiBuildUsedNativeScroll = $false
 Measure-Function 'Build-StartupUI' {
     $__dtButtonsBottom = [Math]::Max([Math]::Max([Math]::Max([Math]::Max([int]$btnApply.Bottom, [int]$btnAutoOpt.Bottom), [int]$btnSecretOpt.Bottom), [int]$btnBackup.Bottom), [int]$btnReset.Bottom)
-    $script:_topPosUIBuild = $__dtButtonsBottom + 18
+    $toolbarW = [Math]::Max(860, ([int]$panel.ClientSize.Width - 54))
+    $toolbarCtrl = Build-ExovanceDeviceToolbar -Parent $panel -Top ($__dtButtonsBottom + 12) -Width $toolbarW
+    $script:deviceCardsStartTop = [int]$toolbarCtrl.Bottom + 12
+    $script:_topPosUIBuild = $script:deviceCardsStartTop
     Ensure-DeviceEditorNativeBuildContext
     $script:_deviceEditorNativeMetrics.StartTop = [int]$script:_topPosUIBuild
     $script:_deviceEditorNativeMetrics.DeviceBoxSpacing = [int]$deviceBoxSpacing
@@ -45539,6 +46937,8 @@ try {
     $reservedArr = [ReservedCpuSetsUiNative]::GetReservedCoresLocal([int]$script:cachedLogicalCount, $script:StartupModel)
     [ReservedCpuSetsUiNative]::ApplyReservedColoring($deviceList, $deviceControls, $script:reservedCheckboxes, $reservedArr, [bool]$script:IsDualCCDCpu, $script:Ccd0CoreSet, $script:Ccd1CoreSet, $script:_isPCoreLookup)
 } catch { }
+try { Register-ExovanceTooltips } catch { }
+try { Update-ExovanceHealthSummary } catch { }
 
 $script:deviceUiBuildState = $null
 
@@ -45546,23 +46946,149 @@ $_sw_event_wiring = [System.Diagnostics.Stopwatch]::StartNew()
 $btnApply.Add_Click({
     if (-not (Enter-DeviceTweakerUiAction -Name 'Apply' -Button $this)) { return }
     try {
-    $confirmApply = Show-DarkMessageBox -Message "Apply all current settings to the registry?" -Title "Confirm Apply" -Buttons YesNo -Icon Question
-    if ($confirmApply -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-
     $writableDevices = @(Get-ExovanceWritableDevices -Devices $deviceList)
+    $ndisUntouchedRss = @{}
+    $pendingChanges = [System.Collections.Generic.List[object]]::new()
+    $previewWarnings = [System.Collections.Generic.List[string]]::new()
+    $plannedCoreOwners = @{}
+
+    # Preflight validation before any registry writes
     foreach ($device in $writableDevices) {
-        if ($device.Category -ne 'Network' -or $device.Role -ne 'NDIS') { continue }
         $controls = $deviceControls[$device]
-        if ($controls.NdisIrqToggle.Checked) { continue }
-        $baseProcessor = -1
-        foreach ($cell in $controls.CheckBoxes) { if ($cell.Checked) { $baseProcessor = [int]$cell.Tag; break } }
-        $null = Get-ExovanceRssPlan -BaseProcessor $baseProcessor -QueueCount ([int]$controls.NumQueues.Value) -LogicalCount $script:cachedLogicalCount -PhysicalCoreMap $script:PhysicalCoreIdByLogicalProcessor
+        if ($null -eq $controls) { continue }
+
+        $rawLimit = if ($controls.ContainsKey('MsgLimitBox') -and $controls.MsgLimitBox) { [string]$controls.MsgLimitBox.Text } else { '' }
+        $limitCheck = Resolve-ExovanceMsiLimit -Value $rawLimit
+        if (-not $limitCheck.Valid) {
+            throw ("Invalid MSI Message Limit for '$($device.DisplayName)': " + $limitCheck.Error)
+        }
+
+        if ($device.Category -eq 'Network' -and $device.Role -eq 'NDIS') {
+            $isIrq = ($controls.ContainsKey('NdisIrqToggle') -and $null -ne $controls.NdisIrqToggle -and [bool]$controls.NdisIrqToggle.Checked)
+            if (-not $isIrq) {
+                $baseProcessor = -1
+                foreach ($cell in $controls.CheckBoxes) { if ($cell.Checked) { $baseProcessor = [int]$cell.Tag; break } }
+                if ($baseProcessor -lt 0) {
+                    $existingRssBase = Get-CurrentRssBaseProcessor -RegistryPath $device.RegistryPath -PreserveAbsence
+                    if ($null -eq $existingRssBase) {
+                        $ndisUntouchedRss[$device] = $true
+                    } else {
+                        throw ("Select an RSS base processor for '$($device.DisplayName)', or restore your backup to undo the previous selection.")
+                    }
+                } else {
+                    $null = Get-ExovanceRssPlan -BaseProcessor $baseProcessor -QueueCount ([int]$controls.NumQueues.Value) -LogicalCount $script:cachedLogicalCount -PhysicalCoreMap $script:PhysicalCoreIdByLogicalProcessor
+                }
+            }
+        }
+
+        # Collect preview diff summary
+        $devName = [string]$device.DisplayName
+        $devRole = if ($device.Role) { "$($device.Category)/$($device.Role)" } else { [string]$device.Category }
+        $isNdis = ($device.Category -eq 'Network' -and $device.Role -eq 'NDIS')
+        $isNdisIrq = ($isNdis -and $controls.ContainsKey('NdisIrqToggle') -and $null -ne $controls.NdisIrqToggle -and [bool]$controls.NdisIrqToggle.Checked)
+        $beforeParts = @()
+        $afterParts = @()
+        $rowSeverity = 'Info'
+
+        if ($isNdis -and -not $isNdisIrq) {
+            if (-not $ndisUntouchedRss.ContainsKey($device)) {
+                $curBase = Get-CurrentRssBaseProcessor -RegistryPath $device.RegistryPath -PreserveAbsence
+                $curQ = Get-CurrentNumRssQueues $device.RegistryPath
+                $newBase = -1
+                foreach ($cell in $controls.CheckBoxes) { if ($cell.Checked) { $newBase = [int]$cell.Tag; break } }
+                $newQ = [Math]::Max(1, [int]$controls.NumQueues.Value)
+                if (($null -eq $curBase) -or ([int]$curBase -ne $newBase) -or ([int]$curQ -ne $newQ)) {
+                    $beforeParts += ("RSS Base=$(if ($null -eq $curBase) {'Default'} else {$curBase}) Q=$curQ")
+                    $afterParts += ("RSS Base=$newBase Q=$newQ")
+                }
+                if ($newBase -eq 0) { $rowSeverity = 'Danger'; $previewWarnings.Add("$devName pinned to Core 0 (BSP)") }
+                if ($newBase -ge 0) {
+                    if (-not $plannedCoreOwners.ContainsKey($newBase)) { $plannedCoreOwners[$newBase] = [System.Collections.Generic.List[string]]::new() }
+                    $plannedCoreOwners[$newBase].Add($devName)
+                }
+            }
+        } else {
+            $affPath = if ($isNdisIrq) {
+                if ($device.ConfigPath) { $device.ConfigPath } else { $device.RegistryPath }
+            } elseif ($device.Category -eq 'Network') {
+                Get-NetworkAdapterAffinityRegistryPath $device
+            } else {
+                $device.RegistryPath
+            }
+            $curPol = Get-CurrentDevicePolicy $affPath
+            $curMask = Get-CurrentAffinity $affPath
+            $newPol = [int]$controls.PolicyCombo.SelectedIndex
+            $newMask = Calculate-AffinityHex $controls.CheckBoxes
+            if ($newPol -eq 4 -and $newMask -eq '0x0') { $newPol = 0 }
+            $effectiveNewMask = if ($newPol -eq 4) { $newMask } else { '0x0' }
+            if (($curPol -ne $newPol) -or ($curMask -ne $effectiveNewMask)) {
+                $curCpus = @(Get-ExovanceAffinityCpuList -HexMask $curMask -LogicalCount $script:cachedLogicalCount)
+                $newCpus = @(Get-ExovanceAffinityCpuList -HexMask $effectiveNewMask -LogicalCount $script:cachedLogicalCount)
+                $beforeParts += ("$(Get-ExovancePolicyDisplayName -Policy $curPol)" + $(if ($curCpus.Count -gt 0) { " [CPU $($curCpus -join ',')]" } else { '' }))
+                $afterParts += ("$(Get-ExovancePolicyDisplayName -Policy $newPol)" + $(if ($newCpus.Count -gt 0) { " [CPU $($newCpus -join ',')]" } else { '' }))
+            }
+            if ($newPol -eq 4) {
+                $newCpus2 = @(Get-ExovanceAffinityCpuList -HexMask $effectiveNewMask -LogicalCount $script:cachedLogicalCount)
+                if ($newCpus2 -contains 0) { $rowSeverity = 'Danger'; $previewWarnings.Add("$devName pinned to Core 0 (BSP)") }
+                foreach ($cc in $newCpus2) {
+                    if (-not $plannedCoreOwners.ContainsKey($cc)) { $plannedCoreOwners[$cc] = [System.Collections.Generic.List[string]]::new() }
+                    $plannedCoreOwners[$cc].Add($devName)
+                }
+            }
+        }
+
+        $msiPath = if ($device.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $device } else { $device.RegistryPath }
+        $curMsi = Get-CurrentMSI $msiPath
+        $newMsiEn = ($controls.MSICombo.SelectedItem -eq 'Enabled')
+        $newLimitDisp = if ($null -eq $limitCheck.Value) { 'Unlimited' } else { [string]$limitCheck.Value }
+        $curLimitDisp = if ([string]::IsNullOrWhiteSpace([string]$curMsi.MessageLimit) -or [string]$curMsi.MessageLimit -eq '0') { 'Unlimited' } else { [string]$curMsi.MessageLimit }
+        if (($curMsi.MSIEnabled -ne $newMsiEn) -or ($curLimitDisp -ne $newLimitDisp)) {
+            $beforeParts += ("MSI=$(if ($curMsi.MSIEnabled) {'On'} else {'Off'})/$curLimitDisp")
+            $afterParts += ("MSI=$(if ($newMsiEn) {'On'} else {'Off'})/$newLimitDisp")
+            if ($newMsiEn -and $controls.ContainsKey('MsiCapKnown') -and [bool]$controls['MsiCapKnown'] -and (-not [bool]$controls['MsiCapSupported'])) {
+                $rowSeverity = 'Warning'
+                $previewWarnings.Add("$devName reports no hardware MSI/MSI-X capability")
+            }
+        }
+
+        $curPri = Get-CurrentPriority $msiPath
+        $newPri = switch ($controls.PriorityCombo.SelectedItem) { 'Low' { 1 } 'High' { 3 } default { 2 } }
+        if ($curPri -ne $newPri) {
+            $priMap = @{ 1 = 'Low'; 2 = 'Normal'; 3 = 'High' }
+            $beforeParts += ("Pri=$($priMap[$curPri])")
+            $afterParts += ("Pri=$($priMap[$newPri])")
+        }
+
+        if ($beforeParts.Count -gt 0 -or $afterParts.Count -gt 0) {
+            $pendingChanges.Add([pscustomobject]@{
+                Device = $devName; Role = $devRole
+                Before = ($beforeParts -join '; '); After = ($afterParts -join '; '); Severity = $rowSeverity
+            })
+        }
     }
+
+    foreach ($kv in $plannedCoreOwners.GetEnumerator()) {
+        if ($kv.Value.Count -gt 1) {
+            $previewWarnings.Add("CPU $($kv.Key) shared by $($kv.Value.Count) devices")
+        }
+    }
+
+    if (-not $script:CLIMode) {
+        if ($pendingChanges.Count -eq 0) {
+            $applyAnyway = Show-DarkMessageBox -Message "No differences were detected between the UI and current registry values.`n`nWrite all current UI values anyway?" -Title "No Pending Changes" -Buttons YesNo -Icon Question
+            if ($applyAnyway -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        } else {
+            $proceed = Show-ExovancePlanPreviewDialog -Title 'Apply Settings - Plan Preview' -Summary 'Review every registry modification before writing. A reboot is required for PCI IRQ/MSI changes to take full effect.' -Changes $pendingChanges -Warnings @($previewWarnings | Select-Object -Unique) -Owner $form
+            if (-not $proceed) { return }
+        }
+    }
+
     $occupiedCores = [System.Collections.ArrayList]::new()
     $weakOccupiedCores = [System.Collections.ArrayList]::new()
     $logicalCount = $script:cachedLogicalCount
 
     foreach ($device in $writableDevices) {
+        $assignedCores = $null
         $normRoles = [System.Collections.ArrayList]::new()
         foreach ($rr in $device.Roles) {
             if (-not $rr) { continue }
@@ -45602,71 +47128,72 @@ $btnApply.Add_Click({
 
             if ($ndisIrqMode) {
                 $targetRegistryPath = if ($device.ConfigPath) { $device.ConfigPath } else { $device.RegistryPath }
+                $policyValue = [int]$ctrls.PolicyCombo.SelectedIndex
                 $computed = Calculate-AffinityHex $ctrls.CheckBoxes
-                if ($computed -eq '0x0') { $ctrls.PolicyCombo.SelectedIndex = 0 }
-                $result = Set-DeviceAffinity $targetRegistryPath $computed
+                if ($policyValue -eq 4 -and $computed -eq '0x0') {
+                    $policyValue = 0
+                    $ctrls.PolicyCombo.SelectedIndex = 0
+                }
+                if ($policyValue -eq 4) {
+                    [void](Set-DeviceAffinity $targetRegistryPath $computed)
+                } else {
+                    Remove-DeviceTweakerRegistryValue -RegistryPath $targetRegistryPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
+                    Set-DevicePolicy $targetRegistryPath $policyValue | Out-Null
+                }
 
-                $policyValue = $ctrls.PolicyCombo.SelectedIndex
-                Set-DevicePolicy $targetRegistryPath $policyValue | Out-Null
-
-                $maskText = $ctrls.MaskValue.Text -replace "0x",""
                 $assignedCores = [System.Collections.ArrayList]::new()
-                if ($maskText -and ([uint64]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
-                    $maskInt = [Convert]::ToUInt64($maskText, 16)
-                    for ($i = 0; $i -lt $logicalCount; $i++) {
-                        if (($maskInt -band ([uint64]1 -shl $i)) -ne 0) {
-                            $assignedCores.Add($i) | Out-Null
-                        }
-                    }
+                if ($policyValue -eq 4) {
+                    foreach ($cIdx in @(Get-ExovanceAffinityCpuList -HexMask $computed -LogicalCount $logicalCount)) { $assignedCores.Add($cIdx) | Out-Null }
                 }
             } else {
-                $selectedBase = $null
-                foreach ($chk in $ctrls.CheckBoxes) { if ($chk.Checked) { $selectedBase = [int]$chk.Tag; break } }
-                if ($selectedBase -eq $null) { throw 'Select an RSS base processor, or restore your backup to undo the previous selection.' }
-                else {
+                if (-not $ndisUntouchedRss.ContainsKey($device)) {
+                    $selectedBase = $null
+                    foreach ($chk in $ctrls.CheckBoxes) { if ($chk.Checked) { $selectedBase = [int]$chk.Tag; break } }
+                    if ($selectedBase -eq $null) { throw 'Select an RSS base processor, or restore your backup to undo the previous selection.' }
                     $numQueuesToWrite = 1
                     try { $numQueuesToWrite = [int]$ctrls.NumQueues.Value } catch { $numQueuesToWrite = 1 }
                     if ($numQueuesToWrite -lt 1) { $numQueuesToWrite = 1 }
 
                     $plan = Set-ExovanceRssConfiguration -RegistryPath $device.RegistryPath -BaseProcessor $selectedBase -QueueCount $numQueuesToWrite
                     $assignedCores = [System.Collections.ArrayList]::new([System.Collections.ICollection]$plan.Processors)
-
                 }
             }
         }
         elseif ($device.Category -eq "Network" -and $device.Role -eq "NetAdapterCx") {
             $targetRegistryPath = Get-NetworkAdapterAffinityRegistryPath $device
+            $policyValue = [int]$ctrls.PolicyCombo.SelectedIndex
             $computed = Calculate-AffinityHex $ctrls.CheckBoxes
-                if ($computed -eq '0x0') { $ctrls.PolicyCombo.SelectedIndex = 0 }
-
-            $result = Set-DeviceAffinity $targetRegistryPath $computed
-            if ($result) { }
-            $maskText = $ctrls.MaskValue.Text -replace "0x",""
+            if ($policyValue -eq 4 -and $computed -eq '0x0') {
+                $policyValue = 0
+                $ctrls.PolicyCombo.SelectedIndex = 0
+            }
+            if ($policyValue -eq 4) {
+                [void](Set-DeviceAffinity $targetRegistryPath $computed)
+            } else {
+                Remove-DeviceTweakerRegistryValue -RegistryPath $targetRegistryPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
+                Set-DevicePolicy $targetRegistryPath $policyValue | Out-Null
+            }
             $assignedCores = [System.Collections.ArrayList]::new()
-            if ($maskText -and ([uint64]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
-                $maskInt = [Convert]::ToUInt64($maskText, 16)
-                for ($i = 0; $i -lt $logicalCount; $i++) {
-                    if (($maskInt -band ([uint64]1 -shl $i)) -ne 0) {
-                        $assignedCores.Add($i) | Out-Null
-                    }
-                }
+            if ($policyValue -eq 4) {
+                foreach ($cIdx in @(Get-ExovanceAffinityCpuList -HexMask $computed -LogicalCount $logicalCount)) { $assignedCores.Add($cIdx) | Out-Null }
             }
         }
         else {
+            $policyValue = [int]$ctrls.PolicyCombo.SelectedIndex
             $computed = Calculate-AffinityHex $ctrls.CheckBoxes
-                if ($computed -eq '0x0') { $ctrls.PolicyCombo.SelectedIndex = 0 }
-
-            $result = Set-DeviceAffinity $device.RegistryPath $computed
-            if ($result) { }
-            $maskText = $ctrls.MaskValue.Text -replace "0x",""
+            if ($policyValue -eq 4 -and $computed -eq '0x0') {
+                $policyValue = 0
+                $ctrls.PolicyCombo.SelectedIndex = 0
+            }
+            if ($policyValue -eq 4) {
+                [void](Set-DeviceAffinity $device.RegistryPath $computed)
+            } else {
+                Remove-DeviceTweakerRegistryValue -RegistryPath $device.RegistryPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
+                Set-DevicePolicy $device.RegistryPath $policyValue | Out-Null
+            }
             $assignedCores = [System.Collections.ArrayList]::new()
-            if ($maskText -and ([uint64]::TryParse($maskText, [System.Globalization.NumberStyles]::HexNumber, $null, [ref]$null))) {
-                $maskInt = [Convert]::ToUInt64($maskText, 16)
-                for ($i = 0; $i -lt $logicalCount; $i++) {
-                    if (($maskInt -band ([uint64]1 -shl $i)) -ne 0) {
-                        $assignedCores.Add($i) | Out-Null
-                    }
-                }
+            if ($policyValue -eq 4) {
+                foreach ($cIdx in @(Get-ExovanceAffinityCpuList -HexMask $computed -LogicalCount $logicalCount)) { $assignedCores.Add($cIdx) | Out-Null }
             }
         }
 
@@ -45681,7 +47208,6 @@ $btnApply.Add_Click({
         if ($msgLimit -eq "Unlimited" -or $msgLimit -eq "0") {
             $msgLimit = ""
         }
-        if ($msgLimit -eq "") { $displayMsgLimit = "Unlimited" } else { $displayMsgLimit = $msgLimit }
         $msiResult = Set-DeviceMSI $targetRegistryPath $msiEnabled $msgLimit
         if (-not $msiResult) { }
         $priorityVal = 2
@@ -45693,18 +47219,6 @@ $btnApply.Add_Click({
         $priResult = Set-DevicePriority $targetRegistryPath $priorityVal
         if (-not $priResult) { }
 
-        if (-not ($device.Category -eq "Network" -and $device.Role -eq "NDIS")) {
-            $policyValue = $ctrls.PolicyCombo.SelectedIndex
-
-            if ($device.Category -eq "Network" -and $device.Role -eq "NetAdapterCx") {
-                $policyPath = Get-NetworkAdapterAffinityRegistryPath $device
-            } else {
-                $policyPath = $device.RegistryPath
-            }
-
-           $policyResult = Set-DevicePolicy $policyPath $policyValue
-        }
-
         $shouldConsiderCores = $false
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
             $ndisIrqModeCheck = $false
@@ -45713,7 +47227,7 @@ $btnApply.Add_Click({
                 $policyValue = $ctrls.PolicyCombo.SelectedIndex
                 $shouldConsiderCores = ($policyValue -eq 4)
             } else {
-                $shouldConsiderCores = $true
+                $shouldConsiderCores = (-not $ndisUntouchedRss.ContainsKey($device))
             }
         } else {
             if ($deviceControls[$device].ContainsKey('PolicyCombo')) {
@@ -45776,7 +47290,8 @@ $btnApply.Add_Click({
     $weakOccupiedCores = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $weakOccupiedCores.ToArray())
     $weakOccupiedCoresString = $weakOccupiedCores -join ','
 
-    $mouseCore = $null
+    $mouseCore = -1
+    $dwmCore = -1
     foreach ($dev in $deviceList) {
         if ($dev.Category -eq "USB" -and $dev.Roles -contains "Mouse") {
             $ctrls = $deviceControls[$dev]
@@ -46148,43 +47663,45 @@ function Show-NdisAffinityModeDialog {
         $dialog.FormBorderStyle = 'FixedDialog'
         $dialog.MaximizeBox = $false
         $dialog.MinimizeBox = $false
-        $dialog.BackColor = $script:colBlack
+        $dialog.BackColor = [ExovancePalette]::Card
         $dialog.Font = $script:fontCache11
-        $dialog.ClientSize = [System.Drawing.Size]::new(730, 310)
+        $dialog.ClientSize = [System.Drawing.Size]::new(730, 316)
         $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch {} })
         $label = [System.Windows.Forms.Label]::new()
         $label.Text = $Prompt
-        $label.ForeColor = $script:colOrange
-        $label.SetBounds(26, 24, 678, 56)
+        $label.ForeColor = [ExovancePalette]::Accent
+        $label.Font = $script:fontCache12
+        $label.SetBounds(26, 22, 678, 52)
         $dialog.Controls.Add($label)
         $description = [System.Windows.Forms.Label]::new()
-        $description.Text = "RSS: choose processors for receive processing.`nIRQ Policy: choose processors for hardware interrupts.`nBoth: apply both settings. Performance depends on the driver and workload."
-        $description.ForeColor = $script:colLightGray
-        $description.SetBounds(26, 86, 678, 95)
+        $description.Text = "RSS (Recommended): assigns receive queue processors via NDIS RSS.`nIRQ Policy: pins raw PCI hardware interrupts via Affinity Policy.`nBoth: applies both RSS and IRQ Policy (driver-dependent)."
+        $description.ForeColor = [ExovancePalette]::Text
+        $description.Font = $script:fontCache10
+        $description.SetBounds(26, 82, 678, 92)
         $dialog.Controls.Add($description)
         $modes = @('RSS','IRQ','BOTH')
-        $captions = @('RSS','IRQ Policy','Both')
+        $captions = @('RSS (Recommended)','IRQ Policy','Both')
         for ($index = 0; $index -lt $modes.Count; $index++) {
-            $button = [System.Windows.Forms.Button]::new()
+            $button = [ExovanceActionButton]::new()
             $button.Text = $captions[$index]
             $button.Tag = $modes[$index]
-            $button.SetBounds((26 + $index * 230), 195, 218, 48)
-            $button.FlatStyle = 'Flat'
-            $button.FlatAppearance.BorderColor = $script:colOrange
-            $button.ForeColor = $script:colWhite
+            $button.Primary = ($modes[$index] -eq $InitialMode)
+            $button.Font = $script:fontCache10
+            $button.SetBounds((26 + $index * 230), 192, 218, 48)
             $button.Add_Click({
-                $form = $this.FindForm()
-                $form.Tag = [string]$this.Tag
-                $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
-                $form.Close()
+                $f = $this.FindForm()
+                $f.Tag = [string]$this.Tag
+                $f.DialogResult = [System.Windows.Forms.DialogResult]::OK
+                $f.Close()
             })
             $dialog.Controls.Add($button)
             if ($modes[$index] -eq $InitialMode) { $dialog.ActiveControl = $button }
         }
-        $cancel = [System.Windows.Forms.Button]::new()
+        $cancel = [ExovanceActionButton]::new()
         $cancel.Text = 'Cancel'
-        $cancel.ForeColor = $script:colWhite
-        $cancel.SetBounds(554, 260, 150, 34)
+        $cancel.Primary = $false
+        $cancel.Font = $script:fontCache10
+        $cancel.SetBounds(554, 258, 150, 38)
         $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
         $dialog.CancelButton = $cancel
         $dialog.Controls.Add($cancel)
@@ -46355,12 +47872,14 @@ $btnAutoOpt.Add_Click({
         }
 
         function Find-FreePCoreLocal([ref]$usedCoresRef, [ref]$usedSmtRef, $pCoreIndicesParam, $smtSetsParam, [bool]$preferBestCPPC = $false) {
+            $allowedCoreSet = @{}
+            foreach ($ac in @($pCoreIndicesParam)) { $allowedCoreSet[[int]$ac] = $true }
             if ($script:cppcEnabled -and $smtSetsParam) {
                 $candidates = @()
                 foreach ($s in $smtSetsParam) {
                     if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
                         foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
+                            if ($allowedCoreSet.ContainsKey([int]$c) -and -not $usedCoresRef.Value.ContainsKey($c)) {
                                 $rating = if ($script:cppcRatings.ContainsKey([int]$c)) { $script:cppcRatings[[int]$c] } else { [int]::MaxValue }
                                 $candidates += @{ Core = $c; SmtId = $s.Id; Rating = $rating }
                                 break
@@ -46380,14 +47899,14 @@ $btnAutoOpt.Add_Click({
                 foreach ($s in $smtSetsParam) {
                     if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
                         foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
+                            if ($allowedCoreSet.ContainsKey([int]$c) -and -not $usedCoresRef.Value.ContainsKey($c)) {
                                 return @{ Core = $c; SmtId = $s.Id }
                             }
                         }
                     }
                 }
             }
-            $freeAll = $pCoreIndicesParam | Where-Object { -not $usedCoresRef.Value.ContainsKey($_) }
+            $freeAll = @($pCoreIndicesParam | Where-Object { -not $usedCoresRef.Value.ContainsKey($_) })
             if ($freeAll.Count -gt 0) {
                 $core = if ($preferBestCPPC) { Get-BestCoreByCPPC $freeAll } else { Get-WeakestCoreByCPPC $freeAll }
                 $smtId = Get-SmtSetIdForCore -core $core -smtSets $smtSetsParam
@@ -46400,7 +47919,7 @@ $btnAutoOpt.Add_Click({
 
 
             $units = [System.Collections.ArrayList]::new()
-            if ($htEnabledParam -and $smtSetsParam -and @($smtSetsParam).Count -ge 2) {
+            if ($htEnabledParam -and $smtSetsParam -and @($smtSetsParam).Count -gt 0) {
                 foreach ($s in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $smtSetsParam 'Id')) {
                     $rating = 0
                     foreach ($c in @($s.Cores)) {
@@ -46729,8 +48248,14 @@ $btnAutoOpt.Add_Click({
         }
 
         if ($script:IsDualCCDCpu) {
+            # Exclude entire physical unit containing Core 0 (both SMT siblings) if DeviceCCD happens to contain Core 0
+            $core0PhysId = Get-PhysicalUnitIdForLogicalCore -Core 0 -SmtSets $smtSets
+            $dualNonZeroPCores = @($pCoreIndices | Where-Object { [int]$_ -ne 0 -and (Get-PhysicalUnitIdForLogicalCore -Core ([int]$_) -SmtSets $smtSets) -ne $core0PhysId })
+            if ($dualNonZeroPCores.Count -eq 0) { $dualNonZeroPCores = @($pCoreIndices | Where-Object { [int]$_ -ne 0 }) }
+            if ($dualNonZeroPCores.Count -eq 0) { $dualNonZeroPCores = @($pCoreIndices) }
+
             foreach ($gpu in $gpus) {
-                $pre = Find-GPUCores -pCoreIndicesParam $pCoreIndices -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
+                $pre = Find-GPUCores -pCoreIndicesParam $dualNonZeroPCores -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
                 if ($pre) {
                     $gpuPreReserved[$gpu] = $pre
                     for ($i = 0; $i -lt $pre.Cores.Count; $i++) {
@@ -46740,9 +48265,37 @@ $btnAutoOpt.Add_Click({
                     }
                 }
             }
-        }
 
-        if ($script:IsDualCCDCpu) {
+            if (-not $script:CLIMode) {
+                $dualPreviewChanges = [System.Collections.Generic.List[object]]::new()
+                foreach ($dev in $deviceList) {
+                    if (Test-DeviceTweakerStorageDevice $dev) { continue }
+                    $targetDesc = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
+                        "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI=On (preserve limit), Pri=High"
+                    } elseif ($dev.Category -eq 'Network') {
+                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($($script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI=On (preserve limit), Pri=Normal' } else { '' })
+                    } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
+                        "CCD$($ccdSelection.DeviceCCD) audio core (MSI/Pri untouched for stability)"
+                    } else {
+                        $pLabel = if ((Get-ExovanceRecommendedPriority -Device $dev) -eq 3) { 'High' } else { 'Normal' }
+                        "CCD$($ccdSelection.DeviceCCD) dedicated non-Core-0 core, MSI=On (preserve limit), Pri=$pLabel"
+                    }
+                    $dualPreviewChanges.Add([pscustomobject]@{
+                        Device = [string]$dev.DisplayName
+                        Role = if ($dev.Role) { "$($dev.Category)/$($dev.Role)" } else { [string]$dev.Category }
+                        Before = 'Current registry settings'
+                        After = $targetDesc
+                        Severity = 'Info'
+                    })
+                }
+                if ($dualPreviewChanges.Count -gt 0) {
+                    $okDual = Show-ExovancePlanPreviewDialog -Title 'Auto-Optimization (Dual-CCD) - Plan Preview' -Summary ("Preferred CCD$($ccdSelection.PreferredCCD) remains 100% clean and unreserved for games. All device IRQs route to CCD$($ccdSelection.DeviceCCD) avoiding Core 0.") -Changes $dualPreviewChanges -Warnings @() -Owner $form
+                    if (-not $okDual) {
+                        Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
+                        return
+                    }
+                }
+            }
 
             $dualControllerUsb = @($usbs | Where-Object { (Get-DeviceTweakerAutoOptRolePriority $_) -eq 1 })
             $dualMouseUsb      = @($usbs | Where-Object { (Get-DeviceTweakerAutoOptRolePriority $_) -eq 2 })
@@ -46754,29 +48307,29 @@ $btnAutoOpt.Add_Click({
             foreach ($aud in $audioPCI) { [void]$dualAudioDevices.Add($aud) }
 
             foreach ($gpu in $gpus) {
-                Assign-GPUDevice $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
+                Assign-GPUDevice $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
             }
             foreach ($usb in $dualControllerUsb) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($usb in $dualMouseUsb) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($usb in $dualKeyboardUsb) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($nic in $nics) {
-                Assign-NICDevice $nic ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-NICDevice $nic ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($dev in $dualAudioDevices) {
                 if ($dev.Category -eq 'USB') {
-                    Assign-USBDevice $dev ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                    Assign-USBDevice $dev ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
                 } else {
-                    Assign-AudioPCIDevice $dev ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
+                    Assign-AudioPCIDevice $dev ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
                 }
             }
             foreach ($usb in $dualOtherUsb) {
-                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
 
         } else {
@@ -46912,36 +48465,42 @@ $btnAutoOpt.Add_Click({
 
             $plan = @{}
 
-            function Get-AutoOptECorePriorityForSlot($slot) {
-                switch ([string]$slot.Role) {
-                    'Controller' { return 0 }
-                    'Mouse'      { return 1 }
-                    'Keyboard'   { return 2 }
-                    'NIC'        { return 3 }
-                    'Audio'      { return 4 }
-                    default      { return 5 }
+            # Hybrid Intel E-Core offloading (Ring E-cores first, LP-E last resort).
+            # Offload low-rate devices FIRST (Audio -> Other -> KB -> NIC -> LowPoll Mouse/Ctrl).
+            # High-polling (>= 2000 Hz) Mice/Controllers stay on dedicated non-Core-0 P-cores when P-units >= 4!
+            $eTiers = Split-ExovanceECoreTiers -ECoreIndices $eCoreIndices
+            $ringEPool = [System.Collections.ArrayList]::new()
+            foreach ($ec in @($eTiers.RingE)) { [void]$ringEPool.Add([int]$ec) }
+            $lpEPool = [System.Collections.ArrayList]::new()
+            foreach ($ec in @($eTiers.LpE)) { [void]$lpEPool.Add([int]$ec) }
+
+            if (($ringEPool.Count + $lpEPool.Count) -gt 0) {
+                $keepHighPollOnPCore = ($totalPhysUnits -ge 4)
+                $ecoreOffloadOrder = [System.Collections.ArrayList]::new()
+                foreach ($s in $audioSlots) { [void]$ecoreOffloadOrder.Add($s) }
+                foreach ($s in $otherSlots) { [void]$ecoreOffloadOrder.Add($s) }
+                foreach ($s in $kbSlots)    { [void]$ecoreOffloadOrder.Add($s) }
+                foreach ($s in $nicSlots)   { [void]$ecoreOffloadOrder.Add($s) }
+                foreach ($s in $mouseSlots) {
+                    $hz = Get-ExovanceUsbPollingHz -Device $s.Device
+                    if ((-not $keepHighPollOnPCore) -or ($hz -lt 2000)) { [void]$ecoreOffloadOrder.Add($s) }
+                    else { AutoLog "[Plan][Hybrid] Keeping high-polling ($hz Hz) Mouse '$($s.Device.DisplayName)' on dedicated P-core" 'DarkGray' }
                 }
-            }
+                foreach ($s in $ctrlSlots) {
+                    $hz = Get-ExovanceUsbPollingHz -Device $s.Device
+                    if ((-not $keepHighPollOnPCore) -or ($hz -lt 2000)) { [void]$ecoreOffloadOrder.Add($s) }
+                    else { AutoLog "[Plan][Hybrid] Keeping high-polling ($hz Hz) Controller '$($s.Device.DisplayName)' on dedicated P-core" 'DarkGray' }
+                }
 
-            $availableECoresForPlan = @($eCoreIndices)
-            $availableECoresForPlan = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $availableECoresForPlan)
-            if ($availableECoresForPlan.Count -gt 0) {
-                $ecoreCandidateSlots = [System.Collections.ArrayList]::new()
-                foreach ($s in $ctrlSlots)  { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $mouseSlots) { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $kbSlots)    { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $nicSlots)   { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $audioSlots) { [void]$ecoreCandidateSlots.Add($s) }
-                foreach ($s in $otherSlots) { [void]$ecoreCandidateSlots.Add($s) }
-
-                $orderedECoreSlots = @(ConvertTo-DeviceTweakerFastSortedECoreSlots $ecoreCandidateSlots)
-                foreach ($slot in $orderedECoreSlots) {
-                    if ($availableECoresForPlan.Count -le 0) { break }
-                    $ecore = if ($script:cppcEnabled) { Get-BestCoreByCPPC $availableECoresForPlan } else { [int]$availableECoresForPlan[0] }
+                foreach ($slot in $ecoreOffloadOrder) {
+                    $pool = if ($ringEPool.Count -gt 0) { $ringEPool } elseif ($lpEPool.Count -gt 0) { $lpEPool } else { $null }
+                    if ($null -eq $pool -or $pool.Count -le 0) { break }
+                    $ecore = if ($script:cppcEnabled) { Get-BestCoreByCPPC @($pool) } else { [int]$pool[0] }
                     if ($null -eq $ecore) { break }
                     $plan[$slot.Device] = @([int]$ecore)
-                    $availableECoresForPlan = @($availableECoresForPlan | Where-Object { [int]$_ -ne [int]$ecore })
-                    AutoLog "[Plan][ECore] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
+                    [void]$pool.Remove([int]$ecore)
+                    $tierName = if ([object]::ReferenceEquals($pool, $ringEPool)) { 'RingE' } else { 'LpE' }
+                    AutoLog "[Plan][$tierName] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
                 }
             }
 
@@ -46952,37 +48511,17 @@ $btnAutoOpt.Add_Click({
             $audioSlots = @($audioSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
             $otherSlots = @($otherSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
 
+            # Core 0 (BSP) handles HAL clock ticks, ACPI/SCI, and kernel timers.
+            # NEVER assign Mouse, Controller, GPU, NIC, or Keyboard to Core 0!
             $core0RolePriorityConsumedUnitId = $null
-            if ((-not $script:cppcEnabled) -and ($eCoreIndices.Count -eq 0) -and (-not $script:IsDualCCDCpu)) {
-                $core0PrioritySlots = [System.Collections.ArrayList]::new()
-                foreach ($s in $ctrlSlots)  { [void]$core0PrioritySlots.Add($s) }
-                foreach ($s in $mouseSlots) { [void]$core0PrioritySlots.Add($s) }
-                foreach ($s in $kbSlots)    { [void]$core0PrioritySlots.Add($s) }
-                foreach ($s in $nicSlots)   { [void]$core0PrioritySlots.Add($s) }
-                foreach ($s in $audioSlots) { [void]$core0PrioritySlots.Add($s) }
-                foreach ($s in $otherSlots) { [void]$core0PrioritySlots.Add($s) }
-                foreach ($slot in $core0PrioritySlots) {
-                    if ($null -eq $slot -or $null -eq $slot.Device) { continue }
-                    $plan[$slot.Device] = @(0)
-                    $core0RolePriorityConsumedUnitId = Get-PhysicalUnitIdForLogicalCore -Core 0 -SmtSets $smtSets
-                    AutoLog "[Plan][Core0] $($slot.Role) '$($slot.Device.DisplayName)' -> core 0 (non-CPPC/non-E-core/single-CCD role priority)" 'DarkGray'
-                    break
-                }
-                $mouseSlots = @($mouseSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-                $ctrlSlots  = @($ctrlSlots  | Where-Object { -not $plan.ContainsKey($_.Device) })
-                $kbSlots    = @($kbSlots    | Where-Object { -not $plan.ContainsKey($_.Device) })
-                $nicSlots   = @($nicSlots   | Where-Object { -not $plan.ContainsKey($_.Device) })
-                $audioSlots = @($audioSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-                $otherSlots = @($otherSlots | Where-Object { -not $plan.ContainsKey($_.Device) })
-            }
 
             $isolatedCount = $mouseSlots.Count + $ctrlSlots.Count
-            $shareableCount = $audioSlots.Count + $nicSlots.Count + $kbSlots.Count
+            $shareableCount = $audioSlots.Count + $nicSlots.Count + $kbSlots.Count + $otherSlots.Count
 
             $nonGpuDeviceCount = $isolatedCount + $shareableCount
             $gpuUnitsNeeded    = if ($gpuSlots.Count -gt 0) { 2 } else { 0 }
 
-            AutoLog "[Plan] Phase 2: GPU=$($gpuSlots.Count) Mouse=$($mouseSlots.Count) Ctrl=$($ctrlSlots.Count) KB=$($kbSlots.Count) NIC=$($nicSlots.Count) Audio=$($audioSlots.Count) ECorePre=$($plan.Count)" 'DarkGray'
+            AutoLog "[Plan] Phase 2: GPU=$($gpuSlots.Count) Mouse=$($mouseSlots.Count) Ctrl=$($ctrlSlots.Count) KB=$($kbSlots.Count) NIC=$($nicSlots.Count) Audio=$($audioSlots.Count) Other=$($otherSlots.Count) ECorePre=$($plan.Count)" 'DarkGray'
 
             $unitsAfterGPU     = $totalPhysUnits - $gpuUnitsNeeded
             $unitsForIsolated  = [math]::Min($isolatedCount, $unitsAfterGPU)
@@ -47049,9 +48588,14 @@ $btnAutoOpt.Add_Click({
             }
 
             $remainingUnits = @($physUnits | Where-Object { -not $gpuConsumedUnitIds.ContainsKey([int]$_.Id) })
+            # Hard Core 0 avoidance: prefer all non-Core-0 physical units first; keep Core 0 only as absolute last resort for Audio/Other
+            $nonCore0Remaining = @($remainingUnits | Where-Object { -not (@($_.Cores) -contains 0) })
+            $core0Remaining    = @($remainingUnits | Where-Object { (@($_.Cores) -contains 0) })
+            $workingRemaining  = if ($nonCore0Remaining.Count -gt 0) { $nonCore0Remaining } else { $remainingUnits }
 
             $audioDevicesToPlan = [System.Collections.ArrayList]::new()
             foreach ($slot in $audioSlots) { [void]$audioDevicesToPlan.Add($slot) }
+            foreach ($slot in $otherSlots) { [void]$audioDevicesToPlan.Add($slot) }
 
             $shareablePCoreSlots = [System.Collections.ArrayList]::new()
             foreach ($slot in $audioDevicesToPlan) { [void]$shareablePCoreSlots.Add($slot) }
@@ -47059,31 +48603,21 @@ $btnAutoOpt.Add_Click({
             foreach ($slot in $kbSlots) { [void]$shareablePCoreSlots.Add($slot) }
 
             $shareablePCoreCount = $shareablePCoreSlots.Count
-            $unitsForShareableRecalc = [math]::Max(0, $remainingUnits.Count - $isolatedCount)
+            $unitsForShareableRecalc = [math]::Max(0, $workingRemaining.Count - $isolatedCount)
             $needsSharingRecalc = ($shareablePCoreCount -gt $unitsForShareableRecalc)
-            $hasSurplusRecalc = (($isolatedCount + $shareablePCoreCount) -lt $remainingUnits.Count)
-            $surplusRecalc = if ($hasSurplusRecalc) { $remainingUnits.Count - $isolatedCount - $shareablePCoreCount } else { 0 }
+            $hasSurplusRecalc = (($isolatedCount + $shareablePCoreCount) -lt $workingRemaining.Count)
+            $surplusRecalc = if ($hasSurplusRecalc) { $workingRemaining.Count - $isolatedCount - $shareablePCoreCount } else { 0 }
 
-            AutoLog "[Plan] Phase 5: remaining=$($remainingUnits.Count) iso=$isolatedCount sharePCore=$shareablePCoreCount sharing=$needsSharingRecalc surplus=$hasSurplusRecalc($surplusRecalc)" 'DarkGray'
+            AutoLog "[Plan] Phase 5: nonCore0Remaining=$($workingRemaining.Count) iso=$isolatedCount sharePCore=$shareablePCoreCount sharing=$needsSharingRecalc surplus=$hasSurplusRecalc($surplusRecalc)" 'DarkGray'
 
             if ($script:cppcEnabled) {
-                $unitsByWorst = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remainingUnits 'Rating')
-                $unitsByBest  = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remainingUnits 'Rating' -Descending)
+                $unitsByWorst = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $workingRemaining 'Rating')
+                $unitsByBest  = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $workingRemaining 'Rating' -Descending)
             } else {
-                $unitsByWorst = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remainingUnits 'Id')
-                $unitsByBest  = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remainingUnits 'Id' -Descending)
+                $unitsByWorst = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $workingRemaining 'Id')
+                $unitsByBest  = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $workingRemaining 'Id' -Descending)
             }
-
-            $avoidCore0ForNonCppcSurplus = $false
-            if ((-not $script:cppcEnabled) -and (-not $needsSharingRecalc) -and $hasSurplusRecalc) {
-                $unitsWithoutCore0 = @($remainingUnits | Where-Object { -not ($_.Cores -contains 0) })
-                $requiredNonCore0Units = $isolatedCount + $shareablePCoreCount
-                if ($unitsWithoutCore0.Count -ge $requiredNonCore0Units) {
-                    $avoidCore0ForNonCppcSurplus = $true
-                    $unitsByWorst = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $unitsWithoutCore0 'Id') + @(ConvertTo-DeviceTweakerFastSortedByIntProperty (Get-DeviceTweakerFastUnitsContainingCore $remainingUnits 0) 'Id')
-                    AutoLog "[Plan] Non-CPPC surplus: core 0 avoided because non-core0 units cover all remaining devices" 'DarkGray'
-                }
-            }
+            $avoidCore0ForNonCppcSurplus = ($nonCore0Remaining.Count -gt 0)
 
             $consumedUnitIds = @{}
             function Consume-Unit($unitId) { $consumedUnitIds[[int]$unitId] = $true }
@@ -47097,6 +48631,7 @@ $btnAutoOpt.Add_Click({
 
             if (-not $needsSharingRecalc) {
                 if ($hasSurplusRecalc -and $script:cppcEnabled) {
+                    # Reserve up to min(surplus, 2) top CPPC boost cores as game headroom; allocate devices from weakest non-Core-0 upward
                     $orderedSlots = [System.Collections.ArrayList]::new()
                     foreach ($s in $audioDevicesToPlan) { [void]$orderedSlots.Add($s) }
                     foreach ($s in $nicSlots)           { [void]$orderedSlots.Add($s) }
@@ -47108,7 +48643,7 @@ $btnAutoOpt.Add_Click({
                         if ($unit) {
                             Consume-Unit $unit.Id
                             $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
+                            AutoLog "[Plan] $($slot.Role) -> unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
                         }
                     }
                 } elseif ($script:cppcEnabled) {
@@ -47123,204 +48658,136 @@ $btnAutoOpt.Add_Click({
                         if ($unit) {
                             Consume-Unit $unit.Id
                             $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
+                            AutoLog "[Plan] $($slot.Role) -> unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating))" 'DarkGray'
                         }
                     }
                 } else {
                     $orderedSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $audioDevicesToPlan) {
-                        $core0Unit = Get-DeviceTweakerFastFirstWhere $remainingUnits { param($x) @($x.Cores) -contains 0 }
-                        if ((-not $avoidCore0ForNonCppcSurplus) -and $core0Unit -and -not $consumedUnitIds.ContainsKey([int]$core0Unit.Id)) {
-                            Consume-Unit $core0Unit.Id
-                            $plan[$s.Device] = @(0)
-                            AutoLog "[Plan] Audio → core 0 (non-CPPC reserve)" 'DarkGray'
-                        } else { [void]$orderedSlots.Add($s) }
-                    }
-                    foreach ($s in $mouseSlots)  { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $ctrlSlots)   { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $nicSlots)    { [void]$orderedSlots.Add($s) }
-                    foreach ($s in $kbSlots)     { [void]$orderedSlots.Add($s) }
+                    foreach ($s in $mouseSlots)         { [void]$orderedSlots.Add($s) }
+                    foreach ($s in $ctrlSlots)          { [void]$orderedSlots.Add($s) }
+                    foreach ($s in $nicSlots)           { [void]$orderedSlots.Add($s) }
+                    foreach ($s in $kbSlots)            { [void]$orderedSlots.Add($s) }
+                    foreach ($s in $audioDevicesToPlan) { [void]$orderedSlots.Add($s) }
                     foreach ($slot in $orderedSlots) {
                         $unit = Get-FirstAvailableUnit $unitsByWorst
                         if ($unit) {
                             Consume-Unit $unit.Id
                             $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore)" 'DarkGray'
+                            AutoLog "[Plan] $($slot.Role) -> unit $($unit.Id) core $($unit.PrimaryCore)" 'DarkGray'
                         }
                     }
                 }
             } else {
-                if ($script:cppcEnabled) {
-                    $isoSlots = [System.Collections.ArrayList]::new()
-                    foreach ($s in $ctrlSlots)  { [void]$isoSlots.Add($s) }
-                    foreach ($s in $mouseSlots) { [void]$isoSlots.Add($s) }
-                    foreach ($slot in $isoSlots) {
-                        $unit = Get-FirstAvailableUnit $unitsByBest
-                        if ($unit) {
-                            Consume-Unit $unit.Id
-                            $plan[$slot.Device] = @([int]$unit.PrimaryCore)
-                            AutoLog "[Plan][share] $($slot.Role) → unit $($unit.Id) core $($unit.PrimaryCore) (CPPC=$($unit.Rating)) [isolated]" 'DarkGray'
-                        }
-                    }
-                } else {
-
-                    $sortedAscUnits = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remainingUnits 'Id')
-                    $nUnits         = $sortedAscUnits.Count
-                    $predictedShareableUnits = $nUnits - $isolatedCount
-                    $hasOverflowIso          = ($predictedShareableUnits -le 0)
-
-                    if ($htEnabled -and $hasOverflowIso) {
-                        if ($mouseSlots.Count -gt 0) {
-                            $mUnit = $sortedAscUnits[$nUnits - 1]
-                            Consume-Unit $mUnit.Id
-                            $plan[$mouseSlots[0].Device] = @([int]$mUnit.PrimaryCore)
-                            AutoLog "[Plan][share] Mouse → unit $($mUnit.Id) core $($mUnit.PrimaryCore) [HT-ON overflow, highest set]" 'DarkGray'
-                        }
-                        if ($ctrlSlots.Count -gt 0) {
-                            $cUnit = Get-DeviceTweakerFastFirstWhere $sortedAscUnits { param($x) -not $consumedUnitIds.ContainsKey([int]$x.Id) }
-                            if ($cUnit) {
-                                Consume-Unit $cUnit.Id
-                                $ctrlCore = if ($cUnit.SiblingCore -ne $null) { [int]$cUnit.SiblingCore } else { [int]$cUnit.PrimaryCore }
-                                $plan[$ctrlSlots[0].Device] = @($ctrlCore)
-                                AutoLog "[Plan][share] Controller → unit $($cUnit.Id) core $ctrlCore [HT-ON overflow, lowest set sibling]" 'DarkGray'
-                            }
-                        }
-                    } else {
-                        $startIdx = if ($hasOverflowIso) { 0 } else { 1 }
-                        $isoIdx   = $startIdx
-                        foreach ($isoRole in @('Mouse', 'Controller')) {
-                            $isoSlotList = if ($isoRole -eq 'Mouse') { $mouseSlots } else { $ctrlSlots }
-                            if ($isoSlotList.Count -gt 0 -and $isoSlotList[0].Device -ne $null -and $isoIdx -lt $nUnits) {
-                                $u = $sortedAscUnits[$isoIdx]
-                                Consume-Unit $u.Id
-                                $plan[$isoSlotList[0].Device] = @([int]$u.PrimaryCore)
-                                AutoLog "[Plan][share] $isoRole → unit $($u.Id) core $($u.PrimaryCore) [non-CPPC isolated, idx=$isoIdx]" 'DarkGray'
-                                $isoIdx++
-                            }
-                        }
+                # Constrained core count: isolate ALL mice & controllers on non-Core-0 units first, then share low-rate devices off Core 0
+                $isoOrder = if ($script:cppcEnabled) { $unitsByBest } else { @(ConvertTo-DeviceTweakerFastSortedByIntProperty $workingRemaining 'Id' -Descending) }
+                $isoAll = [System.Collections.ArrayList]::new()
+                foreach ($s in $mouseSlots) { [void]$isoAll.Add($s) }
+                foreach ($s in $ctrlSlots)  { [void]$isoAll.Add($s) }
+                foreach ($slot in $isoAll) {
+                    $u = Get-FirstAvailableUnit $isoOrder
+                    if ($u) {
+                        Consume-Unit $u.Id
+                        $plan[$slot.Device] = @([int]$u.PrimaryCore)
+                        AutoLog "[Plan][share] $($slot.Role) -> unit $($u.Id) core $($u.PrimaryCore) [isolated non-Core-0]" 'DarkGray'
+                    } elseif ($workingRemaining.Count -gt 0) {
+                        $fbU = $workingRemaining[$workingRemaining.Count - 1]
+                        $fbCore = if ($htEnabled -and $null -ne $fbU.SiblingCore) { [int]$fbU.SiblingCore } else { [int]$fbU.PrimaryCore }
+                        $plan[$slot.Device] = @($fbCore)
+                        AutoLog "[Plan][share] $($slot.Role) -> core $fbCore [overflow non-Core-0 sibling]" 'DarkGray'
                     }
                 }
 
-                $availUnits = @($remainingUnits | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) })
+                $availUnits = @($workingRemaining | Where-Object { -not $consumedUnitIds.ContainsKey([int]$_.Id) })
                 $actualAvail = $availUnits.Count
 
                 if ($actualAvail -le 0) {
-                    $mouseUnit = $null
-                    if ($mouseSlots.Count -gt 0 -and $plan.ContainsKey($mouseSlots[0].Device)) {
-                        $mouseCore = $plan[$mouseSlots[0].Device][0]
-                        $mouseUnit = Get-DeviceTweakerFastFirstWhere $physUnits { param($x) @($x.Cores) -contains $mouseCore }
-                    }
-                    if ($mouseUnit) {
-                        $shareCore = if ($htEnabled -and $mouseUnit.SiblingCore -ne $null) { [int]$mouseUnit.SiblingCore } else { [int]$mouseUnit.PrimaryCore }
-                        $allShareSlots = [System.Collections.ArrayList]::new()
-                        foreach ($s in $audioDevicesToPlan) { [void]$allShareSlots.Add($s) }
-                        foreach ($s in $nicSlots)           { [void]$allShareSlots.Add($s) }
-                        foreach ($s in $kbSlots)            { [void]$allShareSlots.Add($s) }
-                        foreach ($slot in $allShareSlots) {
-                            $plan[$slot.Device] = @($shareCore)
-                            AutoLog "[Plan][share] $($slot.Role) → core $shareCore [Mouse unit sibling/same]" 'DarkGray'
-                        }
-                    } else {
-                        $fb = if ($remainingUnits.Count -gt 0) { [int]$remainingUnits[0].PrimaryCore } else { 0 }
-                        foreach ($slot in $shareablePCoreSlots) { $plan[$slot.Device] = @($fb) }
+                    # Last resort: share SMT sibling of a non-Core-0 unit, avoiding Core 0
+                    $shareBase = $workingRemaining[0]
+                    $shareCore = if ($htEnabled -and $null -ne $shareBase.SiblingCore) { [int]$shareBase.SiblingCore } else { [int]$shareBase.PrimaryCore }
+                    foreach ($slot in $shareablePCoreSlots) {
+                        $plan[$slot.Device] = @($shareCore)
+                        AutoLog "[Plan][share] $($slot.Role) -> core $shareCore [constrained non-Core-0 sibling]" 'DarkGray'
                     }
                 } elseif ($actualAvail -ge $shareablePCoreCount) {
-                    if ($script:cppcEnabled) {
-                        $shareSlots = [System.Collections.ArrayList]::new()
-                        foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                        foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                        foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
-                        $sortedA = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Rating' -Descending)
-                        $idx = 0
-                        foreach ($slot in $shareSlots) {
-                            while ($idx -lt $sortedA.Count -and $consumedUnitIds.ContainsKey([int]$sortedA[$idx].Id)) { $idx++ }
-                            if ($idx -lt $sortedA.Count) {
-                                Consume-Unit $sortedA[$idx].Id
-                                $plan[$slot.Device] = @([int]$sortedA[$idx].PrimaryCore)
-                                $idx++
-                            }
-                        }
-                    } else {
-                        $sortedA = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Id')
-                        foreach ($s in $audioDevicesToPlan) {
-                            $c0u = Get-DeviceTweakerFastFirstWhere $sortedA { param($x) @($x.Cores) -contains 0 }
-                            if ($c0u -and -not $consumedUnitIds.ContainsKey([int]$c0u.Id)) {
-                                Consume-Unit $c0u.Id; $plan[$s.Device] = @(0)
-                            } else {
-                                $u = Get-DeviceTweakerFastFirstWhere $sortedA { param($x) -not $consumedUnitIds.ContainsKey([int]$x.Id) }
-                                if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
-                            }
-                        }
-                        foreach ($s in $nicSlots) {
-                            $u = Get-DeviceTweakerFastFirstWhere $sortedA { param($x) -not $consumedUnitIds.ContainsKey([int]$x.Id) }
-                            if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
-                        }
-                        foreach ($s in $kbSlots) {
-                            $u = Get-DeviceTweakerFastFirstWhere $sortedA { param($x) -not $consumedUnitIds.ContainsKey([int]$x.Id) }
-                            if ($u) { Consume-Unit $u.Id; $plan[$s.Device] = @([int]$u.PrimaryCore) }
+                    $sortedA = if ($script:cppcEnabled) { @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Rating' -Descending) } else { @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Id') }
+                    $idx = 0
+                    foreach ($slot in @($kbSlots + $nicSlots + $audioDevicesToPlan)) {
+                        while ($idx -lt $sortedA.Count -and $consumedUnitIds.ContainsKey([int]$sortedA[$idx].Id)) { $idx++ }
+                        if ($idx -lt $sortedA.Count) {
+                            Consume-Unit $sortedA[$idx].Id
+                            $plan[$slot.Device] = @([int]$sortedA[$idx].PrimaryCore)
+                            $idx++
                         }
                     }
                 } else {
-                    if ($script:cppcEnabled) {
-                        $sortedA = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Rating' -Descending)
-                    } else {
-                        $sortedA = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Id')
-                        $c0a = $sortedA | Where-Object { $_.Cores -contains 0 }
-                        if ($c0a) { $sortedA = @($c0a) + @($sortedA | Where-Object { -not ($_.Cores -contains 0) }) }
-                    }
-
+                    $sortedA = if ($script:cppcEnabled) { @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Rating' -Descending) } else { @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availUnits 'Id') }
                     if ($actualAvail -eq 1) {
                         $su = $sortedA[0]; Consume-Unit $su.Id
-                        if ($htEnabled -and $su.SiblingCore -ne $null) {
+                        if ($htEnabled -and $null -ne $su.SiblingCore) {
                             foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$su.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$su.PrimaryCore) }
-                            foreach ($s in $kbSlots)            { $plan[$s.Device] = @([int]$su.SiblingCore) }
+                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$su.SiblingCore) }
+                            foreach ($s in $kbSlots)            { $plan[$s.Device] = @([int]$su.PrimaryCore) }
                         } else {
                             foreach ($slot in $shareablePCoreSlots) { $plan[$slot.Device] = @([int]$su.PrimaryCore) }
                         }
-                    } elseif ($actualAvail -eq 2) {
-                        $audioNicUnit = $null; $kbUnit = $null
-                        if ($script:cppcEnabled) {
-                            $audioNicUnit = $sortedA[$sortedA.Count - 1]
-                            $kbUnit = $sortedA[0]
-                        } else {
-                            $audioNicUnit = $sortedA[0]
-                            $kbUnit = $sortedA[1]
-                        }
-                        Consume-Unit $audioNicUnit.Id; Consume-Unit $kbUnit.Id
-                        if ($htEnabled -and $audioNicUnit.SiblingCore -ne $null) {
-                            foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$audioNicUnit.SiblingCore) }
-                        } else {
-                            foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                            foreach ($s in $nicSlots)           { $plan[$s.Device] = @([int]$audioNicUnit.PrimaryCore) }
-                        }
-                        foreach ($s in $kbSlots) { $plan[$s.Device] = @([int]$kbUnit.PrimaryCore) }
                     } else {
-                        $shareSlots = [System.Collections.ArrayList]::new()
-                        if ($script:cppcEnabled) {
-                            foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                            foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                            foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
+                        $audioUnit = $sortedA[0]; $nicKbUnit = $sortedA[$sortedA.Count - 1]
+                        Consume-Unit $audioUnit.Id; Consume-Unit $nicKbUnit.Id
+                        foreach ($s in $audioDevicesToPlan) { $plan[$s.Device] = @([int]$audioUnit.PrimaryCore) }
+                        if ($htEnabled -and $null -ne $nicKbUnit.SiblingCore) {
+                            foreach ($s in $nicSlots) { $plan[$s.Device] = @([int]$nicKbUnit.PrimaryCore) }
+                            foreach ($s in $kbSlots)  { $plan[$s.Device] = @([int]$nicKbUnit.SiblingCore) }
                         } else {
-                            foreach ($s in $audioDevicesToPlan) { [void]$shareSlots.Add($s) }
-                            foreach ($s in $nicSlots)           { [void]$shareSlots.Add($s) }
-                            foreach ($s in $kbSlots)            { [void]$shareSlots.Add($s) }
-                        }
-                        $idx = 0
-                        foreach ($slot in $shareSlots) {
-                            while ($idx -lt $sortedA.Count -and $consumedUnitIds.ContainsKey([int]$sortedA[$idx].Id)) { $idx++ }
-                            if ($idx -lt $sortedA.Count) {
-                                Consume-Unit $sortedA[$idx].Id
-                                $plan[$slot.Device] = @([int]$sortedA[$idx].PrimaryCore)
-                                $idx++
-                            }
+                            foreach ($s in $nicSlots) { $plan[$s.Device] = @([int]$nicKbUnit.PrimaryCore) }
+                            foreach ($s in $kbSlots)  { $plan[$s.Device] = @([int]$audioUnit.PrimaryCore) }
                         }
                     }
                 }
             }
 
             AutoLog "[Plan] Phase 5 complete: $($plan.Count) planned assignments" 'DarkGray'
+
+            if (-not $script:CLIMode) {
+                $autoPreviewChanges = [System.Collections.Generic.List[object]]::new()
+                $autoPreviewWarnings = [System.Collections.Generic.List[string]]::new()
+                foreach ($gpu in @($gpus)) {
+                    $afterText = if ($gpuCoreAssignment.Count -ge 2) {
+                        "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI=On (preserve limit), Pri=High"
+                    } else { 'No adjacent GPU pair found (unchanged)' }
+                    $autoPreviewChanges.Add([pscustomobject]@{
+                        Device = [string]$gpu.DisplayName; Role = 'PCI/GPU'; Before = 'Current registry'; After = $afterText; Severity = 'Info'
+                    })
+                }
+                foreach ($kv in $plan.GetEnumerator()) {
+                    $d = $kv.Key; $cs = @($kv.Value)
+                    $cText = if ($cs.Count -gt 0) { "CPU $($cs -join ',')" } else { '(none)' }
+                    $tierTag = if ($cs.Count -gt 0 -and ($eCoreIndices -contains [int]$cs[0])) { ' [E-core]' } else { ' [P-core]' }
+                    $extra = if ($d.Category -eq 'Network') {
+                        " ($($script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI=On (preserve limit), Pri=Normal' } else { '' })
+                    } elseif (Test-ExovanceProtectedPciAudio -Device $d) {
+                        ' (MSI/Pri untouched for stability)'
+                    } else {
+                        $pLabel = if ((Get-ExovanceRecommendedPriority -Device $d) -eq 3) { 'High' } else { 'Normal' }
+                        ", MSI=On (preserve limit), Pri=$pLabel"
+                    }
+                    $sev = if ($cs -contains 0) { $autoPreviewWarnings.Add("$($d.DisplayName) uses Core 0"); 'Warning' } else { 'Info' }
+                    $autoPreviewChanges.Add([pscustomobject]@{
+                        Device = [string]$d.DisplayName
+                        Role = if ($d.Role) { "$($d.Category)/$($d.Role)" } else { [string]$d.Category }
+                        Before = 'Current registry'
+                        After = ($cText + $tierTag + $extra)
+                        Severity = $sev
+                    })
+                }
+                if ($autoPreviewChanges.Count -gt 0) {
+                    $summaryText = "Core 0 (BSP) is avoided for all gaming devices. High-polling (2K+ Hz) mice/controllers stay on P-cores; low-rate devices offload to Ring E-cores when available. Storage & PCI HDA Audio MSI/Priority are left untouched."
+                    $okAuto = Show-ExovancePlanPreviewDialog -Title 'Auto-Optimization - Plan Preview' -Summary $summaryText -Changes $autoPreviewChanges -Warnings @($autoPreviewWarnings | Select-Object -Unique) -Owner $form
+                    if (-not $okAuto) {
+                        Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
+                        return
+                    }
+                }
+            }
 
             foreach ($gpu in $gpus) {
                 if ($gpuCoreAssignment.Count -ge 2) {
@@ -47410,45 +48877,8 @@ $btnAutoOpt.Add_Click({
         $deviceResults = [System.Collections.ArrayList]::new()
 
         foreach ($dev in $deviceList) {
-            $msiPath = if ($dev.Category -eq "Network") { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
-            if ($dev.Category -eq "Network") {
-
-                if ($dev.Role -eq "NDIS") {
-                    $ndisMode = $script:autoNdisAffinityMode
-                    if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                        $irqPolicyPath = if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-                        Set-DevicePolicy $irqPolicyPath 4 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NDIS IRQ Policy: DevicePolicy=4 at $(Format-RegistryPathForDisplay $irqPolicyPath)" 'DarkGray'
-                    }
-                    if ($applyNdisMsi) {
-                        $ndisMsiPath = Get-NetworkAdapterMSIRegistryPath $dev
-                        Set-DeviceMSI $ndisMsiPath 1 "" | Out-Null
-                        Set-DevicePriority $ndisMsiPath 3 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NDIS MSI enabled, MessageNumberLimit=Unlimited at $(Format-RegistryPathForDisplay $ndisMsiPath)" 'DarkGray'
-                    }
-                }
-                elseif ($dev.Role -eq "NetAdapterCx") {
-                    $policyPath = Get-NetworkAdapterAffinityRegistryPath $dev
-                    Set-DevicePolicy $policyPath 4 | Out-Null
-                    if ($applyNdisMsi) {
-                        $netCxMsiPath = Get-NetworkAdapterMSIRegistryPath $dev
-                        Set-DeviceMSI $netCxMsiPath 1 "" | Out-Null
-                        Set-DevicePriority $netCxMsiPath 3 | Out-Null
-                        AutoLog "[AutoOpt][NIC] NetAdapterCx MSI enabled, MessageNumberLimit=Unlimited at $(Format-RegistryPathForDisplay $netCxMsiPath)" 'DarkGray'
-                    }
-                }
-
-                continue
-            }
-            if (Test-DeviceTweakerStorageDevice $dev) {
-                $chosenMsgLimit = ""
-                Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
-                Set-DevicePriority $msiPath 3 | Out-Null
-                continue
-            }
-            $chosenMsgLimit = ""
-            Set-DeviceMSI $msiPath 1 $chosenMsgLimit | Out-Null
-            Set-DevicePriority $msiPath 3 | Out-Null
+            $devAssigned = if ($assignedMap.ContainsKey($dev)) { @($assignedMap[$dev]) } else { @() }
+            Invoke-ExovanceSafeMsiAndPriority -Device $dev -ApplyNdisMsi $applyNdisMsi -NdisMode $script:autoNdisAffinityMode -AssignedCores $devAssigned
         }
 
         $devIndex = 0
@@ -47871,11 +49301,9 @@ $btnSecretOpt.Add_Click({
 
         $targetCores = @(0..($logicalCount - 1))
         $ccdSelection = Resolve-CCDSelectionForDevices
-        $reservedCpuSetsPlan = Get-SecretOptimizationReservedCpuSetsPlan -LogicalCount $logicalCount -AllPCores $pCoreIndicesAll -AllECores $eCoreIndicesAll -CcdSelection $ccdSelection
+        $hasSecretExeForPlan = (Test-Path (Join-Path $script:cachedScriptDir 'SecretTweak.exe'))
+        $reservedCpuSetsPlan = Get-SecretOptimizationReservedCpuSetsPlan -LogicalCount $logicalCount -AllPCores $pCoreIndicesAll -AllECores $eCoreIndicesAll -CcdSelection $ccdSelection -HasSecretTweakExe $hasSecretExeForPlan
         $reservedCpuSetsResult = $null
-        if ($reservedCpuSetsPlan.ShouldApply) {
-            $reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
-        }
 
         if ($script:IsDualCCDCpu) {
             $targetCores = @(Get-DeviceSelectionCoresForDualCCD -Context 'Secret')
@@ -47922,6 +49350,9 @@ $btnSecretOpt.Add_Click({
             } elseif ($reservedCpuSetsResult) {
                 Write-Host ("  ReservedCpuSets      : FAILED - {0}" -f $reservedCpuSetsResult.Error) -ForegroundColor Red
                 Write-Host ("  Reserved Rule        : {0}" -f $reservedCpuSetsPlan.Reason) -ForegroundColor DarkYellow
+            } else {
+                Write-Host ("  ReservedCpuSets      : Planned [{0}] (pending confirmation)" -f $rsCoreText) -ForegroundColor Cyan
+                Write-Host ("  Reserved Rule        : {0}" -f $reservedCpuSetsPlan.Reason) -ForegroundColor DarkCyan
             }
         } else {
             Write-Host ("  ReservedCpuSets      : Unchanged ({0})" -f $reservedCpuSetsPlan.Reason) -ForegroundColor DarkGray
@@ -47953,14 +49384,8 @@ $btnSecretOpt.Add_Click({
         $occupiedCores = @()
         $weakOccupiedCores = @()
         $gpus = @($deviceList | Where-Object {
-            $cat  = [string]$_.Category
-            $role = [string]$_.Role
-            $name = [string]$_.DisplayName
-            $devd = [string]$_.DeviceDesc
-            ($role -eq 'GPU') -or
-            ($cat -eq 'GPU') -or
-            ($name -match '^(?i:GPU)$') -or
-            ($cat -eq 'PCI' -and (($name -match '(?i)(GPU|NVIDIA|GeForce|RTX|GTX|Radeon|Arc)') -or ($devd -match '(?i)(GPU|NVIDIA|GeForce|RTX|GTX|Radeon|Arc)')))
+            ([string]$_.Category -eq 'PCI' -and [string]$_.Role -eq 'GPU') -or
+            ([string]$_.Category -eq 'GPU')
         })
         foreach ($gd in @($gpus)) {
         }
@@ -47986,12 +49411,14 @@ $btnSecretOpt.Add_Click({
         $hasAudioDevices = ($audioPCI.Count -gt 0) -or ($usbSingleAudio.Count -gt 0)
 
         function Find-FreePCoreLocal([ref]$usedCoresRef, [ref]$usedSmtRef, $pCoreIndicesParam, $smtSetsParam, [bool]$preferBestCPPC = $false) {
+            $allowedCoreSet = @{}
+            foreach ($ac in @($pCoreIndicesParam)) { $allowedCoreSet[[int]$ac] = $true }
             if ($script:cppcEnabled -and $smtSetsParam) {
                 $candidates = @()
                 foreach ($s in $smtSetsParam) {
                     if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
                         foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
+                            if ($allowedCoreSet.ContainsKey([int]$c) -and -not $usedCoresRef.Value.ContainsKey($c)) {
                                 $rating = if ($script:cppcRatings.ContainsKey([int]$c)) { $script:cppcRatings[[int]$c] } else { [int]::MaxValue }
                                 $candidates += @{ Core = $c; SmtId = $s.Id; Rating = $rating }
                                 break
@@ -48011,14 +49438,14 @@ $btnSecretOpt.Add_Click({
                 foreach ($s in $smtSetsParam) {
                     if (-not $usedSmtRef.Value.ContainsKey($s.Id)) {
                         foreach ($c in $s.Cores) {
-                            if (-not $usedCoresRef.Value.ContainsKey($c)) {
+                            if ($allowedCoreSet.ContainsKey([int]$c) -and -not $usedCoresRef.Value.ContainsKey($c)) {
                                 return @{ Core = $c; SmtId = $s.Id }
                             }
                         }
                     }
                 }
             }
-            $freeAll = $pCoreIndicesParam | Where-Object { -not $usedCoresRef.Value.ContainsKey($_) }
+            $freeAll = @($pCoreIndicesParam | Where-Object { -not $usedCoresRef.Value.ContainsKey($_) })
             if ($freeAll.Count -gt 0) {
                 $core = if ($preferBestCPPC) { Get-BestCoreByCPPC $freeAll } else { Get-WeakestCoreByCPPC $freeAll }
                 $smtId = Get-SmtSetIdForCore -core $core -smtSets $smtSetsParam
@@ -48031,7 +49458,7 @@ $btnSecretOpt.Add_Click({
 
 
             $units = [System.Collections.ArrayList]::new()
-            if ($htEnabledParam -and $smtSetsParam -and @($smtSetsParam).Count -ge 2) {
+            if ($htEnabledParam -and $smtSetsParam -and @($smtSetsParam).Count -gt 0) {
                 foreach ($s in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $smtSetsParam 'Id')) {
                     $rating = 0
                     foreach ($c in @($s.Cores)) {
@@ -48315,9 +49742,13 @@ $btnSecretOpt.Add_Click({
         }
 
         if ($script:IsDualCCDCpu) {
+            $core0PhysIdSec = Get-PhysicalUnitIdForLogicalCore -Core 0 -SmtSets $smtSets
+            $dualNonZeroPCoresSecret = @($pCoreIndices | Where-Object { [int]$_ -ne 0 -and (Get-PhysicalUnitIdForLogicalCore -Core ([int]$_) -SmtSets $smtSets) -ne $core0PhysIdSec })
+            if ($dualNonZeroPCoresSecret.Count -eq 0) { $dualNonZeroPCoresSecret = @($pCoreIndices | Where-Object { [int]$_ -ne 0 }) }
+            if ($dualNonZeroPCoresSecret.Count -eq 0) { $dualNonZeroPCoresSecret = @($pCoreIndices) }
 
             foreach ($gpu in @($gpus)) {
-                $pre = Find-GPUCoresSecret -pCoreIndicesParam $pCoreIndices -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
+                $pre = Find-GPUCoresSecret -pCoreIndicesParam $dualNonZeroPCoresSecret -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
                 if ($pre) {
                     $gpuPreReserved[$gpu] = $pre
                     for ($i = 0; $i -lt $pre.Cores.Count; $i++) {
@@ -48325,6 +49756,49 @@ $btnSecretOpt.Add_Click({
                         $sid = if ($pre.SmtIds.Count -gt $i) { $pre.SmtIds[$i] } else { Get-SmtSetIdForCore -core $c -smtSets $smtSets }
                         Reserve-Core $c ([ref]$usedCores) ([ref]$usedSmtSets) $sid
                     }
+                }
+            }
+
+            if (-not $script:CLIMode) {
+                $secDualChanges = [System.Collections.Generic.List[object]]::new()
+                foreach ($dev in $deviceList) {
+                    if (Test-DeviceTweakerStorageDevice $dev) { continue }
+                    $afterStr = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
+                        "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI=On (preserve limit), Pri=High"
+                    } elseif ($dev.Category -eq 'Network') {
+                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($($script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI=On (preserve limit), Pri=Normal' } else { '' })
+                    } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
+                        "CCD$($ccdSelection.DeviceCCD) audio core (MSI/Pri untouched for stability)"
+                    } else {
+                        $pLabel = if ((Get-ExovanceRecommendedPriority -Device $dev) -eq 3) { 'High' } else { 'Normal' }
+                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core, MSI=On (preserve limit), Pri=$pLabel"
+                    }
+                    $secDualChanges.Add([pscustomobject]@{
+                        Device = [string]$dev.DisplayName
+                        Role = if ($dev.Role) { "$($dev.Category)/$($dev.Role)" } else { [string]$dev.Category }
+                        Before = 'Current registry'
+                        After = $afterStr
+                        Severity = 'Info'
+                    })
+                }
+                if ($reservedCpuSetsPlan.ShouldApply) {
+                    $secDualChanges.Add([pscustomobject]@{
+                        Device = 'System ReservedCpuSets'; Role = 'Kernel'; Before = 'Current'; After = ("Reserve CPU " + ($reservedCpuSetsPlan.ReservedCores -join ',')); Severity = 'Warning'
+                    })
+                }
+                if ($secDualChanges.Count -gt 0) {
+                    $okSecDual = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Dual-CCD) - Plan Preview' -Summary ("Preferred CCD$($ccdSelection.PreferredCCD) stays clean for games. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secDualChanges -Warnings @() -Owner $form
+                    if (-not $okSecDual) {
+                        Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
+                        return
+                    }
+                }
+            }
+
+            if ($reservedCpuSetsPlan.ShouldApply) {
+                $reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
+                if ($reservedCpuSetsResult -and (-not $reservedCpuSetsResult.Success)) {
+                    Add-ExovanceWriteFailure ("ReservedCpuSets write failed: " + $reservedCpuSetsResult.Error)
                 }
             }
 
@@ -48338,57 +49812,43 @@ $btnSecretOpt.Add_Click({
             foreach ($aud in $audioPCI) { [void]$secretDualAudioDevices.Add($aud) }
 
             foreach ($gpu in @($gpus)) {
-                Assign-GPUDeviceSecret $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
+                Assign-GPUDeviceSecret $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
             }
             foreach ($usb in $secretDualControllerUsb) {
-                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($usb in $secretDualMouseUsb) {
-                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($usb in $secretDualKeyboardUsb) {
-                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($nic in $nics) {
-                Assign-NICDeviceSecret $nic ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-NICDeviceSecret $nic ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
             }
             foreach ($dev in $secretDualAudioDevices) {
                 if ($dev.Category -eq 'USB') {
-                    Assign-USBDeviceSecret $dev ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                    Assign-USBDeviceSecret $dev ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
                 } else {
-                    Assign-AudioPCIDeviceSecret $dev ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
+                    Assign-AudioPCIDeviceSecret $dev ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$weakOccupiedCores) -preferBest $true
                 }
             }
             foreach ($usb in $secretDualOtherUsb) {
-                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $pCoreIndices $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
+                Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
             }
 
         }
         else {
-
-            $secretECoreIndices = @($eCoreIndices)
-            $secretECoreIndices = @(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $secretECoreIndices)
-
-            $secretGroupDeviceCandidates = [System.Collections.ArrayList]::new()
-            foreach ($usb in $usbs) {
-                if ($assignedMap.ContainsKey($usb)) { continue }
-                [void]$secretGroupDeviceCandidates.Add($usb)
-            }
-            foreach ($nic in $nics) { [void]$secretGroupDeviceCandidates.Add($nic) }
-            foreach ($aud in $audioPCI) {
-                if (-not $assignedMap.ContainsKey($aud)) { [void]$secretGroupDeviceCandidates.Add($aud) }
-            }
-            $secretGroupDevices = @(ConvertTo-DeviceTweakerFastSortedAutoOptDevices $secretGroupDeviceCandidates)
-
-            Write-Host "  SECRET-GROUP DEVICES" -ForegroundColor White
-            Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
-            foreach ($sd in $secretGroupDevices) {
-                Write-Host ("  - {0}" -f $sd.DisplayName)
-            }
-            Write-Host ""
-
-            $secretGroupCore = $null
-            $secretGroupSmtId = $null
+            # Safe Consolidated Low-Footprint Plan:
+            # 1) GPU gets best adjacent non-Core-0 P-core pair.
+            # 2) Mouse/Controller get 1 dedicated non-Core-0 core (P-core if 2K+ Hz & >=4 P-units on Hybrid; else Ring E-core or non-Core-0 P-core).
+            # 3) Low-rate devices (Audio + Keyboard + Other) consolidate onto 1 non-Core-0 core (Ring E-core on Hybrid).
+            # 4) NIC gets a separate Ring E-core (or SMT sibling / next non-Core-0 P-core) to avoid stalling input or audio.
+            $eTiersSecret = Split-ExovanceECoreTiers -ECoreIndices $eCoreIndices
+            $secretRingEPool = [System.Collections.ArrayList]::new()
+            foreach ($ec in @($eTiersSecret.RingE)) { [void]$secretRingEPool.Add([int]$ec) }
+            $secretLpEPool = [System.Collections.ArrayList]::new()
+            foreach ($ec in @($eTiersSecret.LpE)) { [void]$secretLpEPool.Add([int]$ec) }
 
             $physUnits = [System.Collections.ArrayList]::new()
             if ($htEnabled -and $smtSets.Count -gt 0) {
@@ -48421,307 +49881,222 @@ $btnSecretOpt.Add_Click({
                 }
             }
 
-            foreach ($unit in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $physUnits 'Id')) {
-            }
-
             $gpuCoreAssignment = @()
             $gpuPreselectedUnitIds = @{}
-            $gpuSelectedBeforeSecret = $false
-            if ($script:cppcEnabled -and @($gpus).Count -gt 0) {
-                $gpuEligibleBeforeSecret = [System.Collections.ArrayList]::new()
-                foreach ($unit in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $physUnits 'Id')) {
-                    if (@($unit.Cores | Where-Object { [int]$_ -eq 0 }).Count -gt 0) { continue }
-                    if ($usedSmtSets.ContainsKey([int]$unit.Id)) { continue }
-                    $blocked = $false
-                    foreach ($c in @($unit.Cores)) {
-                        if ($usedCores.ContainsKey([int]$c)) { $blocked = $true; break }
-                    }
-                    if (-not $blocked) { [void]$gpuEligibleBeforeSecret.Add($unit) }
-                }
-                $gpuEligibleBeforeSecret = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $gpuEligibleBeforeSecret 'Id')
-                $gpuPairsBeforeSecret = [System.Collections.ArrayList]::new()
-                for ($i = 0; $i -lt ($gpuEligibleBeforeSecret.Count - 1); $i++) {
-                    $u1 = $gpuEligibleBeforeSecret[$i]
-                    $u2 = $gpuEligibleBeforeSecret[$i + 1]
-                    if (([int]$u2.Id - [int]$u1.Id) -ne 1) { continue }
-                    [void]$gpuPairsBeforeSecret.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = ([int]$u1.Rating + [int]$u2.Rating) })
-                }
-                if ($gpuPairsBeforeSecret.Count -gt 0) {
-                    $gpuPairBeforeSecret = @(ConvertTo-DeviceTweakerFastSortedGpuPairs $gpuPairsBeforeSecret -Cppc)[0]
-                    $gpuCoreAssignment = @([int]$gpuPairBeforeSecret.Unit1.PrimaryCore, [int]$gpuPairBeforeSecret.Unit2.PrimaryCore)
-                    $gpuPreselectedUnitIds[[int]$gpuPairBeforeSecret.Unit1.Id] = $true
-                    $gpuPreselectedUnitIds[[int]$gpuPairBeforeSecret.Unit2.Id] = $true
-                    $gpuSelectedBeforeSecret = $true
-                    Write-Host ("[Exovance/Alternate][GPU] CPPC preselected best adjacent GPU cores before Secret-group selection: {0}" -f (Format-SecretDebugList $gpuCoreAssignment)) -ForegroundColor DarkGray
+            if (@($gpus).Count -gt 0) {
+                $gpuRes = Find-GPUCoresSecret -pCoreIndicesParam $pCoreIndices -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
+                if ($gpuRes) {
+                    $gpuCoreAssignment = @($gpuRes.Cores)
+                    foreach ($gid in @($gpuRes.SmtIds)) { $gpuPreselectedUnitIds[[int]$gid] = $true }
                 }
             }
 
-
-
-
-
-            $secretGroupCoreIsECore = $false
-            $secretUnit = $null
-            $secretGroupECoreCandidates = @($secretECoreIndices | Where-Object { (-not $usedCores.ContainsKey([int]$_)) -and (-not ($gpuCoreAssignment -contains [int]$_)) })
-            if ($hasECores -and $secretGroupECoreCandidates.Count -gt 0) {
-                $secretGroupCore = if ($script:cppcEnabled) { [int](Get-BestCoreByCPPC $secretGroupECoreCandidates) } else { [int](@(ConvertTo-DeviceTweakerFastSortedUniqueIntArray $secretGroupECoreCandidates)[0]) }
-                $secretGroupSmtId = $null
-                $secretGroupCoreIsECore = $true
-                Write-Host ("[Exovance/Alternate][ECore] Secret-group core -> best eligible E-core {0}" -f $secretGroupCore) -ForegroundColor DarkGray
+            $availNonZeroUnits = @($physUnits | Where-Object {
+                (-not $gpuPreselectedUnitIds.ContainsKey([int]$_.Id)) -and
+                (-not (@($_.Cores) -contains 0))
+            })
+            if ($availNonZeroUnits.Count -eq 0) {
+                $availNonZeroUnits = @($physUnits | Where-Object { -not $gpuPreselectedUnitIds.ContainsKey([int]$_.Id) })
+            }
+            $availUnitsSorted = if ($script:cppcEnabled) {
+                @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availNonZeroUnits 'Rating')
             } else {
-                $gpuCount = @($gpus).Count
-                $TestSecretCandidate = {
-                    param($candidate)
-                    if ($gpuCount -eq 0 -or $gpuSelectedBeforeSecret) {
-                        return $true
+                @(ConvertTo-DeviceTweakerFastSortedByIntProperty $availNonZeroUnits 'Id')
+            }
+
+            $inputDevices = [System.Collections.ArrayList]::new()
+            $lowRateDevices = [System.Collections.ArrayList]::new()
+            $nicDevicesSecret = [System.Collections.ArrayList]::new()
+            foreach ($usb in $usbs) {
+                $rls = Get-AutoOptRoles $usb
+                if (($rls -contains 'Mouse') -or ($rls -contains 'Controller')) { [void]$inputDevices.Add($usb) }
+                else { [void]$lowRateDevices.Add($usb) }
+            }
+            foreach ($aud in $audioPCI) { [void]$lowRateDevices.Add($aud) }
+            foreach ($nic in $nics)     { [void]$nicDevicesSecret.Add($nic) }
+
+            $hasHighPollInput = $false
+            foreach ($idv in $inputDevices) {
+                if ((Get-ExovanceUsbPollingHz -Device $idv) -ge 2000) { $hasHighPollInput = $true; break }
+            }
+
+            $secConsumedUnits = @{}
+            $takeECore = {
+                if ($secretRingEPool.Count -gt 0) {
+                    $ec = if ($script:cppcEnabled) { [int](Get-BestCoreByCPPC @($secretRingEPool)) } else { [int]$secretRingEPool[0] }
+                    [void]$secretRingEPool.Remove($ec)
+                    return $ec
+                }
+                if ($secretLpEPool.Count -gt 0) {
+                    $ec = [int]$secretLpEPool[0]
+                    [void]$secretLpEPool.Remove($ec)
+                    return $ec
+                }
+                return $null
+            }
+            $takePUnit = {
+                foreach ($u in $availUnitsSorted) {
+                    if (-not $secConsumedUnits.ContainsKey([int]$u.Id)) {
+                        $secConsumedUnits[[int]$u.Id] = $true
+                        return $u
                     }
+                }
+                return $null
+            }
 
+            $secretPlanMap = @{}
+            $inputCore = $null
+            if ($inputDevices.Count -gt 0) {
+                $preferPCoreForInput = ($hasHighPollInput -and $physUnits.Count -ge 4) -or (($secretRingEPool.Count + $secretLpEPool.Count) -eq 0)
+                if ($preferPCoreForInput) {
+                    $iu = & $takePUnit
+                    if ($iu) { $inputCore = [int]$iu.PrimaryCore }
+                }
+                if ($null -eq $inputCore) { $inputCore = & $takeECore }
+                if ($null -eq $inputCore -and $availUnitsSorted.Count -gt 0) { $inputCore = [int]$availUnitsSorted[0].PrimaryCore }
+                if ($null -ne $inputCore) {
+                    foreach ($idv in $inputDevices) { $secretPlanMap[$idv] = @([int]$inputCore) }
+                }
+            }
 
-                    $remaining = @($physUnits | Where-Object {
-                        ([int]$_.Id -ne [int]$candidate.Id) -and
-                        (-not ($_.Cores | Where-Object { [int]$_ -eq 0 }))
+            $lowRateCore = $null
+            $lowRateUnit = $null
+            if ($lowRateDevices.Count -gt 0) {
+                $lowRateCore = & $takeECore
+                if ($null -eq $lowRateCore) {
+                    $lowRateUnit = & $takePUnit
+                    if ($lowRateUnit) { $lowRateCore = [int]$lowRateUnit.PrimaryCore }
+                    elseif ($availUnitsSorted.Count -gt 0) {
+                        $lowRateUnit = $availUnitsSorted[0]
+                        $lowRateCore = if ($htEnabled -and $null -ne $lowRateUnit.SiblingCore) { [int]$lowRateUnit.SiblingCore } else { [int]$lowRateUnit.PrimaryCore }
+                    }
+                }
+                if ($null -ne $lowRateCore) {
+                    foreach ($ldv in $lowRateDevices) { $secretPlanMap[$ldv] = @([int]$lowRateCore) }
+                }
+            }
+
+            $nicCore = $null
+            if ($nicDevicesSecret.Count -gt 0) {
+                $nicCore = & $takeECore
+                if ($null -eq $nicCore) {
+                    if ($htEnabled -and $null -ne $lowRateUnit -and $null -ne $lowRateUnit.SiblingCore) {
+                        $nicCore = [int]$lowRateUnit.SiblingCore
+                    } else {
+                        $nu = & $takePUnit
+                        if ($nu) { $nicCore = [int]$nu.PrimaryCore }
+                        elseif ($null -ne $lowRateCore) { $nicCore = [int]$lowRateCore }
+                        elseif ($availUnitsSorted.Count -gt 0) { $nicCore = [int]$availUnitsSorted[0].PrimaryCore }
+                    }
+                }
+                if ($null -ne $nicCore) {
+                    foreach ($ndv in $nicDevicesSecret) { $secretPlanMap[$ndv] = @([int]$nicCore) }
+                }
+            }
+
+            if (-not $script:CLIMode) {
+                $secPreviewChanges = [System.Collections.Generic.List[object]]::new()
+                $secPreviewWarnings = [System.Collections.Generic.List[string]]::new()
+                foreach ($gpu in @($gpus)) {
+                    $afterText = if ($gpuCoreAssignment.Count -ge 2) {
+                        "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI=On (preserve limit), Pri=High"
+                    } else { 'No adjacent GPU pair found (cleared to Default)' }
+                    $secPreviewChanges.Add([pscustomobject]@{
+                        Device = [string]$gpu.DisplayName; Role = 'PCI/GPU'; Before = 'Current registry'; After = $afterText; Severity = 'Info'
                     })
-                    $remaining = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $remaining 'Id')
-
-                    if ($remaining.Count -lt 2) {
-                        return $false
-                    }
-
-                    for ($i = 0; $i -lt $remaining.Count - 1; $i++) {
-                        $left = $remaining[$i]
-                        $right = $remaining[$i + 1]
-                        $gap = [int]$right.Id - [int]$left.Id
-                        if ($gap -eq 1) {
-                            return $true
-                        }
-                    }
-
-                    return $false
                 }
-
-                $secretCandidateUnits = @($physUnits)
-                if ($gpuPreselectedUnitIds.Count -gt 0) {
-                    $secretCandidateUnits = @($secretCandidateUnits | Where-Object { -not $gpuPreselectedUnitIds.ContainsKey([int]$_.Id) })
-                }
-                $secretCandidateUnits = @($secretCandidateUnits | Where-Object {
-                    $candidateBlocked = $false
-                    if ($usedSmtSets.ContainsKey([int]$_.Id)) { $candidateBlocked = $true }
-                    foreach ($candidateCore in @($_.Cores)) {
-                        if ($usedCores.ContainsKey([int]$candidateCore) -or ($gpuCoreAssignment -contains [int]$candidateCore)) { $candidateBlocked = $true; break }
-                    }
-                    -not $candidateBlocked
-                })
-                if ($secretCandidateUnits.Count -eq 0) {
-                    $secretCandidateUnits = if ($gpuPreselectedUnitIds.Count -gt 0) { @($physUnits | Where-Object { -not $gpuPreselectedUnitIds.ContainsKey([int]$_.Id) }) } else { @($physUnits) }
-                }
-
-                if ($script:cppcEnabled) {
-                    $sortedBest = @(ConvertTo-DeviceTweakerFastSortedByIntProperty (ConvertTo-DeviceTweakerFastSortedByIntProperty $secretCandidateUnits 'Id') 'Rating' -Descending)
-                    foreach ($candidate in $sortedBest) {
-                        $candidateOk = (& $TestSecretCandidate $candidate)
-                        if ($candidateOk) { $secretUnit = $candidate; break }
-                    }
-                    if (-not $secretUnit -and $sortedBest.Count -gt 0) {
-                        $secretUnit = $sortedBest[0]
-                    }
-                } else {
-                    $core0Unit = Get-DeviceTweakerFastFirstWhere $secretCandidateUnits { param($x) @($x.Cores) -contains 0 }
-                    if ((-not $script:IsDualCCDCpu) -and (-not $hasECores) -and (-not $script:cppcEnabled) -and $core0Unit) {
-                        $secretUnit = $core0Unit
-                    } elseif ($core0Unit -and (& $TestSecretCandidate $core0Unit)) {
-                        $secretUnit = $core0Unit
+                foreach ($kv in $secretPlanMap.GetEnumerator()) {
+                    $d = $kv.Key; $cs = @($kv.Value)
+                    $cText = if ($cs.Count -gt 0) { "CPU $($cs -join ',')" } else { '(none)' }
+                    $tierTag = if ($cs.Count -gt 0 -and ($eCoreIndices -contains [int]$cs[0])) { ' [E-core]' } else { ' [P-core]' }
+                    $extra = if ($d.Category -eq 'Network') {
+                        " ($($script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI=On (preserve limit), Pri=Normal' } else { '' })
+                    } elseif (Test-ExovanceProtectedPciAudio -Device $d) {
+                        ' (MSI/Pri untouched for stability)'
                     } else {
-                        foreach ($candidate in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $secretCandidateUnits 'Id')) {
-                            if (& $TestSecretCandidate $candidate) { $secretUnit = $candidate; break }
-                        }
-                        if (-not $secretUnit) {
-                            $secretUnit = if ($core0Unit) { $core0Unit } elseif ($secretCandidateUnits.Count -gt 0) { $secretCandidateUnits[0] } else { $physUnits[0] }
-                        }
+                        $pLabel = if ((Get-ExovanceRecommendedPriority -Device $d) -eq 3) { 'High' } else { 'Normal' }
+                        ", MSI=On (preserve limit), Pri=$pLabel"
                     }
+                    $sev = if ($cs -contains 0) { $secPreviewWarnings.Add("$($d.DisplayName) uses Core 0"); 'Warning' } else { 'Info' }
+                    $secPreviewChanges.Add([pscustomobject]@{
+                        Device = [string]$d.DisplayName
+                        Role = if ($d.Role) { "$($d.Category)/$($d.Role)" } else { [string]$d.Category }
+                        Before = 'Current registry'
+                        After = ($cText + $tierTag + $extra)
+                        Severity = $sev
+                    })
                 }
-
-                if ($secretUnit) {
-                    $secretGroupCore = [int]$secretUnit.PrimaryCore
-                    $secretGroupSmtId = if ($htEnabled) { Get-SmtSetIdForCore -core $secretGroupCore -smtSets $smtSets } else { $null }
+                if ($reservedCpuSetsPlan.ShouldApply) {
+                    $secPreviewChanges.Add([pscustomobject]@{
+                        Device = 'System ReservedCpuSets'; Role = 'Kernel'; Before = 'Current'; After = ("Reserve CPU " + ($reservedCpuSetsPlan.ReservedCores -join ',')); Severity = 'Warning'
+                    })
+                }
+                if ($secPreviewChanges.Count -gt 0) {
+                    $okSec = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Consolidated) - Plan Preview' -Summary ("Minimal-footprint layout: GPU pair + dedicated Input core + consolidated Background/Audio core + separate NIC core, all avoiding Core 0. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secPreviewChanges -Warnings @($secPreviewWarnings | Select-Object -Unique) -Owner $form
+                    if (-not $okSec) {
+                        Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
+                        return
+                    }
                 }
             }
 
-            if ($null -ne $secretGroupCore) {
+            if ($reservedCpuSetsPlan.ShouldApply) {
+                $reservedCpuSetsResult = Set-ReservedCpuSetsFromCoreList -Cores $reservedCpuSetsPlan.ReservedCores -LogicalCount $logicalCount -Reason $reservedCpuSetsPlan.Reason
+                if ($reservedCpuSetsResult -and (-not $reservedCpuSetsResult.Success)) {
+                    Add-ExovanceWriteFailure ("ReservedCpuSets write failed: " + $reservedCpuSetsResult.Error)
+                }
+            }
+
+            foreach ($kv in $secretPlanMap.GetEnumerator()) {
+                $sd = $kv.Key
+                $sc = @($kv.Value)
+                if ((Test-DeviceTweakerStorageDevice $sd) -or $sc.Count -eq 0) {
+                    $assignedMap[$sd] = @()
+                    continue
+                }
+                $secretGroupCore = [int]$sc[0]
+                $secretGroupSmtId = if ($htEnabled) { Get-SmtSetIdForCore -core $secretGroupCore -smtSets $smtSets } else { $null }
                 Reserve-Core $secretGroupCore ([ref]$usedCores) ([ref]$usedSmtSets) $secretGroupSmtId
-
                 $secretMask = "{0:X16}" -f ([uint64]([uint64]1 -shl $secretGroupCore))
-                foreach ($sd in $secretGroupDevices) {
-                    if (Test-DeviceTweakerStorageDevice $sd) {
-                        $assignedMap[$sd] = @()
-                        continue
-                    }
-                    $assignedMap[$sd] = @($secretGroupCore)
-                    if ($sd.Category -eq 'Network') {
-                        if ($sd.Role -eq 'NDIS') {
-                            try {
-                                $ndisMode = $script:secretNdisAffinityMode
-                                if ($ndisMode -eq 'RSS' -or $ndisMode -eq 'BOTH') {
-                                    $null = Set-ExovanceRssConfiguration -RegistryPath $sd.RegistryPath -BaseProcessor $secretGroupCore -QueueCount 1
-                                }
-                                if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                                    $irqTp = if ($sd.ConfigPath) { $sd.ConfigPath } else { $sd.RegistryPath }
-                                    Set-DeviceAffinity $irqTp ("0x" + $secretMask) | Out-Null
-                                }
-                            } catch { Write-Host "[Exovance/Alternate][NIC] NDIS write fail: $_" -ForegroundColor Yellow }
-                        } else {
-                            $targetRegistryPath = Get-NetworkAdapterAffinityRegistryPath $sd
-                            Set-DeviceAffinity $targetRegistryPath ("0x" + $secretMask) | Out-Null
-                        }
+                $assignedMap[$sd] = @($secretGroupCore)
+
+                if ($sd.Category -eq 'Network') {
+                    if ($sd.Role -eq 'NDIS') {
+                        try {
+                            $ndisMode = $script:secretNdisAffinityMode
+                            if ($ndisMode -eq 'RSS' -or $ndisMode -eq 'BOTH') {
+                                $null = Set-ExovanceRssConfiguration -RegistryPath $sd.RegistryPath -BaseProcessor $secretGroupCore -QueueCount 1
+                            }
+                            if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
+                                $irqTp = if ($sd.ConfigPath) { $sd.ConfigPath } else { $sd.RegistryPath }
+                                Set-DeviceAffinity $irqTp ("0x" + $secretMask) | Out-Null
+                            }
+                        } catch { Write-Host "[Exovance/Alternate][NIC] NDIS write fail: $_" -ForegroundColor Yellow }
                     } else {
-                        Set-DeviceAffinity $sd.RegistryPath ("0x" + $secretMask) | Out-Null
+                        $targetRegistryPath = Get-NetworkAdapterAffinityRegistryPath $sd
+                        Set-DeviceAffinity $targetRegistryPath ("0x" + $secretMask) | Out-Null
                     }
-                }
-                $occupiedCores += @($secretGroupCore)
-                if (-not $usedCores.ContainsKey([int]$secretGroupCore)) {
-                    Write-Host ("[Exovance/Alternate][ASSERT] Secret-group core {0} was not present in usedCores immediately after Reserve-Core; forcing reservation." -f [int]$secretGroupCore) -ForegroundColor Red
-                    $usedCores[[int]$secretGroupCore] = $true
-                }
-                if ($null -ne $secretGroupSmtId -and -not $usedSmtSets.ContainsKey([int]$secretGroupSmtId)) {
-                    Write-Host ("[Exovance/Alternate][ASSERT] Secret-group SMT set {0} was not present in usedSmtSets immediately after Reserve-Core; forcing reservation." -f [int]$secretGroupSmtId) -ForegroundColor Red
-                    $usedSmtSets[[int]$secretGroupSmtId] = $true
-                }
-            }
-
-
-            $eligibleGpuUnits = [System.Collections.ArrayList]::new()
-            foreach ($unit in @(ConvertTo-DeviceTweakerFastSortedByIntProperty $physUnits 'Id')) {
-                $reasons = [System.Collections.ArrayList]::new()
-                if (@($unit.Cores | Where-Object { [int]$_ -eq 0 }).Count -gt 0) {
-                    Add-SecretReason $reasons 'contains logical core 0, which is excluded from GPU Secret planning'
-                }
-                if ($null -ne $secretGroupCore -and @($unit.Cores | Where-Object { [int]$_ -eq [int]$secretGroupCore }).Count -gt 0) {
-                    Add-SecretReason $reasons ("contains Secret-group logical core {0}" -f [int]$secretGroupCore)
-                }
-                if ($null -ne $secretGroupSmtId -and [int]$unit.Id -eq [int]$secretGroupSmtId) {
-                    Add-SecretReason $reasons ("is the Secret-group SMT set #{0}" -f [int]$secretGroupSmtId)
-                }
-                if ($usedSmtSets.ContainsKey([int]$unit.Id)) {
-                    Add-SecretReason $reasons ("SMT set #{0} already reserved" -f [int]$unit.Id)
-                }
-                foreach ($c in @($unit.Cores)) {
-                    if ($usedCores.ContainsKey([int]$c)) {
-                        Add-SecretReason $reasons ("logical core {0} already reserved" -f [int]$c)
-                    }
-                }
-                if ($script:cppcEnabled -and $secretUnit -and [int]$unit.Rating -le [int]$secretUnit.Rating) {
-                    Add-SecretReason $reasons ("CPPC rating {0} is not better than Secret-group rating {1}" -f [int]$unit.Rating, [int]$secretUnit.Rating)
-                }
-
-                if ($reasons.Count -eq 0) {
-                    [void]$eligibleGpuUnits.Add($unit)
+                    $weakOccupiedCores += @($secretGroupCore)
                 } else {
-                }
-            }
-
-            $sortedRemaining = @(ConvertTo-DeviceTweakerFastSortedByIntProperty $eligibleGpuUnits 'Id')
-
-            $adjacentPairs = [System.Collections.ArrayList]::new()
-            if ($sortedRemaining.Count -lt 2) {
-            }
-            for ($i = 0; $i -lt $sortedRemaining.Count - 1; $i++) {
-                $u1 = $sortedRemaining[$i]
-                $u2 = $sortedRemaining[$i + 1]
-                $pairReasons = [System.Collections.ArrayList]::new()
-                $gap = [int]$u2.Id - [int]$u1.Id
-                if ($gap -ne 1) { Add-SecretReason $pairReasons ("not adjacent physical units; id gap={0}" -f $gap) }
-
-                foreach ($u in @($u1, $u2)) {
-                    if ($usedSmtSets.ContainsKey([int]$u.Id)) { Add-SecretReason $pairReasons ("Unit#{0} SMT set already reserved" -f [int]$u.Id) }
-                    foreach ($c in @($u.Cores)) {
-                        if ([int]$c -eq 0) { Add-SecretReason $pairReasons ("Unit#{0} includes core0" -f [int]$u.Id) }
-                        if ($null -ne $secretGroupCore -and [int]$c -eq [int]$secretGroupCore) { Add-SecretReason $pairReasons ("Unit#{0} includes Secret-group core {1}" -f [int]$u.Id, [int]$secretGroupCore) }
-                        if ($usedCores.ContainsKey([int]$c)) { Add-SecretReason $pairReasons ("Unit#{0} includes reserved logical core {1}" -f [int]$u.Id, [int]$c) }
-                    }
-                    if ($script:cppcEnabled -and $secretUnit -and [int]$u.Rating -le [int]$secretUnit.Rating) {
-                        Add-SecretReason $pairReasons ("Unit#{0} rating {1} is not better than Secret-group rating {2}" -f [int]$u.Id, [int]$u.Rating, [int]$secretUnit.Rating)
-                    }
-                }
-
-                $combinedRating = [int]$u1.Rating + [int]$u2.Rating
-                if ($pairReasons.Count -eq 0) {
-                    [void]$adjacentPairs.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = $combinedRating })
-                } else {
-                }
-            }
-
-            if ($null -eq $gpuCoreAssignment) { $gpuCoreAssignment = @() }
-            if ($gpuCoreAssignment.Count -lt 2 -and @($gpus).Count -gt 0 -and $adjacentPairs.Count -gt 0) {
-                $gpuPlan = $null
-                if ($script:cppcEnabled) {
-                    $sortedPairs = @(ConvertTo-DeviceTweakerFastSortedGpuPairs $adjacentPairs -Cppc)
-                } else {
-                    $sortedPairs = @(ConvertTo-DeviceTweakerFastSortedGpuPairs $adjacentPairs)
-                }
-
-                foreach ($pair in $sortedPairs) {
-                    $pairCores = @([int]$pair.Unit1.PrimaryCore, [int]$pair.Unit2.PrimaryCore)
-                    $validationReasons = [System.Collections.ArrayList]::new()
-                    foreach ($pc in $pairCores) {
-                        if ([int]$pc -eq 0) { Add-SecretReason $validationReasons 'contains logical core 0' }
-                        if ($null -ne $secretGroupCore -and [int]$pc -eq [int]$secretGroupCore) { Add-SecretReason $validationReasons ("contains Secret-group core {0}" -f [int]$secretGroupCore) }
-                        if ($usedCores.ContainsKey([int]$pc)) { Add-SecretReason $validationReasons ("contains already reserved core {0}" -f [int]$pc) }
-                    }
-                    foreach ($sid in @([int]$pair.Unit1.Id, [int]$pair.Unit2.Id)) {
-                        if ($null -ne $secretGroupSmtId -and [int]$sid -eq [int]$secretGroupSmtId) { Add-SecretReason $validationReasons ("contains Secret-group SMT set {0}" -f [int]$secretGroupSmtId) }
-                        if ($usedSmtSets.ContainsKey([int]$sid)) { Add-SecretReason $validationReasons ("contains already reserved SMT set {0}" -f [int]$sid) }
-                    }
-                    if ($validationReasons.Count -eq 0) {
-                        $gpuPlan = $pair
-                        break
+                    Set-DeviceAffinity $sd.RegistryPath ("0x" + $secretMask) | Out-Null
+                    $sdRoles = Get-AutoOptRoles $sd
+                    if (($sdRoles -contains 'Mouse') -or ($sdRoles -contains 'Controller')) {
+                        $occupiedCores += @($secretGroupCore)
                     } else {
+                        $weakOccupiedCores += @($secretGroupCore)
                     }
-                }
-                if ($gpuPlan) {
-                    $gpuCoreAssignment = @([int]$gpuPlan.Unit1.PrimaryCore, [int]$gpuPlan.Unit2.PrimaryCore)
-                }
-            } elseif (@($gpus).Count -gt 0) {
-            }
-
-            if ($gpuCoreAssignment.Count -ge 2) {
-                $finalGpuProblems = [System.Collections.ArrayList]::new()
-                foreach ($gc in $gpuCoreAssignment) {
-                    if ([int]$gc -eq 0) { Add-SecretReason $finalGpuProblems 'final GPU assignment contains logical core 0' }
-                    if ($null -ne $secretGroupCore -and [int]$gc -eq [int]$secretGroupCore) { Add-SecretReason $finalGpuProblems ("final GPU assignment collides with Secret-group core {0}" -f [int]$secretGroupCore) }
-                    if ($usedCores.ContainsKey([int]$gc)) { Add-SecretReason $finalGpuProblems ("final GPU assignment collides with already reserved core {0}" -f [int]$gc) }
-                    $gcSmt = Get-SmtSetIdForCore -core $gc -smtSets $smtSets
-                    if ($null -ne $secretGroupSmtId -and $null -ne $gcSmt -and [int]$gcSmt -eq [int]$secretGroupSmtId) { Add-SecretReason $finalGpuProblems ("final GPU assignment shares Secret-group SMT set {0}" -f [int]$secretGroupSmtId) }
-                    if ($null -ne $gcSmt -and $usedSmtSets.ContainsKey([int]$gcSmt)) { Add-SecretReason $finalGpuProblems ("final GPU assignment collides with reserved SMT set {0}" -f [int]$gcSmt) }
-                }
-                if ($finalGpuProblems.Count -gt 0) {
-                    Write-Host ("[Exovance/Alternate][GPU] BLOCKED invalid GPU assignment [{0}]: {1}" -f (Format-SecretDebugList $gpuCoreAssignment), (Format-SecretReasons $finalGpuProblems)) -ForegroundColor Red
-                    $gpuCoreAssignment = @()
-                } else {
                 }
             }
 
             if (@($gpus).Count -gt 0) {
                 if ($gpuCoreAssignment.Count -ge 2) {
-                    $preWriteProblems = [System.Collections.ArrayList]::new()
-                    foreach ($gc in @($gpuCoreAssignment)) {
-                        if ($null -ne $secretGroupCore -and [int]$gc -eq [int]$secretGroupCore) { Add-SecretReason $preWriteProblems ("pre-write collision with Secret-group core {0}" -f [int]$secretGroupCore) }
-                        $gcSmtCheck = Get-SmtSetIdForCore -core $gc -smtSets $smtSets
-                        if ($null -ne $secretGroupSmtId -and $null -ne $gcSmtCheck -and [int]$gcSmtCheck -eq [int]$secretGroupSmtId) { Add-SecretReason $preWriteProblems ("pre-write collision with Secret-group SMT set {0}" -f [int]$secretGroupSmtId) }
-                    }
-                    if ($preWriteProblems.Count -gt 0) {
-                        Write-Host ("[Exovance/Alternate][GPU][FATAL-BLOCK] Refusing to write invalid GPU cores [{0}]: {1}" -f (Format-SecretDebugList $gpuCoreAssignment), (Format-SecretReasons $preWriteProblems)) -ForegroundColor Red
-                        foreach ($gpu in @($gpus)) {
-                            $assignedMap[$gpu] = @()
-                            $clearGpuOk = Clear-DeviceAffinity $gpu.RegistryPath
-                            Write-Host ("[Exovance/Alternate][GPU][CLEAR-AFTER-FATAL] RegistryPath={0} result={1}" -f (Format-RegistryPathForDisplay $gpu.RegistryPath), $clearGpuOk) -ForegroundColor Red
-                        }
-                    } else {
                     foreach ($gpu in @($gpus)) {
                         $assignedMap[$gpu] = $gpuCoreAssignment
                         $maskInt = [uint64]0
                         foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
                         $hexMask = "{0:X16}" -f $maskInt
                         $setGpuOk = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                        if (-not $setGpuOk) { Write-Host "[Exovance/Alternate][GPU][WRITE] ERROR: Set-DeviceAffinity returned false; registry may still show an old/stale GPU affinity." -ForegroundColor Red }
+                        if (-not $setGpuOk) { Write-Host "[Exovance/Alternate][GPU][WRITE] ERROR: Set-DeviceAffinity returned false." -ForegroundColor Red }
                         $occupiedCores += $gpuCoreAssignment
                         foreach ($c in $gpuCoreAssignment) {
                             $usedCores[[int]$c] = $true
@@ -48729,17 +50104,14 @@ $btnSecretOpt.Add_Click({
                             if ($sid -ne $null) { $usedSmtSets[[int]$sid] = $true }
                         }
                     }
-                    }
                 } else {
-                    Write-Host "[Exovance/Alternate][GPU] WARNING - no valid adjacent GPU pair found; clearing stale GPU affinity so old masks cannot masquerade as new Secret-Opt output." -ForegroundColor Yellow
+                    Write-Host "[Exovance/Alternate][GPU] WARNING - no valid adjacent GPU pair found; clearing stale GPU affinity." -ForegroundColor Yellow
                     foreach ($gpu in @($gpus)) {
                         $assignedMap[$gpu] = @()
-                        $clearGpuOk = Clear-DeviceAffinity $gpu.RegistryPath
-                        Write-Host ("[Exovance/Alternate][GPU][CLEAR] RegistryPath={0} result={1}" -f (Format-RegistryPathForDisplay $gpu.RegistryPath), $clearGpuOk) -ForegroundColor Yellow
+                        [void](Clear-DeviceAffinity $gpu.RegistryPath)
                     }
                 }
             }
-
         }
 
         $policyNames = @{
@@ -48752,36 +50124,8 @@ $btnSecretOpt.Add_Click({
         }
 
         foreach ($dev in $deviceList) {
-            $msiPath = if ($dev.Category -eq "Network") { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
-            if ($dev.Category -eq "Network") {
-                if ($dev.Role -eq "NDIS") {
-                    $ndisMode = $script:secretNdisAffinityMode
-                    if ($ndisMode -eq 'IRQ' -or $ndisMode -eq 'BOTH') {
-                        $irqPolicyPath = if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-                        Set-DevicePolicy $irqPolicyPath 4 | Out-Null
-                    }
-                    if ($applyNdisMsi) {
-                        Set-DeviceMSI $msiPath 1 "" | Out-Null
-                        Set-DevicePriority $msiPath 3 | Out-Null
-                    }
-                } elseif ($dev.Role -eq "NetAdapterCx") {
-                    $policyPath = Get-NetworkAdapterAffinityRegistryPath $dev
-                    Set-DevicePolicy $policyPath 4 | Out-Null
-                    if ($applyNdisMsi) {
-                        $netCxMsiPath = Get-NetworkAdapterMSIRegistryPath $dev
-                        Set-DeviceMSI $netCxMsiPath 1 "" | Out-Null
-                        Set-DevicePriority $netCxMsiPath 3 | Out-Null
-                    }
-                }
-                continue
-            }
-            if (Test-DeviceTweakerStorageDevice $dev) {
-                Set-DeviceMSI $msiPath 1 "" | Out-Null
-                Set-DevicePriority $msiPath 3 | Out-Null
-                continue
-            }
-            Set-DeviceMSI $msiPath 1 "" | Out-Null
-            Set-DevicePriority $msiPath 3 | Out-Null
+            $devAssigned = if ($assignedMap.ContainsKey($dev)) { @($assignedMap[$dev]) } else { @() }
+            Invoke-ExovanceSafeMsiAndPriority -Device $dev -ApplyNdisMsi $applyNdisMsi -NdisMode $script:secretNdisAffinityMode -AssignedCores $devAssigned
         }
 
         if (@($gpus).Count -eq 0) {
@@ -63825,6 +65169,10 @@ if ($script:CLIMode) {
     function Show-DarkMessageBox {
         param([string]$Message, [string]$Title, $Buttons, $Icon)
         try { Write-ExovanceDialogLog -Icon $Icon -Title $Title -Message $Message } catch { }
+        if ($Title -eq 'Alternate Plan' -and $Buttons -eq 'YesNo') {
+            Write-Host "[CLI] $Title - Confirm Alternate Plan? -> Yes" -ForegroundColor DarkGray
+            return [System.Windows.Forms.DialogResult]::Yes
+        }
         if ($Message -match 'backup.*before') {
             $answer = if ($script:CLIBackup) { 'Yes' } else { 'No' }
             Write-Host "[CLI] $Title - Backup? -> $answer" -ForegroundColor DarkGray
@@ -63846,22 +65194,29 @@ if ($script:CLIMode) {
     Invoke-DeviceTweakerDeferredMechanicalDiscoveryAuditLog
     Update-ExovanceDeviceLogSnapshot -Devices $deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Discovery
 
+    $cliExitCode = 0
+    $cliOnClickMethod = [System.Windows.Forms.Control].GetMethod('OnClick', [System.Reflection.BindingFlags]'Instance,NonPublic')
     try {
         if ($AutoOptimize) {
             Write-Host '[CLI] Triggering Auto-Optimization...' -ForegroundColor Cyan
-            $btnAutoOpt.PerformClick()
+            $null = $cliOnClickMethod.Invoke($btnAutoOpt, @([System.EventArgs]::Empty))
         }
         elseif ($SecretOptimize) {
             Write-Host '[CLI] Triggering Alternate Plan...' -ForegroundColor Magenta
-            $btnSecretOpt.PerformClick()
+            $null = $cliOnClickMethod.Invoke($btnSecretOpt, @([System.EventArgs]::Empty))
         }
-        Write-Host ''
-        Write-Host '[CLI] Done. Exiting.' -ForegroundColor Green
+        if ($script:ExovanceUiState -eq 'Error' -or ($null -ne $script:ExovanceWriteFailures -and $script:ExovanceWriteFailures.Count -gt 0)) {
+            $cliExitCode = 1
+            Write-Host '[CLI] Completed with errors. Review logs.' -ForegroundColor Red
+        } else {
+            Write-Host ''
+            Write-Host '[CLI] Done. Exiting.' -ForegroundColor Green
+        }
     }
     catch {
         Write-ExovanceLogEvent -Level Error -Code CliFatal -Stage Runtime -Message $_.Exception.ToString()
         Write-Host "[CLI] FATAL: $_" -ForegroundColor Red
-        exit 1
+        $cliExitCode = 1
     }
     finally {
         $script:uiShuttingDown = $true
@@ -63874,7 +65229,7 @@ if ($script:CLIMode) {
         Close-ExovanceLogSession
         if ($form -and -not $form.IsDisposed) { $form.Dispose() }
     }
-    exit 0
+    exit $cliExitCode
 }
 
 Start-DeviceTweakerStartupFirstPaintGate

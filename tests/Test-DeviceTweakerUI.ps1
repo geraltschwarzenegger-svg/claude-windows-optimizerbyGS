@@ -80,5 +80,12 @@ Test-Case 'native RSS preview matches backend on SMT, heterogeneous maps and hig
     Assert-True (([ExovanceRssTopology]::GetProcessors(1,3,8) -join ',') -eq '1,2,3') 'Golden heterogeneous case failed.'
     Assert-True ([ExovanceRssTopology]::GetMask(7,2,8) -eq 0) 'Overflow wraps to CPU zero.'
 }
+Test-Case 'semantic palette tokens for Info, Warning, Danger and Locked states are readable' {
+    Assert-True ((Contrast ([ExovancePalette]::Info) ([ExovancePalette]::Card)) -ge 4.5) 'Info badge contrast too low.'
+    Assert-True ((Contrast ([ExovancePalette]::Warning) ([ExovancePalette]::Card)) -ge 4.5) 'Warning text contrast too low.'
+    Assert-True ((Contrast ([ExovancePalette]::Error) ([ExovancePalette]::Card)) -ge 4.5) 'Error text contrast too low.'
+    Assert-True ((Contrast ([ExovancePalette]::LockedText) ([ExovancePalette]::LockedFill)) -ge 3.0) 'Locked CPU cell contrast too low.'
+    Assert-True (([ExovancePalette]::ScrollThumbHover).ToArgb() -ne ([ExovancePalette]::ScrollThumb).ToArgb()) 'Scrollbar hover state is indistinct.'
+}
 Write-Host ('Exovance UI checks: {0} passed. No window or hardware settings were started.' -f $script:Passed)
 exit 0

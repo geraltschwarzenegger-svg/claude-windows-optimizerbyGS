@@ -282,6 +282,91 @@ Test-Case 'branding, companion separation and full RSS backup are wired into the
     $calls=@($app.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Set-ExovanceRssConfiguration'},$true))
     Assert-True ($calls.Count -eq 5) 'Manual/Auto/Alternate RSS branches not centralized.'
     Assert-True (-not ($source -match '(?<!\])\b1 -shl \$(?:assignmentCore|coreIndex|secretGroupCore|ecore|core|c)\b')) 'Int32 logical-processor shift remains.'
+    Assert-True (-not $source.Contains('non-CPPC/non-E-core/single-CCD role priority')) 'Removed Core 0 forced-assignment block reappeared.'
+    Assert-True ($source.Contains('-PreserveMessageLimit')) 'Safe MSI message-limit preservation missing.'
+    Assert-True ($source.Contains('Show-ExovancePlanPreviewDialog') -and $source.Contains('Show-ExovanceCoreMapDialog')) 'Plan Preview or Core Map missing.'
+    Assert-True ($source.Contains('Invoke-ExovanceResetToWindowsDefaults')) 'Reset to Windows Defaults missing.'
+}
+Test-Case 'MSI message limit validator accepts valid bounds and rejects malformed values' {
+    $r0 = Resolve-ExovanceMsiLimit ''
+    Assert-True ($r0.Valid -and $null -eq $r0.Value) 'Empty limit should mean Unlimited.'
+    $rU = Resolve-ExovanceMsiLimit 'Unlimited'
+    Assert-True ($rU.Valid -and $null -eq $rU.Value) 'Unlimited text should map to null.'
+    $rZ = Resolve-ExovanceMsiLimit '0'
+    Assert-True ($rZ.Valid -and $null -eq $rZ.Value) 'Zero should map to null (Unlimited).'
+    $r16 = Resolve-ExovanceMsiLimit '16'
+    Assert-True ($r16.Valid -and $r16.Value -eq 16) 'Valid limit 16 rejected.'
+    $rMax = Resolve-ExovanceMsiLimit '2048'
+    Assert-True ($rMax.Valid -and $rMax.Value -eq 2048) 'Valid limit 2048 rejected.'
+    foreach ($bad in @('abc', '-5', '2049', '99999', '16.5')) {
+        $rb = Resolve-ExovanceMsiLimit $bad
+        Assert-True (-not $rb.Valid) ("Invalid MSI limit '$bad' was accepted.")
+    }
+}
+Test-Case 'affinity mask CPU decoder and policy display names cover 64-bit masks' {
+    $cpus = @(Get-ExovanceAffinityCpuList -HexMask '0x8000000000000005' -LogicalCount 64)
+    Assert-True (($cpus -join ',') -eq '0,2,63') ('Unexpected 64-bit CPU decode: ' + ($cpus -join ','))
+    $numCpus = @(Get-ExovanceAffinityCpuList -MaskValue 16 -LogicalCount 64)
+    Assert-True (($numCpus -join ',') -eq '4') ('Numeric mask 16 should decode to CPU 4, got: ' + ($numCpus -join ','))
+    Assert-True ((Get-ExovancePolicyDisplayName 0) -eq 'MachineDefault (0)') 'Policy 0 label wrong.'
+    Assert-True ((Get-ExovancePolicyDisplayName 4) -eq 'SpecCPU (4)') 'Policy 4 label wrong.'
+    Assert-True ((Get-ExovancePolicyDisplayName '') -eq 'Default') 'Empty policy should return Default.'
+}
+Test-Case 'USB polling rate detector parses numeric properties as well as 2K/4K/8K and Hz tags' {
+    $fn = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ExovanceUsbPollingHz'}, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    Assert-True ((Get-ExovanceUsbPollingHz ([pscustomobject]@{ DisplayName = 'USB'; MaxMousePollingHz = 4000 })) -eq 4000) 'Numeric polling property failed.'
+    Assert-True ((Get-ExovanceUsbPollingHz ([pscustomobject]@{ DisplayName = 'CPU USB Controller (Roles - Mouse 8K)' })) -eq 8000) '8K tag failed.'
+    Assert-True ((Get-ExovanceUsbPollingHz ([pscustomobject]@{ DisplayName = 'Chipset USB (Mouse 2K / KB 1K)' })) -eq 2000) '2K/1K max tag failed.'
+    Assert-True ((Get-ExovanceUsbPollingHz ([pscustomobject]@{ DisplayName = 'USB Mouse 4000Hz' })) -eq 4000) '4000Hz tag failed.'
+}
+Test-Case 'PCI HDA Audio protection covers Audio, AudioGPU and IsHdaController without affecting GPUs' {
+    $fn = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-ExovanceProtectedPciAudio'}, $true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    Assert-True (Test-ExovanceProtectedPciAudio ([pscustomobject]@{ Category = 'PCI'; Role = 'Audio' })) 'PCI Audio not protected.'
+    Assert-True (Test-ExovanceProtectedPciAudio ([pscustomobject]@{ Category = 'PCI'; Role = 'AudioGPU' })) 'PCI AudioGPU (HDMI/DP HDA) not protected.'
+    Assert-True (Test-ExovanceProtectedPciAudio ([pscustomobject]@{ Category = 'PCI'; Role = 'Other'; IsHdaController = $true })) 'IsHdaController not protected.'
+    Assert-True (-not (Test-ExovanceProtectedPciAudio ([pscustomobject]@{ Category = 'PCI'; Role = 'GPU' }))) 'GPU falsely treated as PCI Audio.'
+}
+Test-Case 'ReservedCpuSets planner never locks P-cores or V-Cache CCD0 without external manager' {
+    $fn = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-SecretOptimizationReservedCpuSetsPlan'}, $true)
+    Assert-True ($null -ne $fn) 'Get-SecretOptimizationReservedCpuSetsPlan missing.'
+    . ([scriptblock]::Create($fn.Extent.Text))
+    function ConvertTo-DeviceTweakerFastSortedUniqueIntArray { param($a,$min=0,$max=63) return @($a | ForEach-Object { [int]$_ } | Where-Object { $_ -ge $min -and $_ -le $max } | Sort-Object -Unique) }
+    $script:IsDualCCDCpu = $true
+    $ccdSel = [pscustomobject]@{ PreferredCCD = 0; DeviceCCD = 1; PreferredCores = @(0..15); DeviceCores = @(16..31) }
+    $safePlan = Get-SecretOptimizationReservedCpuSetsPlan -LogicalCount 32 -AllPCores @(0..31) -AllECores @() -CcdSelection $ccdSel
+    Assert-True (-not $safePlan.ShouldApply -and $safePlan.ReservedCores.Count -eq 0) 'Default Alternate Plan must not reserve Preferred CCD0 without SecretTweak.exe.'
+    $extPlan = Get-SecretOptimizationReservedCpuSetsPlan -LogicalCount 32 -AllPCores @(0..31) -AllECores @() -CcdSelection $ccdSel -HasSecretTweakExe $true
+    Assert-True ($extPlan.ShouldApply -and ($extPlan.ReservedCores -contains 0) -and -not ($extPlan.ReservedCores -contains 16)) 'Explicit external-manager plan did not reserve preferred CCD0.'
+    $script:IsDualCCDCpu = $false
+}
+Test-Case '3-tier hybrid E-core splitter separates Ring E-cores from off-ring LP-E cores' {
+    $fn = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Split-ExovanceECoreTiers'}, $true)
+    Assert-True ($null -ne $fn) 'Split-ExovanceECoreTiers missing.'
+    . ([scriptblock]::Create($fn.Extent.Text))
+    function ConvertTo-DeviceTweakerFastSortedUniqueIntArray { param($a) return @($a | ForEach-Object { [int]$_ } | Sort-Object -Unique) }
+    $global:coreEfficiencyMap = @{ 0=2; 1=2; 2=2; 3=2; 4=1; 5=1; 6=1; 7=1; 8=0; 9=0 }
+    $tiers = Split-ExovanceECoreTiers -ECoreIndices @(4,5,6,7,8,9)
+    Assert-True ((($tiers.RingE) -join ',') -eq '4,5,6,7') ('RingE mismatch: ' + (($tiers.RingE) -join ','))
+    Assert-True ((($tiers.LpE) -join ',') -eq '8,9') ('LpE mismatch: ' + (($tiers.LpE) -join ','))
+}
+Test-Case 'tiered IRQ priority assigns High only to GPU and Mouse/Controller USB' {
+    $fnR = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AutoOptRoles'}, $true)
+    $fnP = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ExovanceRecommendedPriority'}, $true)
+    . ([scriptblock]::Create($fnR.Extent.Text))
+    . ([scriptblock]::Create($fnP.Extent.Text))
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='PCI';Role='GPU';Roles=@('GPU')})) -eq 3) 'GPU should be High priority.'
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='USB';Role='';Roles=@('Mouse')})) -eq 3) 'Mouse USB should be High priority.'
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='USB';Role='';Roles=@('Controller')})) -eq 3) 'Controller USB should be High priority.'
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='USB';Role='';Roles=@('Keyboard')})) -eq 2) 'Keyboard USB should be Normal priority.'
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='Network';Role='NDIS';Roles=@('NIC')})) -eq 2) 'NIC should be Normal priority.'
+    Assert-True ((Get-ExovanceRecommendedPriority ([pscustomobject]@{Category='PCI';Role='Audio';Roles=@('Audio')})) -eq 2) 'PCI Audio should be Normal priority.'
+}
+Test-Case 'GPU selector refuses to pair two SMT siblings of a single physical core' {
+    Test-GpuTopologyFixture 'single SMT physical core cannot supply two distinct GPU cores' -PCores @(2,3) -SmtSets @(
+        @{ Id = 1; Cores = @(2,3) }
+    ) -Ht $true -Expected $null
 }
 Test-Case 'actual window icon embeds the Exovance asset with small and large frames' {
     $assignment=$app.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$base64Icon'},$true)
@@ -427,6 +512,32 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
                 Assert-True ($a.ToArgb() -ne $b.ToArgb()) 'Selected CPU is visually indistinguishable.'
             } finally {$bitmap.Dispose()}
         } finally {$grid.Font.Dispose();$grid.Dispose()}
+    }
+    Test-Case 'user-mode PCI MSI/MSI-X probe handles non-existent device safely without RWEverything' {
+        $info = [DeviceTweakerPciMsiNative]::QueryByPath('HKLM:\SYSTEM\CurrentControlSet\Enum\PCI\VEN_0000&DEV_0000\NONEXISTENT')
+        Assert-True ($null -ne $info -and (-not $info.Known) -and (-not $info.Supported)) 'Invalid device must return Unknown capability without throwing.'
+    }
+    Test-Case 'DeviceTweakerMainSurface ApplyCardFilter filters categories and search queries cleanly' {
+        $surface = New-Object DeviceTweakerMainSurface
+        $b1 = New-Object System.Windows.Forms.Label; $b2 = New-Object System.Windows.Forms.Label
+        try {
+            $s1 = New-Object DeviceCardSlot
+            $s1.CategoryBucket = 'GPU'; $s1.SearchText = 'nvidia rtx 4090 gpu'; $s1.CardHeight = 120; $s1.CurrentTop = 10; $s1.Visible = $true
+            $s1.Controls.Add($b1); $s1.ControlBaseVisible.Add($true)
+            $s2 = New-Object DeviceCardSlot
+            $s2.CategoryBucket = 'USB'; $s2.SearchText = 'amd usb 4000hz mouse'; $s2.CardHeight = 120; $s2.CurrentTop = 140; $s2.Visible = $true
+            $s2.Controls.Add($b2); $s2.ControlBaseVisible.Add($true)
+            $surface.RegisterCardSlot($s1); $surface.RegisterCardSlot($s2)
+            $null = $surface.ApplyCardFilter('USB', '', $null, 10, 10)
+            Assert-True ($surface.GetVisibleCardCount() -eq 1 -and (-not $s1.Visible) -and $s2.Visible -and $s2.CurrentTop -eq 10) 'USB category filter failed.'
+            $null = $surface.ApplyCardFilter('All', '4090', $null, 10, 10)
+            Assert-True ($surface.GetVisibleCardCount() -eq 1 -and $s1.Visible -and (-not $s2.Visible)) 'Search query filter failed.'
+            # Updating base visibility while filtered out must not bleed hidden control onto screen
+            $s2.SetBaseVisible($b2, $false)
+            Assert-True (-not $b2.Visible) 'Hidden slot control bled visible during active filter.'
+            $null = $surface.ApplyCardFilter('All', '', $null, 10, 10)
+            Assert-True ($surface.GetVisibleCardCount() -eq 2 -and $s1.Visible -and $s2.Visible -and $s2.CurrentTop -eq 140 -and (-not $b2.Visible)) 'Reset filter to All failed or lost SetBaseVisible state.'
+        } finally { $b1.Dispose(); $b2.Dispose(); $surface.Dispose() }
     }
 } else {
     Test-Case 'check mode rejects Linux before starting native UI or applying settings' {

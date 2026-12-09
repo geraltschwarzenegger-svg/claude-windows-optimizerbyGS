@@ -195,7 +195,8 @@ function Set-ExovanceRssConfiguration {
         $plan = Get-ExovanceRssPlan -BaseProcessor $BaseProcessor -QueueCount $QueueCount -LogicalCount $script:cachedLogicalCount -PhysicalCoreMap $script:PhysicalCoreIdByLogicalProcessor
         # Preserve driver NUMA preferences instead of forcing NUMA node zero.
         $profile = Get-ExovanceRegistryState -RegistryPath $RegistryPath -Name '*RSSProfile'
-        if ($profile.Present -and [int]$profile.Value -eq 6) { throw 'RSS Balanced manages processor selection; manual processor bounds are not supported. Choose a compatible RSS profile in adapter settings first.' }
+        $profileNum = 0
+        if ($profile.Present -and [int]::TryParse([string]$profile.Value, [ref]$profileNum) -and $profileNum -eq 6) { throw 'RSS Balanced manages processor selection; manual processor bounds are not supported. Choose a compatible RSS profile in adapter settings first.' }
         $before = @(Get-ExovanceRssSnapshot $RegistryPath)
         $values = [ordered]@{
             '*RssBaseProcNumber'=[string]$plan.BaseProcessor; '*NumRssQueues'=[string]$plan.QueueCount
@@ -206,8 +207,9 @@ function Set-ExovanceRssConfiguration {
             foreach ($name in $values.Keys) { Set-ExovanceRegistryValue -RegistryPath $RegistryPath -Name $name -Value $values[$name] }
         } catch {
             $cause = $_.Exception.Message
-            try { Restore-ExovanceRssSnapshot -RegistryPath $RegistryPath -Snapshot $before } catch { Add-ExovanceWriteFailure ('RSS rollback failed: ' + $_.Exception.Message) }
-            throw ('RSS configuration failed: ' + $cause)
+            $rbErr = ''
+            try { Restore-ExovanceRssSnapshot -RegistryPath $RegistryPath -Snapshot $before } catch { $rbErr = '; rollback failed: ' + $_.Exception.Message }
+            throw ('RSS configuration failed: ' + $cause + $rbErr)
         }
         Write-ExovanceSettingAccepted -DevicePath $RegistryPath -Setting 'RSS' -Value ('base='+$plan.BaseProcessor+'; max='+$plan.MaxProcessor+'; queues='+$plan.QueueCount)
         return $plan
@@ -292,7 +294,7 @@ function Show-ExovanceLogIoWarning {
     if($null -eq $script:ExovanceLogSession -or -not $script:ExovanceLogSession.IoWarningShown) {
         if($null -ne $script:ExovanceLogSession){$script:ExovanceLogSession.IoWarningShown=$true;$script:ExovanceLogSession.IoError=$Message}
         Write-Warning ('Журнал Exovance недоступен: '+$Message)
-        if($null -ne $script:ExovanceLogBadge){try{$script:ExovanceLogBadge.Text='Логи: ошибка сохранения';$script:ExovanceLogBadge.ForeColor=[Drawing.Color]::FromArgb(255,126,145)}catch{}}
+        if($null -ne $script:ExovanceLogBadge){try{$script:ExovanceLogBadge.Text='Logs: write error';$script:ExovanceLogBadge.ForeColor=[Drawing.Color]::FromArgb(255,126,145)}catch{}}
     }
 }
 
@@ -485,7 +487,7 @@ function Save-ExovanceLogReport {
         if($null -ne $script:ExovanceLogBadge) {
             $errors=@($s.Events|Where-Object {$_.Level -eq 'Error'}).Count
             $warnings=@($s.Events|Where-Object {$_.Level -eq 'Warning'}).Count
-            $script:ExovanceLogBadge.Text=if($s.IoWarningShown){'Логи: ошибка сохранения'}elseif($s.ActiveAction){'Логи: выполняется'}elseif($errors){'Логи: есть ошибки'}elseif($warnings){'Логи: есть замечания'}elseif($s.Actions.Count -eq 0){'Логи: только запуск'}else{'Логи: без ошибок'}
+            $script:ExovanceLogBadge.Text=if($s.IoWarningShown){'Logs: write error'}elseif($s.ActiveAction){'Logs: working'}elseif($errors){'Logs: errors'}elseif($warnings){'Logs: notes'}elseif($s.Actions.Count -eq 0){'Logs: ready'}else{'Logs: clean'}
             $script:ExovanceLogBadge.ForeColor=if($errors -or $s.IoWarningShown){[Drawing.Color]::FromArgb(255,126,145)}elseif($warnings){[Drawing.Color]::FromArgb(255,200,113)}else{[Drawing.Color]::FromArgb(83,235,195)}
         }
     } catch { Show-ExovanceLogIoWarning $_.Exception.Message }
@@ -529,4 +531,67 @@ function Convert-ExovanceLogMaskToCpuList {
     $cpus=@(for($cpu=0;$cpu -lt 64;$cpu++){if(($value -band ([uint64]1 -shl $cpu)) -ne 0){$cpu}})
     if($cpus.Count -eq 0){return '<пустая маска>'}
     return $cpus -join ', '
+}
+
+function Resolve-ExovanceMsiLimit {
+    param([AllowNull()][object]$Value, [string]$DeviceName = '')
+    if ($null -eq $Value) { return [pscustomobject]@{ Valid = $true; Value = $null; Error = '' } }
+    $text = ([string]$Value).Trim()
+    if ([string]::IsNullOrWhiteSpace($text) -or $text -ieq 'Unlimited' -or $text -eq '0') {
+        return [pscustomobject]@{ Valid = $true; Value = $null; Error = '' }
+    }
+    $parsed = 0
+    if (-not [int]::TryParse($text, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed)) {
+        $label = if ([string]::IsNullOrWhiteSpace($DeviceName)) { 'Device' } else { $DeviceName }
+        return [pscustomobject]@{ Valid = $false; Value = $null; Error = ("Invalid MSI MessageNumberLimit '{0}' for {1}. Enter 'Unlimited', empty, 0, or an integer between 1 and 2048." -f $text, $label) }
+    }
+    if ($parsed -lt 0 -or $parsed -gt 2048) {
+        $label = if ([string]::IsNullOrWhiteSpace($DeviceName)) { 'Device' } else { $DeviceName }
+        return [pscustomobject]@{ Valid = $false; Value = $null; Error = ("MSI MessageNumberLimit '{0}' for {1} is out of range (allowed: 1..2048, or 0/Unlimited)." -f $parsed, $label) }
+    }
+    if ($parsed -eq 0) { return [pscustomobject]@{ Valid = $true; Value = $null; Error = '' } }
+    return [pscustomobject]@{ Valid = $true; Value = [int]$parsed; Error = '' }
+}
+
+function Get-ExovanceAffinityCpuList {
+    param(
+        [Alias('HexMask')][AllowNull()][object]$MaskValue,
+        [int]$LogicalCount = 64
+    )
+    if ($null -eq $MaskValue) { return @() }
+    [uint64]$mask = 0
+    if ($MaskValue -is [uint64]) {
+        $mask = $MaskValue
+    } elseif ($MaskValue -is [int] -or $MaskValue -is [uint32] -or $MaskValue -is [int64] -or $MaskValue -is [byte] -or $MaskValue -is [int16] -or $MaskValue -is [uint16]) {
+        if ([int64]$MaskValue -lt 0) { return @() }
+        $mask = [uint64]$MaskValue
+    } else {
+        $s = ([string]$MaskValue).Trim()
+        if ($s -match '^(?i)0x') { $s = $s.Substring(2) }
+        if ([string]::IsNullOrWhiteSpace($s)) { return @() }
+        if (-not [uint64]::TryParse($s, [System.Globalization.NumberStyles]::HexNumber, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mask)) { return @() }
+    }
+    if ($mask -eq 0) { return @() }
+    $limit = [Math]::Max(0, [Math]::Min(64, $LogicalCount))
+    $cpus = [System.Collections.Generic.List[int]]::new()
+    for ($b = 0; $b -lt $limit; $b++) {
+        if (($mask -band ([uint64]1 -shl $b)) -ne 0) { [void]$cpus.Add($b) }
+    }
+    return $cpus.ToArray()
+}
+
+function Get-ExovancePolicyDisplayName {
+    param([AllowNull()][object]$Policy)
+    if ($null -eq $Policy -or [string]::IsNullOrWhiteSpace([string]$Policy)) { return 'Default' }
+    $p = 0
+    if (-not [int]::TryParse(([string]$Policy).Trim(), [ref]$p)) { return ([string]$Policy).Trim() }
+    switch ($p) {
+        0 { return 'MachineDefault (0)' }
+        1 { return 'AllCloseProc (1)' }
+        2 { return 'OneCloseProc (2)' }
+        3 { return 'AllProc (3)' }
+        4 { return 'SpecCPU (4)' }
+        5 { return 'SpreadMsgs (5)' }
+        default { return ('Policy ' + $p) }
+    }
 }
