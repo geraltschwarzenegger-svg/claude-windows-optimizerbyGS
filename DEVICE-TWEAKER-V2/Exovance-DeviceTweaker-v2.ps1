@@ -2906,7 +2906,7 @@ function Start-DeviceTopologySnapshotPrefetch {
 
 function Test-DeviceTweakerMergedTypesAvailable {
     try {
-        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]) -and ('ExovancePlatformInfo' -as [type]) -and ('ExovanceUsbPortMapBuilder' -as [type]) -and ('ExovanceRawInputPollingForm' -as [type]))
+        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]) -and ('ExovancePlatformInfo' -as [type]) -and ('ExovanceUsbPortMapBuilder' -as [type]) -and ('ExovanceRawInputPollingForm' -as [type]) -and ('ExovanceUsbInspectorForm' -as [type]))
     } catch {
         return $false
     }
@@ -15241,30 +15241,49 @@ public static class DeviceEditorBuilder
         return result;
     }
 
+    public static EventHandler UsbInspectClickHandler = null;
+
     private static int BuildUsbHeader(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme)
     {
         if (!EqualsIgnoreCase(row.Category, "USB") || !row.HasUsbHeaderTitle) { return 0; }
-        int maxWidth = Math.Max(360, groupBox.Width - 24);
-        string endpointText = !String.IsNullOrEmpty(row.UsbEndpointUsageLabel) ? row.UsbEndpointUsageLabel : "Endpoint use: not detected";
-        string[] lines = SplitTextByWidth(endpointText, theme.Font9 ?? groupBox.Font, Math.Max(80, maxWidth - 2));
-        int top = 27;
-        int lastBottom = top;
-        for (int i = 0; i < lines.Length; i++)
-        {
-            DeviceEditorTextElement label = Text(groupBox, lines[i], 8, top, theme.Font9, theme.Orange, true);
-            label.BackColor = theme.Black;
-            label.Padding = new Padding(0, 0, 0, 2);
-            label.UseMnemonic = false;
-            if (i == 0 && endpointText.Length > 0)
-            {
-                label.AccessibleName = "USB endpoint use";
-                label.AccessibleDescription = endpointText;
-            }
-            label.BringToFront();
-            lastBottom = label.Bottom;
-            top = label.Bottom;
-        }
-        return Math.Max(0, lastBottom + 8 - 20);
+        Font f = theme.Font9 ?? groupBox.Font;
+        int top = 28;
+        int rowH = Math.Max(28, f.Height + 10);
+        string btnText = "PORTS & DEVICES";
+        TextFormatFlags mFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        int btnW = Math.Max(136, TextRenderer.MeasureText(btnText, f, new Size(32767, 60), mFlags).Width + 28);
+        int rightPad = 14;
+        int btnX = Math.Max(160, groupBox.Width - rightPad - btnW);
+
+        string summaryText = !String.IsNullOrEmpty(row.UsbEndpointUsageLabel) ? row.UsbEndpointUsageLabel : "Connected devices: click PORTS & DEVICES to inspect";
+        int lblW = Math.Max(120, btnX - 20);
+        Label lbl = new Label();
+        lbl.Text = summaryText;
+        lbl.Font = f;
+        lbl.ForeColor = ExovancePalette.Muted;
+        lbl.BackColor = ExovancePalette.Card;
+        lbl.AutoEllipsis = true;
+        lbl.UseMnemonic = false;
+        lbl.TextAlign = ContentAlignment.MiddleLeft;
+        lbl.SetBounds(10, top, lblW, rowH);
+        lbl.AccessibleName = "USB connected devices summary";
+        lbl.AccessibleDescription = summaryText;
+        groupBox.Controls.Add(lbl);
+
+        ExovanceActionButton btn = new ExovanceActionButton();
+        btn.Text = btnText;
+        btn.Primary = false;
+        btn.Font = f;
+        btn.Tag = row.RegistryPath ?? String.Empty;
+        btn.SetBounds(btnX, top, btnW, rowH);
+        btn.Click += delegate(object sender, EventArgs args) {
+            EventHandler handler = UsbInspectClickHandler;
+            if (handler != null) { handler(sender, args); }
+        };
+        groupBox.Controls.Add(btn);
+        btn.BringToFront();
+
+        return Math.Max(0, (top + rowH) + 8 - 20);
     }
 
     private static DeviceEditorTextElement BuildRegistryPathBlock(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme, DeviceEditorTextElement lblRegPathTitle)
@@ -23323,7 +23342,7 @@ public static class DeviceTweakerDiscovery
             if (String.IsNullOrWhiteSpace(maxLabel)) { maxLabel = "USB capability unknown"; }
             string rolesDisplayText = roleLabels.Count > 0 ? String.Join("/", roleLabels.ToArray()) : "none";
             string endpointUsageLabel = GetUsbEndpointRoleSpecText(endpointSpecLookup, entry.Key, rolesArr);
-            if (String.IsNullOrWhiteSpace(endpointUsageLabel)) { endpointUsageLabel = "Endpoint use: not detected"; }
+            if (String.IsNullOrWhiteSpace(endpointUsageLabel)) { endpointUsageLabel = "Connected devices: click PORTS & DEVICES to inspect"; }
 
             result.Devices.Add(new UsbDeviceInfo
             {
@@ -23331,7 +23350,7 @@ public static class DeviceTweakerDiscovery
                 Roles = rolesArr.ToArray(),
                 AudioTypes = audioTypesForDisplay,
                 DisplayName = originLabel + " USB Controller (Max " + maxLabel + "; Roles - " + rolesDisplayText + ")",
-                UsbHeaderTitle = originLabel + " USB controller | Max: " + maxLabel + " | Roles: " + rolesDisplayText,
+                UsbHeaderTitle = originLabel + " USB Controller  |  " + maxLabel + "  |  " + rolesDisplayText,
                 UsbEndpointUsageLabel = endpointUsageLabel,
                 UsbControllerMaxLabel = maxLabel,
                 RegistryPath = build.RegistryPath,
@@ -23842,50 +23861,41 @@ public static class DeviceTweakerDiscovery
         for (int i = 0; i < raw.Count; i++)
         {
             EndpointSpecEntry e = raw[i];
-            if (e == null || String.IsNullOrWhiteSpace(e.Role) || String.IsNullOrWhiteSpace(e.SpeedToken)) { continue; }
+            if (e == null || String.IsNullOrWhiteSpace(e.Role)) { continue; }
             if (roleFilter.Count > 0 && !roleFilter.Contains(e.Role)) { continue; }
             entries.Add(e);
         }
         if (entries.Count == 0) { return null; }
-        entries.Sort(CompareEndpointEntry);
-        if (entries.Count == 1)
-        {
-            EndpointSpecEntry e = entries[0];
-            return "Endpoint use: " + FormatEndpointProductRoleText(e.ProductString, e.Role, e.PortNumber, e.IsViaHub) + " - " + e.SpeedToken;
-        }
-        Dictionary<string, List<EndpointSpecEntry>> bySpeed = new Dictionary<string, List<EndpointSpecEntry>>(StringComparer.OrdinalIgnoreCase);
-        Dictionary<string, int> maxRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        entries.Sort(delegate(EndpointSpecEntry a, EndpointSpecEntry b) {
+            int pa = GetUsbRoleDisplayPriority(a != null ? a.Role : "");
+            int pb = GetUsbRoleDisplayPriority(b != null ? b.Role : "");
+            if (pa != pb) { return pa.CompareTo(pb); }
+            return CompareEndpointEntryProductRoleOnly(a, b);
+        });
+        List<string> items = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < entries.Count; i++)
         {
             EndpointSpecEntry e = entries[i];
-            List<EndpointSpecEntry> list;
-            if (!bySpeed.TryGetValue(e.SpeedToken, out list)) { list = new List<EndpointSpecEntry>(); bySpeed[e.SpeedToken] = list; maxRank[e.SpeedToken] = 0; }
-            list.Add(e);
-            if (e.Rank > maxRank[e.SpeedToken]) { maxRank[e.SpeedToken] = e.Rank; }
+            string prod = String.IsNullOrWhiteSpace(e.ProductString) ? "USB Device" : e.ProductString.Trim().Replace('"', '\'');
+            string role = String.IsNullOrWhiteSpace(e.Role) ? "USB" : e.Role.Trim();
+            string dedup = prod + "|" + role;
+            if (!seen.Add(dedup)) { continue; }
+            items.Add(prod + " (" + role + ")");
         }
-        List<string> speedNames = new List<string>(bySpeed.Keys);
-        speedNames.Sort(delegate(string a, string b) {
-            int rankCompare = maxRank[b].CompareTo(maxRank[a]);
-            if (rankCompare != 0) { return rankCompare; }
-            return String.Compare(a, b, StringComparison.OrdinalIgnoreCase);
-        });
-        List<string> parts = new List<string>();
-        for (int s = 0; s < speedNames.Count; s++)
-        {
-            string speed = speedNames[s];
-            List<EndpointSpecEntry> list = bySpeed[speed];
-            list.Sort(CompareEndpointEntryProductRoleOnly);
-            List<string> deviceTexts = new List<string>();
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < list.Count; i++)
-            {
-                string txt = FormatEndpointProductRoleText(list[i].ProductString, list[i].Role, list[i].PortNumber, list[i].IsViaHub);
-                if (seen.Add(txt)) { deviceTexts.Add(txt); }
-            }
-            if (deviceTexts.Count > 0) { parts.Add(speed + ": " + String.Join(", ", deviceTexts.ToArray())); }
-        }
-        if (parts.Count == 0) { return null; }
-        return "Endpoint use: " + String.Join(" | ", parts.ToArray());
+        if (items.Count == 0) { return null; }
+        string prefix = items.Count == 1 ? "Connected (1): " : ("Connected (" + items.Count.ToString() + "): ");
+        return prefix + String.Join("  |  ", items.ToArray());
+    }
+
+    private static int GetUsbRoleDisplayPriority(string role)
+    {
+        if (String.Equals(role, "Mouse", StringComparison.OrdinalIgnoreCase)) { return 0; }
+        if (String.Equals(role, "Controller", StringComparison.OrdinalIgnoreCase)) { return 1; }
+        if (String.Equals(role, "Keyboard", StringComparison.OrdinalIgnoreCase)) { return 2; }
+        if (String.Equals(role, "Microphone", StringComparison.OrdinalIgnoreCase)) { return 3; }
+        if (String.Equals(role, "Headphones", StringComparison.OrdinalIgnoreCase) || String.Equals(role, "Speakers", StringComparison.OrdinalIgnoreCase) || String.Equals(role, "Audio", StringComparison.OrdinalIgnoreCase)) { return 4; }
+        return 5;
     }
 
     private static int CompareEndpointEntry(EndpointSpecEntry a, EndpointSpecEntry b)
@@ -30241,6 +30251,9 @@ public sealed class UsbPortMapEntry
     public bool SharesControllerWithAudioOrCam { get; set; }
     public string StatusLevel { get; set; }
     public string StatusHint { get; set; }
+    public string SpeedGroupKey { get; set; }
+    public int SpeedGroupOrder { get; set; }
+    public string ControllerPortSummary { get; set; }
 }
 
 public static class ExovanceUsbPortMapBuilder
@@ -30301,6 +30314,43 @@ public static class ExovanceUsbPortMapBuilder
             }
         }
         return map;
+    }
+
+    private static void ClassifySpeedGroup(string speed, string portMaxSpeed, out string groupLabel, out int order)
+    {
+        string s = (speed ?? String.Empty).Trim();
+        if (s.Equals("SuperPlus", StringComparison.OrdinalIgnoreCase))
+        {
+            groupLabel = "USB 3.1 / 3.2 SuperSpeed+ (10-20 Gbps)";
+            order = 0;
+            return;
+        }
+        if (s.Equals("Super", StringComparison.OrdinalIgnoreCase))
+        {
+            groupLabel = "USB 3.0 / 3.2 Gen 1 SuperSpeed (5 Gbps)";
+            order = 1;
+            return;
+        }
+        if (s.Equals("High", StringComparison.OrdinalIgnoreCase))
+        {
+            groupLabel = "USB 2.0 High-Speed (480 Mbps)";
+            order = 2;
+            return;
+        }
+        if (s.Equals("Full", StringComparison.OrdinalIgnoreCase))
+        {
+            groupLabel = "USB 1.1 Full-Speed (12 Mbps)";
+            order = 3;
+            return;
+        }
+        if (s.Equals("Low", StringComparison.OrdinalIgnoreCase))
+        {
+            groupLabel = "USB 1.0 / 1.1 Low-Speed (1.5 Mbps)";
+            order = 4;
+            return;
+        }
+        groupLabel = "Other / Unknown USB Speed";
+        order = 5;
     }
 
     private static string FormatDeviceLinkSpeed(string speed, string usbVersion)
@@ -30528,9 +30578,11 @@ public static class ExovanceUsbPortMapBuilder
             string ctrlName = (!String.IsNullOrWhiteSpace(ck) && ctrlNameMap.ContainsKey(ck)) ? ctrlNameMap[ck] : ("USB Controller #" + first.HostControllerIndex.ToString());
             string portMaxSpeed = ctrlMax;
 
+            string portSummaryRaw = "";
             UsbControllerCapabilityRecord cap;
             if (!String.IsNullOrWhiteSpace(ck) && capByCtrlKey.TryGetValue(ck, out cap) && cap != null)
             {
+                portSummaryRaw = cap.PortSummary ?? "";
                 if (String.IsNullOrWhiteSpace(ctrlMax) && !String.IsNullOrWhiteSpace(cap.MaxSpeed)) { ctrlMax = cap.MaxSpeed; }
                 Dictionary<int, string> pMap = ParsePortSummary(cap.PortSummary);
                 if (rootPort > 0 && pMap.ContainsKey(rootPort)) { portMaxSpeed = pMap[rootPort]; }
@@ -30540,6 +30592,9 @@ public static class ExovanceUsbPortMapBuilder
             if (String.IsNullOrWhiteSpace(ctrlMax)) { ctrlMax = portMaxSpeed; }
 
             string linkSpeed = FormatDeviceLinkSpeed(first.Speed, first.UsbVersion);
+            string speedGroupLabel;
+            int speedGroupOrder;
+            ClassifySpeedGroup(first.Speed, portMaxSpeed, out speedGroupLabel, out speedGroupOrder);
             bool downgrade = CheckSpeedDowngrade(first.UsbVersion, first.Speed);
             string pollLabel = "-";
             if (bestHz > 0.0)
@@ -30573,6 +30628,9 @@ public static class ExovanceUsbPortMapBuilder
             entry.SharesControllerWithAudioOrCam = false;
             entry.StatusLevel = "OK";
             entry.StatusHint = "Direct OK";
+            entry.SpeedGroupKey = speedGroupLabel;
+            entry.SpeedGroupOrder = speedGroupOrder;
+            entry.ControllerPortSummary = portSummaryRaw;
             results.Add(entry);
         }
 
@@ -31156,6 +31214,542 @@ public sealed class ExovanceRawInputPollingForm : Form
     }
 }
 
+public sealed class ExovanceUsbDeviceCard : Control
+{
+    private readonly UsbPortMapEntry _entry;
+    private readonly Font _titleFont;
+    private readonly Font _bodyFont;
+    private readonly Font _badgeFont;
+    private bool _hover = false;
+
+    public ExovanceUsbDeviceCard(UsbPortMapEntry entry, Font titleFont, Font bodyFont, Font badgeFont)
+    {
+        _entry = entry;
+        _titleFont = titleFont;
+        _bodyFont = bodyFont;
+        _badgeFont = badgeFont;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        BackColor = ExovancePalette.Background;
+        TabStop = false;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    private static Color RoleColor(string role)
+    {
+        if (String.Equals(role, "Mouse", StringComparison.OrdinalIgnoreCase)) { return ExovancePalette.Accent; }
+        if (String.Equals(role, "Keyboard", StringComparison.OrdinalIgnoreCase)) { return ExovancePalette.Violet; }
+        if (String.Equals(role, "Controller", StringComparison.OrdinalIgnoreCase)) { return ExovancePalette.Warning; }
+        if (role != null && (role.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) >= 0 || role.IndexOf("Mic", StringComparison.OrdinalIgnoreCase) >= 0 || role.IndexOf("Head", StringComparison.OrdinalIgnoreCase) >= 0 || role.IndexOf("Speaker", StringComparison.OrdinalIgnoreCase) >= 0))
+        {
+            return ExovancePalette.Info;
+        }
+        return ExovancePalette.Muted;
+    }
+
+    private static void DrawPill(Graphics g, string text, Font font, Color borderColor, int rightX, int y, int h, out int leftX)
+    {
+        TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        Size sz = TextRenderer.MeasureText(text, font, new Size(32767, h), flags);
+        int w = sz.Width + 18;
+        leftX = rightX - w;
+        Rectangle rect = new Rectangle(leftX, y, w, h);
+        using (GraphicsPath path = ExovanceVisuals.Round(rect, 6))
+        using (SolidBrush bg = new SolidBrush(Color.FromArgb(32, borderColor)))
+        using (Pen pen = new Pen(borderColor, 1f))
+        {
+            g.FillPath(bg, path);
+            g.DrawPath(pen, path);
+        }
+        TextRenderer.DrawText(g, text, font, rect, borderColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(ExovancePalette.Background);
+
+        Rectangle cardRect = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+        Color statusColor = ExovancePalette.Accent;
+        if (_entry != null)
+        {
+            if (String.Equals(_entry.StatusLevel, "CRITICAL", StringComparison.OrdinalIgnoreCase)) { statusColor = ExovancePalette.Error; }
+            else if (String.Equals(_entry.StatusLevel, "WARN", StringComparison.OrdinalIgnoreCase)) { statusColor = ExovancePalette.Warning; }
+        }
+
+        Color fillColor = _hover ? ExovancePalette.Raised : ExovancePalette.Card;
+        Color borderColor = _hover ? statusColor : ExovancePalette.Border;
+        using (GraphicsPath path = ExovanceVisuals.Round(cardRect, 10))
+        using (SolidBrush fill = new SolidBrush(fillColor))
+        using (Pen border = new Pen(borderColor, 1f))
+        {
+            g.FillPath(fill, path);
+            g.DrawPath(border, path);
+        }
+
+        // Left status accent bar
+        using (SolidBrush barBrush = new SolidBrush(statusColor))
+        {
+            g.FillRectangle(barBrush, 1, 10, 4, Math.Max(10, Height - 20));
+        }
+
+        if (_entry == null) { return; }
+
+        int padL = 18;
+        int padR = 16;
+        int badgeH = Math.Max(22, _badgeFont.Height + 6);
+        int rightCursor = Width - padR;
+
+        // Right-aligned badges: Polling Hz + Role
+        if (_entry.DescriptorPollingHz > 0.0 && !String.IsNullOrWhiteSpace(_entry.DescriptorPollingLabel) && _entry.DescriptorPollingLabel != "-")
+        {
+            Color pollColor = (_entry.DescriptorPollingHz >= 2000.0) ? ExovancePalette.Warning : ExovancePalette.Info;
+            int nextLeft;
+            DrawPill(g, _entry.DescriptorPollingLabel, _badgeFont, pollColor, rightCursor, 12, badgeH, out nextLeft);
+            rightCursor = nextLeft - 8;
+        }
+        string roleText = String.IsNullOrWhiteSpace(_entry.Role) ? "USB" : _entry.Role.ToUpperInvariant();
+        int roleLeft;
+        DrawPill(g, roleText, _badgeFont, RoleColor(_entry.Role), rightCursor, 12, badgeH, out roleLeft);
+
+        // Row 1: Device Name
+        int titleH = Math.Max(24, _titleFont.Height + 4);
+        Rectangle titleRect = new Rectangle(padL, 10, Math.Max(120, roleLeft - padL - 12), titleH);
+        TextRenderer.DrawText(g, _entry.DeviceName ?? "USB Device", _titleFont, titleRect, ExovancePalette.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+        // Row 2: Port | Link Speed | Port Max | VID:PID
+        int row2Y = 12 + titleH + 4;
+        int bodyH = Math.Max(20, _bodyFont.Height + 2);
+        string portStr = "Port: " + (_entry.PortPathDisplay ?? "Direct");
+        string linkStr = "Link: " + (_entry.DeviceLinkSpeed ?? "Unknown");
+        string maxStr = "Port Max: " + (_entry.PortMaxSpeed ?? "Unknown");
+        string idStr = String.IsNullOrWhiteSpace(_entry.VidPid) ? "" : ("   |   ID: " + _entry.VidPid);
+        string row2Text = portStr + "   |   " + linkStr + "   |   " + maxStr + idStr;
+        Color row2Color = (_entry.IsViaHub || _entry.HasSpeedDowngrade) ? ExovancePalette.Warning : ExovancePalette.Muted;
+        Rectangle row2Rect = new Rectangle(padL, row2Y, Math.Max(120, Width - padL - padR), bodyH);
+        TextRenderer.DrawText(g, row2Text, _bodyFont, row2Rect, row2Color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+        // Row 3: Controller origin + Status hint
+        int row3Y = row2Y + bodyH + 4;
+        string ctrlOrigin = String.IsNullOrWhiteSpace(_entry.ControllerOrigin) ? "Chipset" : _entry.ControllerOrigin;
+        string statusPrefix = String.Equals(_entry.StatusLevel, "CRITICAL", StringComparison.OrdinalIgnoreCase) ? "[!] " : (String.Equals(_entry.StatusLevel, "WARN", StringComparison.OrdinalIgnoreCase) ? "[i] " : "[OK] ");
+        string row3Text = ctrlOrigin + " USB Controller   |   " + statusPrefix + (_entry.StatusHint ?? "Direct OK");
+        Rectangle row3Rect = new Rectangle(padL, row3Y, Math.Max(120, Width - padL - padR), bodyH);
+        TextRenderer.DrawText(g, row3Text, _bodyFont, row3Rect, statusColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+public sealed class ExovanceUsbInspectorForm : Form
+{
+    private readonly List<Font> _ownedFonts = new List<Font>();
+    private List<UsbPortMapEntry> _allEntries;
+    private readonly string _initialControllerKey;
+    private readonly string _platformLabel;
+    private bool _onlySelectedController;
+    private string _activeRoleFilter = "All";
+
+    private Label _lblTitle;
+    private Label _lblSub;
+    private Panel _filterBar;
+    private Panel _cardsHost;
+    private ExovanceActionButton _btnScopeCtrl;
+    private ExovanceActionButton _btnScopeAll;
+    private readonly Dictionary<string, ExovanceActionButton> _roleButtons = new Dictionary<string, ExovanceActionButton>(StringComparer.OrdinalIgnoreCase);
+    private Font _hdrFont;
+    private Font _cardTitleFont;
+    private Font _bodyFont;
+    private Font _badgeFont;
+
+    public Func<List<UsbPortMapEntry>> RefreshCallback;
+    public EventHandler PollingTestClick;
+
+    private Font TrackFont(string family, float size, FontStyle style)
+    {
+        Font f = new Font(family, size, style);
+        _ownedFonts.Add(f);
+        return f;
+    }
+
+    public ExovanceUsbInspectorForm(List<UsbPortMapEntry> entries, string platformLabel, string controllerRegistryPath)
+    {
+        _allEntries = entries ?? new List<UsbPortMapEntry>();
+        _platformLabel = String.IsNullOrWhiteSpace(platformLabel) ? "Desktop" : platformLabel;
+        _initialControllerKey = !String.IsNullOrWhiteSpace(controllerRegistryPath)
+            ? DeviceTweakerPathHelpers.GetPciLookupInstanceId(controllerRegistryPath)
+            : String.Empty;
+        _onlySelectedController = !String.IsNullOrWhiteSpace(_initialControllerKey);
+
+        Text = "Exovance - USB Ports & Connected Devices";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = ExovancePalette.Background;
+        ForeColor = ExovancePalette.Text;
+
+        _hdrFont = TrackFont("Segoe UI", 13f, FontStyle.Bold);
+        _cardTitleFont = TrackFont("Segoe UI", 11f, FontStyle.Bold);
+        _bodyFont = TrackFont("Segoe UI", 9.5f, FontStyle.Regular);
+        _badgeFont = TrackFont("Segoe UI", 8.5f, FontStyle.Bold);
+        Font = _bodyFont;
+
+        int formW = 960;
+        int innerW = formW - 40;
+        TextFormatFlags mFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        Size maxSz = new Size(32767, 60);
+        int hdrH = Math.Max(28, _hdrFont.Height + 6);
+        int subH = Math.Max(22, _bodyFont.Height + 4);
+        int btnH = Math.Max(30, _bodyFont.Height + 12);
+
+        int y = 14;
+        _lblTitle = new Label();
+        _lblTitle.ForeColor = ExovancePalette.Accent;
+        _lblTitle.Font = _hdrFont;
+        _lblTitle.SetBounds(20, y, innerW, hdrH);
+        Controls.Add(_lblTitle);
+        y += hdrH + 4;
+
+        _lblSub = new Label();
+        _lblSub.ForeColor = ExovancePalette.Muted;
+        _lblSub.Font = _bodyFont;
+        _lblSub.AutoEllipsis = true;
+        _lblSub.SetBounds(20, y, innerW, subH);
+        Controls.Add(_lblSub);
+        y += subH + 10;
+
+        _filterBar = new Panel();
+        _filterBar.BackColor = ExovancePalette.Background;
+        _filterBar.SetBounds(20, y, innerW, btnH + 4);
+        Controls.Add(_filterBar);
+
+        int fx = 0;
+        if (!String.IsNullOrWhiteSpace(_initialControllerKey))
+        {
+            int w1 = Math.Max(130, TextRenderer.MeasureText("THIS CONTROLLER", _bodyFont, maxSz, mFlags).Width + 26);
+            _btnScopeCtrl = new ExovanceActionButton();
+            _btnScopeCtrl.Text = "THIS CONTROLLER";
+            _btnScopeCtrl.Font = _bodyFont;
+            _btnScopeCtrl.Primary = true;
+            _btnScopeCtrl.SetBounds(fx, 0, w1, btnH);
+            _btnScopeCtrl.Click += delegate { _onlySelectedController = true; RebuildCards(); };
+            _filterBar.Controls.Add(_btnScopeCtrl);
+            fx += w1 + 6;
+
+            int w2 = Math.Max(120, TextRenderer.MeasureText("ALL USB PORTS", _bodyFont, maxSz, mFlags).Width + 26);
+            _btnScopeAll = new ExovanceActionButton();
+            _btnScopeAll.Text = "ALL USB PORTS";
+            _btnScopeAll.Font = _bodyFont;
+            _btnScopeAll.Primary = false;
+            _btnScopeAll.SetBounds(fx, 0, w2, btnH);
+            _btnScopeAll.Click += delegate { _onlySelectedController = false; RebuildCards(); };
+            _filterBar.Controls.Add(_btnScopeAll);
+            fx += w2 + 18;
+        }
+
+        string[] roles = new string[] { "All", "USB 3.x", "USB 2.0", "USB 1.1 / 1.0", "Issues" };
+        for (int i = 0; i < roles.Length; i++)
+        {
+            string rk = roles[i];
+            int rw = Math.Max(64, TextRenderer.MeasureText(rk, _bodyFont, maxSz, mFlags).Width + 24);
+            ExovanceActionButton rb = new ExovanceActionButton();
+            rb.Text = rk;
+            rb.Tag = rk;
+            rb.Font = _bodyFont;
+            rb.Primary = (rk == "All");
+            rb.SetBounds(fx, 0, rw, btnH);
+            rb.Click += delegate(object s, EventArgs ea) {
+                Control c = s as Control;
+                _activeRoleFilter = (c != null && c.Tag != null) ? Convert.ToString(c.Tag) : "All";
+                RebuildCards();
+            };
+            _filterBar.Controls.Add(rb);
+            _roleButtons[rk] = rb;
+            fx += rw + 6;
+        }
+        y += btnH + 12;
+
+        int listH = 420;
+        _cardsHost = new Panel();
+        _cardsHost.BackColor = ExovancePalette.Background;
+        _cardsHost.AutoScroll = true;
+        _cardsHost.SetBounds(20, y, innerW, listH);
+        Controls.Add(_cardsHost);
+        y += listH + 14;
+
+        int footerBtnH = Math.Max(34, _bodyFont.Height + 14);
+        int bx = 20;
+
+        int pollW = Math.Max(156, TextRenderer.MeasureText("LIVE POLLING TEST", _bodyFont, maxSz, mFlags).Width + 32);
+        ExovanceActionButton btnPoll = new ExovanceActionButton();
+        btnPoll.Text = "LIVE POLLING TEST";
+        btnPoll.Primary = true;
+        btnPoll.Font = _bodyFont;
+        btnPoll.SetBounds(bx, y, pollW, footerBtnH);
+        btnPoll.Click += delegate { if (PollingTestClick != null) { PollingTestClick(this, EventArgs.Empty); } };
+        Controls.Add(btnPoll);
+        bx += pollW + 10;
+
+        int refW = Math.Max(108, TextRenderer.MeasureText("REFRESH", _bodyFont, maxSz, mFlags).Width + 30);
+        ExovanceActionButton btnRefresh = new ExovanceActionButton();
+        btnRefresh.Text = "REFRESH";
+        btnRefresh.Primary = false;
+        btnRefresh.Font = _bodyFont;
+        btnRefresh.SetBounds(bx, y, refW, footerBtnH);
+        btnRefresh.Click += delegate {
+            if (RefreshCallback != null)
+            {
+                try
+                {
+                    List<UsbPortMapEntry> fresh = RefreshCallback();
+                    if (fresh != null) { _allEntries = fresh; }
+                }
+                catch { }
+                RebuildCards();
+            }
+        };
+        Controls.Add(btnRefresh);
+        bx += refW + 10;
+
+        int copyW = Math.Max(120, TextRenderer.MeasureText("COPY SUMMARY", _bodyFont, maxSz, mFlags).Width + 30);
+        ExovanceActionButton btnCopy = new ExovanceActionButton();
+        btnCopy.Text = "COPY SUMMARY";
+        btnCopy.Primary = false;
+        btnCopy.Font = _bodyFont;
+        btnCopy.SetBounds(bx, y, copyW, footerBtnH);
+        btnCopy.Click += delegate { CopySummaryToClipboard(); };
+        Controls.Add(btnCopy);
+
+        int closeW = Math.Max(110, TextRenderer.MeasureText("CLOSE", _bodyFont, maxSz, mFlags).Width + 32);
+        ExovanceActionButton btnClose = new ExovanceActionButton();
+        btnClose.Text = "CLOSE";
+        btnClose.Primary = false;
+        btnClose.Font = _bodyFont;
+        btnClose.SetBounds(formW - 20 - closeW, y, closeW, footerBtnH);
+        btnClose.Click += delegate { Close(); };
+        Controls.Add(btnClose);
+        CancelButton = btnClose;
+
+        ClientSize = new Size(formW, y + footerBtnH + 16);
+        RebuildCards();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { DarkMode.EnableDarkModeForWindow(Handle); } catch { }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            for (int i = 0; i < _ownedFonts.Count; i++)
+            {
+                try { if (_ownedFonts[i] != null) { _ownedFonts[i].Dispose(); } } catch { }
+            }
+            _ownedFonts.Clear();
+        }
+        base.Dispose(disposing);
+    }
+
+    private List<UsbPortMapEntry> GetFilteredEntries()
+    {
+        List<UsbPortMapEntry> list = new List<UsbPortMapEntry>();
+        for (int i = 0; i < _allEntries.Count; i++)
+        {
+            UsbPortMapEntry item = _allEntries[i];
+            if (item == null) { continue; }
+            if (_onlySelectedController && !String.IsNullOrWhiteSpace(_initialControllerKey))
+            {
+                if (!String.Equals(item.ControllerKey ?? "", _initialControllerKey, StringComparison.OrdinalIgnoreCase)) { continue; }
+            }
+            if (_activeRoleFilter == "USB 3.x")
+            {
+                if (item.SpeedGroupOrder > 1) { continue; }
+            }
+            else if (_activeRoleFilter == "USB 2.0")
+            {
+                if (item.SpeedGroupOrder != 2) { continue; }
+            }
+            else if (_activeRoleFilter == "USB 1.1 / 1.0")
+            {
+                if (item.SpeedGroupOrder != 3 && item.SpeedGroupOrder != 4) { continue; }
+            }
+            else if (_activeRoleFilter == "Issues")
+            {
+                if (String.Equals(item.StatusLevel, "OK", StringComparison.OrdinalIgnoreCase)) { continue; }
+            }
+            list.Add(item);
+        }
+        list.Sort(delegate(UsbPortMapEntry a, UsbPortMapEntry b) {
+            int g = a.SpeedGroupOrder.CompareTo(b.SpeedGroupOrder);
+            if (g != 0) { return g; }
+            int p = a.RootPortNumber.CompareTo(b.RootPortNumber);
+            if (p != 0) { return p; }
+            return String.Compare(a.DeviceName, b.DeviceName, StringComparison.OrdinalIgnoreCase);
+        });
+        return list;
+    }
+
+    private static Color SpeedSectionColor(int order)
+    {
+        if (order == 0) { return ExovancePalette.Accent; }
+        if (order == 1) { return ExovancePalette.Info; }
+        if (order == 2) { return ExovancePalette.Violet; }
+        if (order == 3 || order == 4) { return ExovancePalette.Warning; }
+        return ExovancePalette.Muted;
+    }
+
+    private void RebuildCards()
+    {
+        if (_btnScopeCtrl != null) { _btnScopeCtrl.Primary = _onlySelectedController; _btnScopeCtrl.Invalidate(); }
+        if (_btnScopeAll != null) { _btnScopeAll.Primary = !_onlySelectedController; _btnScopeAll.Invalidate(); }
+        foreach (KeyValuePair<string, ExovanceActionButton> kv in _roleButtons)
+        {
+            kv.Value.Primary = String.Equals(kv.Key, _activeRoleFilter, StringComparison.OrdinalIgnoreCase);
+            kv.Value.Invalidate();
+        }
+
+        List<UsbPortMapEntry> visible = GetFilteredEntries();
+        int warnCount = 0;
+        for (int i = 0; i < visible.Count; i++)
+        {
+            if (!String.Equals(visible[i].StatusLevel, "OK", StringComparison.OrdinalIgnoreCase)) { warnCount++; }
+        }
+
+        string scopeTitle = _onlySelectedController ? "USB CONTROLLER — PORTS BY GENERATION & SPEED" : "ALL USB PORTS BY GENERATION & SPEED";
+        _lblTitle.Text = String.Format("{0}  ({1})", scopeTitle, visible.Count);
+        _lblSub.Text = String.Format("Platform: {0}   |   Grouped separately: USB 3.1/3.2 -> USB 3.0 -> USB 2.0 -> USB 1.1 -> USB 1.0   |   {1} notice(s)", _platformLabel, warnCount);
+
+        _cardsHost.SuspendLayout();
+        try
+        {
+            while (_cardsHost.Controls.Count > 0)
+            {
+                Control old = _cardsHost.Controls[0];
+                _cardsHost.Controls.RemoveAt(0);
+                old.Dispose();
+            }
+
+            int cardH = Math.Max(92, _cardTitleFont.Height + (_bodyFont.Height * 2) + 36);
+            int secH = Math.Max(28, _cardTitleFont.Height + 8);
+            int cardW = _cardsHost.ClientSize.Width - 22;
+            if (cardW < 400) { cardW = _cardsHost.Width - 24; }
+            int cy = 4;
+
+            if (visible.Count == 0)
+            {
+                Label empty = new Label();
+                empty.Text = "No USB devices connected in this USB generation / filter.";
+                empty.ForeColor = ExovancePalette.Muted;
+                empty.Font = _cardTitleFont;
+                empty.SetBounds(12, 24, cardW, 30);
+                _cardsHost.Controls.Add(empty);
+            }
+            else
+            {
+                int lastGroupOrder = -999;
+                for (int i = 0; i < visible.Count; i++)
+                {
+                    UsbPortMapEntry item = visible[i];
+                    if (item.SpeedGroupOrder != lastGroupOrder)
+                    {
+                        lastGroupOrder = item.SpeedGroupOrder;
+                        int groupCount = 0;
+                        for (int k = i; k < visible.Count && visible[k].SpeedGroupOrder == lastGroupOrder; k++) { groupCount++; }
+                        string groupTitle = !String.IsNullOrWhiteSpace(item.SpeedGroupKey) ? item.SpeedGroupKey : "USB Devices";
+                        Color secColor = SpeedSectionColor(lastGroupOrder);
+
+                        Panel secHdr = new Panel();
+                        secHdr.BackColor = ExovancePalette.Background;
+                        secHdr.SetBounds(2, cy, cardW, secH);
+
+                        Label secLbl = new Label();
+                        secLbl.Text = String.Format("{0}   ({1} {2})", groupTitle.ToUpperInvariant(), groupCount, groupCount == 1 ? "device" : "devices");
+                        secLbl.ForeColor = secColor;
+                        secLbl.BackColor = ExovancePalette.Background;
+                        secLbl.Font = _badgeFont;
+                        secLbl.TextAlign = ContentAlignment.BottomLeft;
+                        secLbl.SetBounds(4, 0, cardW - 8, secH - 4);
+                        secHdr.Controls.Add(secLbl);
+
+                        Panel line = new Panel();
+                        line.BackColor = Color.FromArgb(90, secColor);
+                        line.SetBounds(4, secH - 2, cardW - 8, 1);
+                        secHdr.Controls.Add(line);
+
+                        _cardsHost.Controls.Add(secHdr);
+                        cy += secH + 6;
+                    }
+
+                    ExovanceUsbDeviceCard card = new ExovanceUsbDeviceCard(item, _cardTitleFont, _bodyFont, _badgeFont);
+                    card.SetBounds(2, cy, cardW, cardH);
+                    _cardsHost.Controls.Add(card);
+                    cy += cardH + 10;
+                }
+            }
+
+            // Show hardware root port capability map at the bottom (which physical ports are 3.1/3.0/2.0/1.1)
+            HashSet<string> seenCtrlSummaries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _allEntries.Count; i++)
+            {
+                UsbPortMapEntry e = _allEntries[i];
+                if (e == null || String.IsNullOrWhiteSpace(e.ControllerPortSummary)) { continue; }
+                if (_onlySelectedController && !String.IsNullOrWhiteSpace(_initialControllerKey) &&
+                    !String.Equals(e.ControllerKey ?? "", _initialControllerKey, StringComparison.OrdinalIgnoreCase)) { continue; }
+                string key = (e.ControllerKey ?? "") + "|" + e.ControllerPortSummary;
+                if (!seenCtrlSummaries.Add(key)) { continue; }
+
+                cy += 6;
+                Label pHdr = new Label();
+                pHdr.Text = String.Format("HARDWARE ROOT PORTS — {0} USB CONTROLLER ({1})", (e.ControllerOrigin ?? "Chipset").ToUpperInvariant(), e.ControllerMaxSpeed ?? "");
+                pHdr.ForeColor = ExovancePalette.Muted;
+                pHdr.BackColor = ExovancePalette.Background;
+                pHdr.Font = _badgeFont;
+                pHdr.SetBounds(6, cy, cardW - 12, Math.Max(20, _badgeFont.Height + 4));
+                _cardsHost.Controls.Add(pHdr);
+                cy += pHdr.Height + 4;
+
+                Label pBody = new Label();
+                pBody.Text = e.ControllerPortSummary;
+                pBody.ForeColor = ExovancePalette.Text;
+                pBody.BackColor = ExovancePalette.Card;
+                pBody.Font = _bodyFont;
+                pBody.Padding = new Padding(10, 8, 10, 8);
+                Size pref = TextRenderer.MeasureText(e.ControllerPortSummary, _bodyFont, new Size(Math.Max(200, cardW - 24), 400), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                int boxH = Math.Max(38, pref.Height + 20);
+                pBody.SetBounds(2, cy, cardW, boxH);
+                _cardsHost.Controls.Add(pBody);
+                cy += boxH + 10;
+            }
+        }
+        finally
+        {
+            _cardsHost.ResumeLayout(true);
+        }
+    }
+
+    private void CopySummaryToClipboard()
+    {
+        try
+        {
+            List<UsbPortMapEntry> list = GetFilteredEntries();
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(String.Format("Exovance USB Ports & Devices ({0}) - {1} device(s)", _platformLabel, list.Count));
+            for (int i = 0; i < list.Count; i++)
+            {
+                UsbPortMapEntry r = list[i];
+                sb.AppendLine(String.Format("- {0} [{1}] | {2} | {3} -> {4} | Poll: {5} | {6}: {7}",
+                    r.DeviceName, r.Role, r.PortPathDisplay, r.PortMaxSpeed, r.DeviceLinkSpeed, r.DescriptorPollingLabel, r.StatusLevel, r.StatusHint));
+            }
+            Clipboard.SetText(sb.ToString());
+        }
+        catch { }
+    }
+}
+
 public static class DeviceTopologyNative
 {
     public static DeviceTopologySnapshot BuildDeviceTopologySnapshot()
@@ -31207,7 +31801,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_device_tweaker_v2_20261209_smart2'
+    $cacheKey = 'exovance_device_tweaker_v2_20261209_usbcards'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -48053,10 +48647,17 @@ function Get-ExovanceCpuProfileSummary {
 }
 
 function Get-ExovanceUsbPortMap {
+    param([switch]$ForceRefresh)
     $rows = [System.Collections.Generic.List[UsbPortMapEntry]]::new()
     try {
         if (-not ('ExovanceUsbPortMapBuilder' -as [type])) { return $rows }
-        $dm = if ($script:StartupModel -and $script:StartupModel.DiscoveryModel) { $script:StartupModel.DiscoveryModel } elseif ($script:DiscoveryModel) { $script:DiscoveryModel } else { $null }
+        $dm = $null
+        if ($ForceRefresh) {
+            try { $dm = [DeviceTweakerDiscovery]::BuildModel() } catch { $dm = $null }
+        }
+        if ($null -eq $dm) {
+            $dm = if ($script:StartupModel -and $script:StartupModel.DiscoveryModel) { $script:StartupModel.DiscoveryModel } elseif ($script:DiscoveryModel) { $script:DiscoveryModel } else { $null }
+        }
         if ($null -eq $dm) { return $rows }
 
         $hids = [System.Collections.Generic.List[UsbHidDeviceInfo]]::new()
@@ -48079,7 +48680,7 @@ function Get-ExovanceUsbPortMap {
             }
         }
         $hasUnusedCpu = ($script:StartupModel -and $script:StartupModel.UsbUnusedCpuControllers -and $script:StartupModel.UsbUnusedCpuControllers.Count -gt 0)
-        $plat = Get-ExovancePlatformSnapshot
+        $plat = Get-ExovancePlatformSnapshot -ForceRefresh:$ForceRefresh
         $isLap = if ($plat) { [bool]$plat.IsLaptop } else { $false }
 
         $built = [ExovanceUsbPortMapBuilder]::Build($dm, $hids, $auds, $usbs, $isLap, $hasUnusedCpu)
@@ -48126,119 +48727,29 @@ function Show-ExovancePollingTestDialog {
 }
 
 function Show-ExovanceUsbMapDialog {
-    param([System.Windows.Forms.IWin32Window]$Owner = $null)
-    $rows = @(Get-ExovanceUsbPortMap)
+    param(
+        [System.Windows.Forms.IWin32Window]$Owner = $null,
+        [string]$ControllerRegistryPath = ''
+    )
+    $list = Get-ExovanceUsbPortMap
     $plat = Get-ExovancePlatformSnapshot
     $platLabel = if ($plat) { [string]$plat.PlatformRoleLabel } else { 'Desktop' }
-    $warnCount = @($rows | Where-Object { $_.StatusLevel -ne 'OK' }).Count
 
-    $dialog = [System.Windows.Forms.Form]::new()
-    try {
-        $dialog.Text = 'Exovance - USB Controller & Physical Port Map'
-        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
-        $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.MaximizeBox = $false
-        $dialog.MinimizeBox = $false
-        $dialog.BackColor = [ExovancePalette]::Background
-        $dialog.Font = $script:fontCache10
-        $dialog.ClientSize = [System.Drawing.Size]::new(1020, 560)
-        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
-
-        $hdr = [System.Windows.Forms.Label]::new()
-        $hdr.Text = "USB Topology & Physical Port Inspector  ($($rows.Count) devices detected | $warnCount warnings | Platform: $platLabel)"
-        $hdr.ForeColor = [ExovancePalette]::Accent
-        $hdr.Font = $script:fontCache12
-        $hdr.SetBounds(20, 14, 980, 26)
-        $dialog.Controls.Add($hdr)
-
-        $sub = [System.Windows.Forms.Label]::new()
-        $sub.Text = 'Shows exact controller origin (CPU Direct vs Chipset), physical port/hub path, port max speed vs current device link speed, and all-interface descriptor polling rate.'
-        $sub.ForeColor = [ExovancePalette]::Muted
-        $sub.Font = $script:fontCache9
-        $sub.SetBounds(20, 42, 980, 22)
-        $dialog.Controls.Add($sub)
-
-        $lv = [System.Windows.Forms.ListView]::new()
-        $lv.View = 'Details'
-        $lv.FullRowSelect = $true
-        $lv.GridLines = $true
-        $lv.HeaderStyle = 'Nonclickable'
-        $lv.BackColor = [ExovancePalette]::Card
-        $lv.ForeColor = [ExovancePalette]::Text
-        $lv.Font = $script:fontCache9
-        $lv.SetBounds(20, 72, 980, 424)
-        [void]$lv.Columns.Add('Controller', 132)
-        [void]$lv.Columns.Add('Port / Path', 128)
-        [void]$lv.Columns.Add('Device Name', 174)
-        [void]$lv.Columns.Add('Role', 80)
-        [void]$lv.Columns.Add('Port Max -> Link Speed', 194)
-        [void]$lv.Columns.Add('Desc. Hz', 86)
-        [void]$lv.Columns.Add('Status / Hint', 156)
-
-        $copyLines = [System.Collections.Generic.List[string]]::new()
-        [void]$copyLines.Add("Exovance USB Port Map ($platLabel) - $($rows.Count) devices")
-        $ctrlIndexMap = @{}
-        $ctrlSeq = 0
-        foreach ($r in $rows) {
-            $ck = if (-not [string]::IsNullOrWhiteSpace([string]$r.ControllerKey)) { [string]$r.ControllerKey } else { [string]$r.ControllerName }
-            if (-not $ctrlIndexMap.ContainsKey($ck)) { $ctrlSeq++; $ctrlIndexMap[$ck] = $ctrlSeq }
-            $ctrlCol = "$($r.ControllerOrigin) #$($ctrlIndexMap[$ck])"
-            $speedCol = "$($r.PortMaxSpeed) -> $($r.DeviceLinkSpeed)"
-            $item = [System.Windows.Forms.ListViewItem]::new($ctrlCol)
-            [void]$item.SubItems.Add([string]$r.PortPathDisplay)
-            [void]$item.SubItems.Add([string]$r.DeviceName)
-            [void]$item.SubItems.Add([string]$r.Role)
-            [void]$item.SubItems.Add($speedCol)
-            [void]$item.SubItems.Add([string]$r.DescriptorPollingLabel)
-            [void]$item.SubItems.Add([string]$r.StatusHint)
-            if ($r.StatusLevel -eq 'CRITICAL') { $item.ForeColor = [ExovancePalette]::Error }
-            elseif ($r.StatusLevel -eq 'WARN') { $item.ForeColor = [ExovancePalette]::Warning }
-            elseif ($r.Role -eq 'Mouse' -or $r.Role -eq 'Keyboard' -or $r.Role -eq 'Controller') { $item.ForeColor = [ExovancePalette]::Accent }
-            [void]$lv.Items.Add($item)
-            [void]$copyLines.Add("[$ctrlCol] $($r.PortPathDisplay) | $($r.DeviceName) ($($r.Role)) | $speedCol | Poll: $($r.DescriptorPollingLabel) | $($r.StatusLevel): $($r.StatusHint)")
-        }
-        if ($rows.Count -eq 0) {
-            $emptyItem = [System.Windows.Forms.ListViewItem]::new('-')
-            [void]$emptyItem.SubItems.Add('-')
-            [void]$emptyItem.SubItems.Add('No active USB endpoint descriptors were enumerated.')
-            [void]$emptyItem.SubItems.Add('-')
-            [void]$emptyItem.SubItems.Add('-')
-            [void]$emptyItem.SubItems.Add('-')
-            [void]$emptyItem.SubItems.Add('Run as Administrator for full USB hub IOCTL access')
-            $emptyItem.ForeColor = [ExovancePalette]::Muted
-            [void]$lv.Items.Add($emptyItem)
-        }
-        $dialog.Controls.Add($lv)
-
-        $btnPoll = [ExovanceActionButton]::new()
-        $btnPoll.Text = 'LIVE POLLING TEST'
-        $btnPoll.Primary = $true
-        $btnPoll.Font = $script:fontCache9
-        $btnPoll.SetBounds(20, 508, 170, 36)
-        $btnPoll.Tag = $dialog
-        $btnPoll.Add_Click({ Show-ExovancePollingTestDialog -Owner $this.Tag })
-        $dialog.Controls.Add($btnPoll)
-
-        $btnCopy = [ExovanceActionButton]::new()
-        $btnCopy.Text = 'COPY MAP'
-        $btnCopy.Primary = $false
-        $btnCopy.Font = $script:fontCache9
-        $btnCopy.SetBounds(200, 508, 120, 36)
-        $btnCopy.Tag = ($copyLines -join "`r`n")
-        $btnCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText([string]$this.Tag) } catch { } })
-        $dialog.Controls.Add($btnCopy)
-
-        $btnClose = [ExovanceActionButton]::new()
-        $btnClose.Text = 'CLOSE'
-        $btnClose.Primary = $false
-        $btnClose.Font = $script:fontCache9
-        $btnClose.SetBounds(880, 508, 120, 36)
-        $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
-        $dialog.CancelButton = $btnClose
-        $dialog.Controls.Add($btnClose)
-
-        if ($Owner) { [void]$dialog.ShowDialog($Owner) } else { [void]$dialog.ShowDialog() }
-    } finally { $dialog.Dispose() }
+    if ('ExovanceUsbInspectorForm' -as [type]) {
+        $dlg = [ExovanceUsbInspectorForm]::new($list, $platLabel, $ControllerRegistryPath)
+        try {
+            $dlg.RefreshCallback = [System.Func[System.Collections.Generic.List[UsbPortMapEntry]]]{
+                return (Get-ExovanceUsbPortMap -ForceRefresh)
+            }
+            $dlg.PollingTestClick = [System.EventHandler]{
+                param($s, $e)
+                Show-ExovancePollingTestDialog -Owner ($s -as [System.Windows.Forms.IWin32Window])
+            }
+            if ($Owner) { [void]$dlg.ShowDialog($Owner) } else { [void]$dlg.ShowDialog() }
+        } finally { $dlg.Dispose() }
+        return
+    }
+    Show-DarkMessageBox -Message 'USB Port Inspector is not available in this session.' -Title 'USB Map' -Icon Warning
 }
 
 function Get-ExovanceAutoAuditReport {
@@ -48584,7 +49095,8 @@ function Get-ExovanceAutoAuditReport {
 
 function Show-ExovanceAutoAuditDialog {
     param([System.Windows.Forms.IWin32Window]$Owner = $null)
-    $report = Get-ExovanceAutoAuditReport
+    $freshPlat = Get-ExovancePlatformSnapshot -ForceRefresh
+    $report = Get-ExovanceAutoAuditReport -PlatformSnapshot $freshPlat
     $cpuSummary = Get-ExovanceCpuProfileSummary
 
     $dialog = [System.Windows.Forms.Form]::new()
@@ -48726,6 +49238,18 @@ function Show-ExovanceAutoAuditDialog {
         $btnCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText([string]$this.Tag) } catch { } })
         $dialog.Controls.Add($btnCopy)
 
+        $btnRefresh = [ExovanceActionButton]::new()
+        $btnRefresh.Text = 'REFRESH'
+        $btnRefresh.Primary = $false
+        $btnRefresh.Font = $script:fontCache9
+        $btnRefresh.SetBounds(490, 608, 118, 36)
+        $btnRefresh.Tag = $dialog
+        $btnRefresh.Add_Click({
+            $d = $this.Tag
+            if ($d) { $d.Tag = 'REFRESH'; $d.Close() }
+        })
+        $dialog.Controls.Add($btnRefresh)
+
         $btnClose = [ExovanceActionButton]::new()
         $btnClose.Text = 'CLOSE'
         $btnClose.Primary = $true
@@ -48736,7 +49260,9 @@ function Show-ExovanceAutoAuditDialog {
         $dialog.Controls.Add($btnClose)
 
         if ($Owner) { [void]$dialog.ShowDialog($Owner) } else { [void]$dialog.ShowDialog() }
+        $wantsRefresh = ([string]$dialog.Tag -eq 'REFRESH')
     } finally { $dialog.Dispose() }
+    if ($wantsRefresh) { Show-ExovanceAutoAuditDialog -Owner $Owner }
 }
 
 function Build-ExovanceDeviceToolbar {
@@ -48951,6 +49477,13 @@ Measure-Function 'Build-StartupUI' {
     Ensure-DeviceEditorNativeBuildContext
     $script:_deviceEditorNativeMetrics.StartTop = [int]$script:_topPosUIBuild
     $script:_deviceEditorNativeMetrics.DeviceBoxSpacing = [int]$deviceBoxSpacing
+
+    [DeviceEditorBuilder]::UsbInspectClickHandler = [System.EventHandler]{
+        param($s, $e)
+        $ctrlPath = if ($s -and $s.Tag) { [string]$s.Tag } else { '' }
+        $ownerWin = if ($s -is [System.Windows.Forms.Control]) { $s.FindForm() } else { $null }
+        Show-ExovanceUsbMapDialog -Owner $ownerWin -ControllerRegistryPath $ctrlPath
+    }
 
     $_startupUiOptions = [StartupUiOptions]::new()
     $_startupUiOptions.ExistingForm = $form

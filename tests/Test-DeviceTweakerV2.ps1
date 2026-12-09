@@ -594,9 +594,13 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $mRow = @($map | Where-Object { $_.Role -eq 'Mouse' })[0]
         $aRow = @($map | Where-Object { $_.Role -eq 'Microphone' })[0]
         $cRow = @($map | Where-Object { $_.VidPid -eq '045E:0B12' })[0]
-        Assert-True ($null -ne $mRow -and $mRow.IsViaHub -and $mRow.PortPathDisplay -eq 'Port #2 -> Hub -> Port #4' -and $mRow.DescriptorPollingHz -eq 8000.0 -and $mRow.SharesControllerWithAudioOrCam -and $mRow.StatusLevel -eq 'CRITICAL') 'Mouse hub/8K/shared-audio classification failed.'
+        Assert-True ($null -ne $mRow -and $mRow.IsViaHub -and $mRow.PortPathDisplay -eq 'Port #2 -> Hub -> Port #4' -and $mRow.DescriptorPollingHz -eq 8000.0 -and $mRow.SharesControllerWithAudioOrCam -and $mRow.StatusLevel -eq 'CRITICAL' -and $mRow.SpeedGroupOrder -eq 2) 'Mouse hub/8K/shared-audio classification failed.'
         Assert-True ($null -ne $aRow -and (-not $aRow.IsViaHub) -and $aRow.PortPathDisplay -eq 'Port #4 (Direct)' -and $aRow.HasSpeedDowngrade -and $aRow.StatusLevel -eq 'WARN') 'USB 3.0 speed downgrade detection failed.'
-        Assert-True ($null -ne $cRow -and $cRow.Role -eq 'Controller') "Microsoft Xbox Controller misclassified as $($cRow.Role)."
+        Assert-True ($null -ne $cRow -and $cRow.Role -eq 'Controller' -and $cRow.SpeedGroupOrder -eq 3) "Microsoft Xbox Controller misclassified as $($cRow.Role)."
+        $insp = New-Object ExovanceUsbInspectorForm($map, 'Desktop', '')
+        try {
+            Assert-True ($insp.Text -like '*USB Ports*') 'USB Inspector form title missing.'
+        } finally { $insp.Dispose() }
     }
     Test-Case 'ExovanceRawInputPollingForm constructs and disposes cleanly with zero GDI leaks' {
         $rf = New-Object ExovanceRawInputPollingForm(8000.0, 'MCHOSE L7 Ultra', 1000.0, 'Wooting 60HE')
