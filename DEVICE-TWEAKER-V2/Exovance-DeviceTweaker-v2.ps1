@@ -2906,7 +2906,7 @@ function Start-DeviceTopologySnapshotPrefetch {
 
 function Test-DeviceTweakerMergedTypesAvailable {
     try {
-        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]))
+        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]) -and ('ExovancePlatformInfo' -as [type]) -and ('ExovanceUsbPortMapBuilder' -as [type]) -and ('ExovanceRawInputPollingForm' -as [type]))
     } catch {
         return $false
     }
@@ -18510,6 +18510,9 @@ public sealed class UsbEndpointRoleSpecRecord
     public string VidPid { get; set; }
     public string InstanceId { get; set; }
     public int? InterfaceNumber { get; set; }
+    public int PortNumber { get; set; }
+    public bool IsViaHub { get; set; }
+    public string TopologyPath { get; set; }
 }
 
 public sealed class PollingRateLookupRecord
@@ -19475,7 +19478,7 @@ public static class DeviceTweakerPathHelpers
                 if (ep == null) { continue; }
                 if (String.Equals(ep.TransferType, "Interrupt", StringComparison.OrdinalIgnoreCase) && String.Equals(ep.Direction, "IN", StringComparison.OrdinalIgnoreCase) && ep.AlternateSetting == 0)
                 {
-                    if (ep.bInterval < bestBInterval) { bestBInterval = ep.bInterval; best = ep; }
+                    if (ep.bInterval > 0 && ep.bInterval < bestBInterval) { bestBInterval = ep.bInterval; best = ep; }
                 }
             }
             if (best == null || best.bInterval <= 0) { continue; }
@@ -19846,7 +19849,20 @@ public static class DeviceTweakerPathHelpers
             string token = GetUsbEndpointSpecDisplayToken(ep.UsbVersion, ep.Speed);
             if (String.IsNullOrWhiteSpace(token)) { continue; }
             int rank = GetUsbVersionTokenSortRank(token);
-            string entryKey = productLabel + "|" + trimmedRole + "|" + token + "|" + pair.ColonKey + "|" + interfaceKey;
+            bool isViaHub = false;
+            if (!String.IsNullOrWhiteSpace(ep.TopologyPath))
+            {
+                string tp = ep.TopologyPath;
+                int pCount = 0;
+                int scanIdx = 0;
+                while ((scanIdx = tp.IndexOf("Port", scanIdx, StringComparison.OrdinalIgnoreCase)) >= 0) { pCount++; scanIdx += 4; }
+                if (pCount > 1 || tp.IndexOf("/Hub", StringComparison.OrdinalIgnoreCase) >= 0 || tp.IndexOf("->Hub", StringComparison.OrdinalIgnoreCase) >= 0 || tp.IndexOf("/H/", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    isViaHub = true;
+                }
+            }
+            string topoKey = !String.IsNullOrWhiteSpace(ep.TopologyPath) ? ep.TopologyPath.Trim() : ("P" + ep.PortNumber.ToString());
+            string entryKey = productLabel + "|" + trimmedRole + "|" + token + "|" + pair.ColonKey + "|" + interfaceKey + "|" + topoKey;
             if (!seen.Add(entryKey)) { continue; }
             records.Add(new UsbEndpointRoleSpecRecord
             {
@@ -19857,7 +19873,10 @@ public static class DeviceTweakerPathHelpers
                 Rank = rank,
                 VidPid = pair.ColonKey,
                 InstanceId = instanceId,
-                InterfaceNumber = hasMi ? (int?)mi : null
+                InterfaceNumber = hasMi ? (int?)mi : null,
+                PortNumber = ep.PortNumber,
+                IsViaHub = isViaHub,
+                TopologyPath = ep.TopologyPath
             });
         }
         return records;
@@ -23047,6 +23066,9 @@ public static class DeviceTweakerDiscovery
         public string VidPid;
         public string InstanceId;
         public int? InterfaceNumber;
+        public int PortNumber;
+        public bool IsViaHub;
+        public string TopologyPath;
     }
 
     private sealed class PciIdsResolvedParts
@@ -23798,7 +23820,10 @@ public static class DeviceTweakerDiscovery
                 Rank = record.Rank,
                 VidPid = record.VidPid,
                 InstanceId = record.InstanceId,
-                InterfaceNumber = record.InterfaceNumber
+                InterfaceNumber = record.InterfaceNumber,
+                PortNumber = record.PortNumber,
+                IsViaHub = record.IsViaHub,
+                TopologyPath = record.TopologyPath
             });
         }
     }
@@ -23826,7 +23851,7 @@ public static class DeviceTweakerDiscovery
         if (entries.Count == 1)
         {
             EndpointSpecEntry e = entries[0];
-            return "Endpoint use: " + FormatEndpointProductRoleText(e.ProductString, e.Role) + " - " + e.SpeedToken;
+            return "Endpoint use: " + FormatEndpointProductRoleText(e.ProductString, e.Role, e.PortNumber, e.IsViaHub) + " - " + e.SpeedToken;
         }
         Dictionary<string, List<EndpointSpecEntry>> bySpeed = new Dictionary<string, List<EndpointSpecEntry>>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, int> maxRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -23854,7 +23879,7 @@ public static class DeviceTweakerDiscovery
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < list.Count; i++)
             {
-                string txt = FormatEndpointProductRoleText(list[i].ProductString, list[i].Role);
+                string txt = FormatEndpointProductRoleText(list[i].ProductString, list[i].Role, list[i].PortNumber, list[i].IsViaHub);
                 if (seen.Add(txt)) { deviceTexts.Add(txt); }
             }
             if (deviceTexts.Count > 0) { parts.Add(speed + ": " + String.Join(", ", deviceTexts.ToArray())); }
@@ -23885,11 +23910,21 @@ public static class DeviceTweakerDiscovery
         return String.Compare(SafeText(a.Role), SafeText(b.Role), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string FormatEndpointProductRoleText(string product, string role)
+    private static string FormatEndpointProductRoleText(string product, string role, int portNumber, bool isViaHub)
     {
         string p = String.IsNullOrWhiteSpace(product) ? "Unknown USB device" : product.Trim();
         string r = String.IsNullOrWhiteSpace(role) ? "Unknown" : role.Trim();
-        return "\"" + p.Replace('"', '\'') + "\" (" + r.Replace('"', '\'') + ")";
+        string portTag = "";
+        if (portNumber > 0)
+        {
+            portTag = isViaHub ? (" [Port #" + portNumber.ToString() + " via Hub]") : (" [Port #" + portNumber.ToString() + "]");
+        }
+        return "\"" + p.Replace('"', '\'') + "\" (" + r.Replace('"', '\'') + ")" + portTag;
+    }
+
+    private static string FormatEndpointProductRoleText(string product, string role)
+    {
+        return FormatEndpointProductRoleText(product, role, 0, false);
     }
 
     private static string ConvertUsbHostControllerPathToPnpKey(string hostControllerPath)
@@ -29617,28 +29652,32 @@ public static class DeviceTweakerFormFactory
     {
         DeviceTweakerHeaderControlsNative c = new DeviceTweakerHeaderControlsNative();
         HeaderSurface surface = new HeaderSurface();
-        surface.SetBounds(0, 0, panel != null ? Math.Max(360, panel.ClientSize.Width) : 1000, 150);
         surface.BackColor = ExovancePalette.Card;
         surface.Hero = true;
         surface.Font = linkFont ?? Control.DefaultFont;
         surface.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        Font wordmark = new Font("Segoe UI", 24.0f, FontStyle.Bold);
+        Font wordmark = new Font("Segoe UI", 22.0f, FontStyle.Bold);
         surface.Disposed += delegate { wordmark.Dispose(); };
         c.Surface = surface;
-        c.TitlePrefix = surface.AddText("EXOVANCE", wordmark, ExovancePalette.Text, 78, 25);
-        c.Author = surface.AddText("DEVICE TWEAKER  /  V2", linkFont, ExovancePalette.Muted, c.TitlePrefix.LocalRight + 24, 46);
-        c.SecretTweakPrefix = surface.AddText("A clearer view of your hardware. Precise control over every change.", linkFont, ExovancePalette.Muted, 42, 80);
-        c.SecretTweakBuy = surface.AddText("", linkFont, lightGray, 42, 112);
-        c.BeyondServicePrefix = surface.AddText("", linkFont, lightGray, 42, 112);
-        c.Service = surface.AddLink("Help", linkFont, ExovancePalette.Accent, ExovancePalette.Text, 42, 112);
+        c.TitlePrefix = surface.AddText("EXOVANCE", wordmark, ExovancePalette.Text, 78, 22);
+        int authorY = Math.Max(26, c.TitlePrefix.Top + Math.Max(0, (c.TitlePrefix.Height - HeaderSurface.MeasureTextSize("DEVICE TWEAKER / V2", linkFont).Height) / 2) + 2);
+        c.Author = surface.AddText("DEVICE TWEAKER  /  V2", linkFont, ExovancePalette.Muted, c.TitlePrefix.LocalRight + 22, authorY);
+        int subY = Math.Max(74, c.TitlePrefix.LocalBottom + 10);
+        c.SecretTweakPrefix = surface.AddText("A clearer view of your hardware. Precise control over every change.", linkFont, ExovancePalette.Muted, 42, subY);
+        int linksY = Math.Max(108, c.SecretTweakPrefix.LocalBottom + 10);
+        c.SecretTweakBuy = surface.AddText("", linkFont, lightGray, 42, linksY);
+        c.BeyondServicePrefix = surface.AddText("", linkFont, lightGray, 42, linksY);
+        c.Service = surface.AddLink("Help", linkFont, ExovancePalette.Accent, ExovancePalette.Text, 42, linksY);
         int guidesX = Math.Max(104, c.Service.LocalRight + 24);
-        c.BeyondGuidesPrefix = surface.AddText("", linkFont, lightGray, guidesX, 112);
-        c.Guides = surface.AddLink("Credits", linkFont, ExovancePalette.Muted, ExovancePalette.Text, guidesX, 112);
+        c.BeyondGuidesPrefix = surface.AddText("", linkFont, lightGray, guidesX, linksY);
+        c.Guides = surface.AddLink("Credits", linkFont, ExovancePalette.Muted, ExovancePalette.Text, guidesX, linksY);
         int logsX = Math.Max(186, c.Guides.LocalRight + 24);
-        c.Gaming = surface.AddText("", linkFont, lightGray, logsX, 112);
-        c.Logs = surface.AddLink("Logs", linkFont, ExovancePalette.Accent, ExovancePalette.Text, logsX, 112);
-        int feedbackX = Math.Max(370, c.Logs.LocalRight + 150);
-        c.Feedback = surface.AddText("Ready - no changes applied", linkFont, ExovancePalette.Muted, feedbackX, 112);
+        c.Gaming = surface.AddText("", linkFont, lightGray, logsX, linksY);
+        c.Logs = surface.AddLink("Logs", linkFont, ExovancePalette.Accent, ExovancePalette.Text, logsX, linksY);
+        int feedbackX = Math.Max(340, c.Logs.LocalRight + 64);
+        c.Feedback = surface.AddText("Ready - no changes applied", linkFont, ExovancePalette.Muted, feedbackX, linksY);
+        int surfaceH = Math.Max(150, Math.Max(c.Service.LocalBottom, c.Feedback.LocalBottom) + 18);
+        surface.SetBounds(0, 0, panel != null ? Math.Max(360, panel.ClientSize.Width) : 1000, surfaceH);
         if (panel != null) { panel.Controls.Add(surface); }
         return c;
     }
@@ -29917,6 +29956,1206 @@ public static class DeviceTweakerFormFactory
 }
 
 
+public sealed class ExovancePlatformSnapshot
+{
+    public int RawPlatformRole { get; set; }
+    public bool HasBattery { get; set; }
+    public bool IsLaptop { get; set; }
+    public string PlatformRoleLabel { get; set; }
+    public string ActivePowerSchemeGuid { get; set; }
+    public string ActivePowerSchemeName { get; set; }
+    public bool IsBalancedPowerPlan { get; set; }
+    public int UsbSelectiveSuspendAc { get; set; }
+    public int ProcessorIdleDisableAc { get; set; }
+    public string WindowsProductName { get; set; }
+    public string WindowsDisplayVersion { get; set; }
+    public int WindowsBuildNumber { get; set; }
+    public int WindowsUbr { get; set; }
+    public bool HagsEnabled { get; set; }
+    public bool GameModeEnabled { get; set; }
+    public bool WindowedOptEnabled { get; set; }
+    public bool VbsEnabled { get; set; }
+}
+
+public static class ExovancePlatformInfo
+{
+    private static readonly Guid GUID_SUB_USB = new Guid("2a737441-1930-4402-8d77-b2bebba308a3");
+    private static readonly Guid GUID_USB_SELECTIVE_SUSPEND = new Guid("48e6b7a6-50f5-4782-a5d4-53bb8f07e226");
+    private static readonly Guid GUID_SUB_PROCESSOR = new Guid("54533251-82be-4824-96c1-47b60b740d00");
+    private static readonly Guid GUID_PROCESSOR_IDLEDISABLE = new Guid("5d76a2ca-e8c0-402f-a133-2158492d58ad");
+    private static readonly Guid GUID_BALANCED_SCHEME = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
+
+    [DllImport("powrprof.dll", SetLastError = false)]
+    private static extern int PowerDeterminePlatformRoleEx(uint Version);
+
+    [DllImport("powrprof.dll", SetLastError = false)]
+    private static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
+
+    [DllImport("powrprof.dll", SetLastError = false)]
+    private static extern uint PowerReadFriendlyName(IntPtr RootPowerKey, ref Guid SchemeGuid, IntPtr SubGroupOfPowerSettingsGuid, IntPtr PowerSettingGuid, IntPtr Buffer, ref uint BufferSize);
+
+    [DllImport("powrprof.dll", SetLastError = false)]
+    private static extern uint PowerReadACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint AcValueIndex);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    public static ExovancePlatformSnapshot Collect()
+    {
+        ExovancePlatformSnapshot snap = new ExovancePlatformSnapshot();
+        snap.RawPlatformRole = 0;
+        snap.HasBattery = false;
+        snap.IsLaptop = false;
+        snap.PlatformRoleLabel = "Desktop";
+        snap.ActivePowerSchemeGuid = "";
+        snap.ActivePowerSchemeName = "Unknown";
+        snap.IsBalancedPowerPlan = false;
+        snap.UsbSelectiveSuspendAc = -1;
+        snap.ProcessorIdleDisableAc = -1;
+        snap.WindowsProductName = "Windows";
+        snap.WindowsDisplayVersion = "";
+        snap.WindowsBuildNumber = 0;
+        snap.WindowsUbr = 0;
+        snap.HagsEnabled = false;
+        snap.GameModeEnabled = true;
+        snap.WindowedOptEnabled = true;
+        snap.VbsEnabled = false;
+
+        try { snap.RawPlatformRole = PowerDeterminePlatformRoleEx(2u); } catch { snap.RawPlatformRole = 0; }
+        try
+        {
+            BatteryChargeStatus bcs = SystemInformation.PowerStatus.BatteryChargeStatus;
+            snap.HasBattery = ((bcs & BatteryChargeStatus.NoSystemBattery) == 0) && (bcs != BatteryChargeStatus.Unknown);
+        }
+        catch { snap.HasBattery = false; }
+
+        if (snap.RawPlatformRole == 2 || snap.RawPlatformRole == 8 || snap.HasBattery)
+        {
+            snap.IsLaptop = true;
+            snap.PlatformRoleLabel = (snap.RawPlatformRole == 8) ? "Tablet/Laptop" : "Laptop";
+        }
+        else if (snap.RawPlatformRole == 3)
+        {
+            snap.PlatformRoleLabel = "Workstation";
+        }
+        else if (snap.RawPlatformRole == 4 || snap.RawPlatformRole == 5 || snap.RawPlatformRole == 7)
+        {
+            snap.PlatformRoleLabel = "Server";
+        }
+        else
+        {
+            snap.PlatformRoleLabel = "Desktop";
+        }
+
+        Guid activeGuid = Guid.Empty;
+        IntPtr guidPtr = IntPtr.Zero;
+        try
+        {
+            if (PowerGetActiveScheme(IntPtr.Zero, out guidPtr) == 0u && guidPtr != IntPtr.Zero)
+            {
+                activeGuid = (Guid)Marshal.PtrToStructure(guidPtr, typeof(Guid));
+                snap.ActivePowerSchemeGuid = activeGuid.ToString("D");
+                snap.IsBalancedPowerPlan = (activeGuid == GUID_BALANCED_SCHEME);
+
+                uint bufSize = 0u;
+                uint nameRc = PowerReadFriendlyName(IntPtr.Zero, ref activeGuid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, ref bufSize);
+                if ((nameRc == 0u || nameRc == 234u) && bufSize >= 2u && bufSize < 4096u)
+                {
+                    IntPtr nameBuf = Marshal.AllocHGlobal((int)bufSize);
+                    try
+                    {
+                        if (PowerReadFriendlyName(IntPtr.Zero, ref activeGuid, IntPtr.Zero, IntPtr.Zero, nameBuf, ref bufSize) == 0u && bufSize >= 2u)
+                        {
+                            string friendly = Marshal.PtrToStringUni(nameBuf, (int)(bufSize / 2u));
+                            if (friendly != null) { friendly = friendly.TrimEnd('\0').Trim(); }
+                            if (!String.IsNullOrWhiteSpace(friendly)) { snap.ActivePowerSchemeName = friendly; }
+                        }
+                    }
+                    finally { Marshal.FreeHGlobal(nameBuf); }
+                }
+
+                uint val = 0u;
+                Guid subUsb = GUID_SUB_USB;
+                Guid setSusp = GUID_USB_SELECTIVE_SUSPEND;
+                if (PowerReadACValueIndex(IntPtr.Zero, ref activeGuid, ref subUsb, ref setSusp, out val) == 0u)
+                {
+                    snap.UsbSelectiveSuspendAc = (int)val;
+                }
+
+                Guid subProc = GUID_SUB_PROCESSOR;
+                Guid setIdle = GUID_PROCESSOR_IDLEDISABLE;
+                if (PowerReadACValueIndex(IntPtr.Zero, ref activeGuid, ref subProc, ref setIdle, out val) == 0u)
+                {
+                    snap.ProcessorIdleDisableAc = (int)val;
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (guidPtr != IntPtr.Zero) { try { LocalFree(guidPtr); } catch { } }
+        }
+
+        if (String.IsNullOrWhiteSpace(snap.ActivePowerSchemeName) || snap.ActivePowerSchemeName == "Unknown")
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey rk = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", false))
+                {
+                    if (rk != null)
+                    {
+                        string gStr = Convert.ToString(rk.GetValue("ActivePowerScheme", ""));
+                        if (!String.IsNullOrWhiteSpace(gStr))
+                        {
+                            snap.ActivePowerSchemeGuid = gStr.Trim();
+                            if (gStr.IndexOf("381b4222-f694-41f0-9685-ff5bb260df2e", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                snap.IsBalancedPowerPlan = true;
+                                snap.ActivePowerSchemeName = "Balanced";
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        try
+        {
+            using (Microsoft.Win32.RegistryKey cv = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false))
+            {
+                if (cv != null)
+                {
+                    string prod = Convert.ToString(cv.GetValue("ProductName", "Windows"));
+                    string dv = Convert.ToString(cv.GetValue("DisplayVersion", ""));
+                    string bn = Convert.ToString(cv.GetValue("CurrentBuildNumber", "0"));
+                    int parsedBuild = 0;
+                    Int32.TryParse(bn, out parsedBuild);
+                    snap.WindowsBuildNumber = parsedBuild;
+                    if (parsedBuild >= 22000 && prod.IndexOf("Windows 10", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        prod = prod.Replace("Windows 10", "Windows 11");
+                    }
+                    snap.WindowsProductName = prod;
+                    snap.WindowsDisplayVersion = dv;
+                    object ubrObj = cv.GetValue("UBR", 0);
+                    if (ubrObj != null) { try { snap.WindowsUbr = Convert.ToInt32(ubrObj); } catch { } }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using (Microsoft.Win32.RegistryKey gd = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", false))
+            {
+                if (gd != null)
+                {
+                    object hw = gd.GetValue("HwSchMode", null);
+                    if (hw != null) { snap.HagsEnabled = (Convert.ToInt32(hw) == 2); }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using (Microsoft.Win32.RegistryKey gm = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\GameBar", false))
+            {
+                if (gm != null)
+                {
+                    object agm = gm.GetValue("AutoGameModeEnabled", null);
+                    if (agm != null) { snap.GameModeEnabled = (Convert.ToInt32(agm) != 0); }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            snap.WindowedOptEnabled = (snap.WindowsBuildNumber >= 22621);
+            using (Microsoft.Win32.RegistryKey dx = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", false))
+            {
+                if (dx != null)
+                {
+                    string val = Convert.ToString(dx.GetValue("DirectXUserGlobalSettings", ""));
+                    if (!String.IsNullOrWhiteSpace(val))
+                    {
+                        if (val.IndexOf("SwapEffectUpgradeEnable=0", StringComparison.OrdinalIgnoreCase) >= 0) { snap.WindowedOptEnabled = false; }
+                        else if (val.IndexOf("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase) >= 0) { snap.WindowedOptEnabled = true; }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            using (Microsoft.Win32.RegistryKey dg = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard", false))
+            {
+                if (dg != null)
+                {
+                    object evbs = dg.GetValue("EnableVirtualizationBasedSecurity", null);
+                    if (evbs != null && Convert.ToInt32(evbs) == 1) { snap.VbsEnabled = true; }
+                }
+            }
+            if (!snap.VbsEnabled)
+            {
+                using (Microsoft.Win32.RegistryKey hv = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", false))
+                {
+                    if (hv != null)
+                    {
+                        object en = hv.GetValue("Enabled", null);
+                        if (en != null && Convert.ToInt32(en) == 1) { snap.VbsEnabled = true; }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return snap;
+    }
+}
+
+public sealed class UsbPortMapEntry
+{
+    public string ControllerKey { get; set; }
+    public string ControllerName { get; set; }
+    public string ControllerOrigin { get; set; }
+    public string ControllerMaxSpeed { get; set; }
+    public int RootPortNumber { get; set; }
+    public int PortNumber { get; set; }
+    public bool IsViaHub { get; set; }
+    public string PortPathDisplay { get; set; }
+    public string TopologyPath { get; set; }
+    public string VidPid { get; set; }
+    public string DeviceName { get; set; }
+    public string Role { get; set; }
+    public string PortMaxSpeed { get; set; }
+    public string DeviceLinkSpeed { get; set; }
+    public string UsbVersion { get; set; }
+    public bool HasSpeedDowngrade { get; set; }
+    public double DescriptorPollingHz { get; set; }
+    public string DescriptorPollingLabel { get; set; }
+    public string InterfaceSummary { get; set; }
+    public bool SharesControllerWithAudioOrCam { get; set; }
+    public string StatusLevel { get; set; }
+    public string StatusHint { get; set; }
+}
+
+public static class ExovanceUsbPortMapBuilder
+{
+    private static int ParseFirstPortNumber(string topologyPath, int fallbackPort)
+    {
+        if (!String.IsNullOrWhiteSpace(topologyPath))
+        {
+            Match m = Regex.Match(topologyPath, @"(?:Port\s*#?|/P)(\d+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                int val;
+                if (Int32.TryParse(m.Groups[1].Value, out val) && val > 0) { return val; }
+            }
+        }
+        return fallbackPort;
+    }
+
+    private static bool DetectIsViaHub(string topologyPath)
+    {
+        if (String.IsNullOrWhiteSpace(topologyPath)) { return false; }
+        MatchCollection mc = Regex.Matches(topologyPath, @"(?:Port\s*#?|/P)\d+", RegexOptions.IgnoreCase);
+        if (mc.Count > 1) { return true; }
+        if (topologyPath.IndexOf("/Hub", StringComparison.OrdinalIgnoreCase) >= 0) { return true; }
+        if (topologyPath.IndexOf("->Hub", StringComparison.OrdinalIgnoreCase) >= 0) { return true; }
+        if (topologyPath.IndexOf("/H/", StringComparison.OrdinalIgnoreCase) >= 0) { return true; }
+        return false;
+    }
+
+    private static string BuildPortPathDisplay(string topologyPath, int rootPort, int leafPort, bool isViaHub)
+    {
+        if (!isViaHub)
+        {
+            return (leafPort > 0) ? ("Port #" + leafPort.ToString() + " (Direct)") : "Direct";
+        }
+        if (rootPort > 0 && leafPort > 0)
+        {
+            return "Port #" + rootPort.ToString() + " -> Hub -> Port #" + leafPort.ToString();
+        }
+        return (leafPort > 0) ? ("Hub -> Port #" + leafPort.ToString()) : "Via Hub";
+    }
+
+    private static Dictionary<int, string> ParsePortSummary(string portSummary)
+    {
+        Dictionary<int, string> map = new Dictionary<int, string>();
+        if (String.IsNullOrWhiteSpace(portSummary)) { return map; }
+        string[] parts = portSummary.Split(',');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            if (!p.StartsWith("P", StringComparison.OrdinalIgnoreCase)) { continue; }
+            int colon = p.IndexOf(':');
+            if (colon <= 1 || colon >= p.Length - 1) { continue; }
+            int pNum;
+            if (Int32.TryParse(p.Substring(1, colon - 1).Trim(), out pNum) && pNum > 0)
+            {
+                map[pNum] = p.Substring(colon + 1).Trim();
+            }
+        }
+        return map;
+    }
+
+    private static string FormatDeviceLinkSpeed(string speed, string usbVersion)
+    {
+        string s = (speed ?? String.Empty).Trim();
+        if (s.Equals("SuperPlus", StringComparison.OrdinalIgnoreCase)) { return "USB 3.1/3.2 SuperSpeed+ (10+ Gbps)"; }
+        if (s.Equals("Super", StringComparison.OrdinalIgnoreCase)) { return "USB 3.0 SuperSpeed (5 Gbps)"; }
+        if (s.Equals("High", StringComparison.OrdinalIgnoreCase)) { return "USB 2.0 High-Speed (480 Mbps)"; }
+        if (s.Equals("Full", StringComparison.OrdinalIgnoreCase)) { return "USB 1.1 Full-Speed (12 Mbps)"; }
+        if (s.Equals("Low", StringComparison.OrdinalIgnoreCase)) { return "USB 1.1 Low-Speed (1.5 Mbps)"; }
+        if (!String.IsNullOrWhiteSpace(usbVersion)) { return "USB " + usbVersion.Trim(); }
+        return "Unknown";
+    }
+
+    private static bool CheckSpeedDowngrade(string usbVersion, string speed)
+    {
+        if (String.IsNullOrWhiteSpace(usbVersion) || String.IsNullOrWhiteSpace(speed)) { return false; }
+        string v = usbVersion.Trim();
+        bool declaresUsb3 = v.StartsWith("3.", StringComparison.OrdinalIgnoreCase) || v.StartsWith("0x03", StringComparison.OrdinalIgnoreCase);
+        if (!declaresUsb3) { return false; }
+        string s = speed.Trim();
+        return s.Equals("High", StringComparison.OrdinalIgnoreCase) || s.Equals("Full", StringComparison.OrdinalIgnoreCase) || s.Equals("Low", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string InferRoleFromClassesAndName(string currentRole, string name, HashSet<string> ifClasses, HashSet<string> ifSubClasses, HashSet<string> ifProtocols)
+    {
+        if (!String.IsNullOrWhiteSpace(currentRole) && !currentRole.Equals("USB Device", StringComparison.OrdinalIgnoreCase))
+        {
+            return currentRole;
+        }
+        string n = (name ?? String.Empty);
+        if (n.IndexOf("mouse", StringComparison.OrdinalIgnoreCase) >= 0) { return "Mouse"; }
+        if (n.IndexOf("keyboard", StringComparison.OrdinalIgnoreCase) >= 0) { return "Keyboard"; }
+        if (n.IndexOf("controller", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("gamepad", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("xbox", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("dualsense", StringComparison.OrdinalIgnoreCase) >= 0) { return "Controller"; }
+        if (n.IndexOf("microphone", StringComparison.OrdinalIgnoreCase) >= 0 || Regex.IsMatch(n, @"\bmic\b", RegexOptions.IgnoreCase)) { return "Microphone"; }
+        if (n.IndexOf("headphone", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("headset", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("earphone", StringComparison.OrdinalIgnoreCase) >= 0 || Regex.IsMatch(n, @"\bdac\b", RegexOptions.IgnoreCase)) { return "Headphones/Audio"; }
+        if (n.IndexOf("camera", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("webcam", StringComparison.OrdinalIgnoreCase) >= 0) { return "Camera"; }
+        if (ifClasses.Contains("0x01")) { return "Audio"; }
+        if (ifClasses.Contains("0x0E")) { return "Camera"; }
+        if (ifClasses.Contains("0x08")) { return "Storage"; }
+        if (ifClasses.Contains("0x02") || ifClasses.Contains("0xE0")) { return "Wireless/BT"; }
+        if (ifClasses.Contains("0x03"))
+        {
+            if (ifProtocols.Contains("0x02")) { return "Mouse"; }
+            if (ifProtocols.Contains("0x01")) { return "Keyboard"; }
+            return "HID";
+        }
+        return "USB Device";
+    }
+
+    public static List<UsbPortMapEntry> Build(
+        DeviceDiscoveryModel model,
+        List<UsbHidDeviceInfo> hidDevices,
+        List<AudioEndpointInfo> audioDetails,
+        List<UsbDeviceInfo> usbDisplayRecords,
+        bool isLaptop,
+        bool hasUnusedCpuController)
+    {
+        List<UsbPortMapEntry> results = new List<UsbPortMapEntry>();
+        if (model == null || model.TopologySnapshot == null || model.TopologySnapshot.UsbEnumeration == null) { return results; }
+        UsbEnumerationResult usbEnum = model.TopologySnapshot.UsbEnumeration;
+        if (usbEnum.Endpoints == null) { return results; }
+
+        Dictionary<string, UsbControllerCapabilityRecord> capByCtrlKey = new Dictionary<string, UsbControllerCapabilityRecord>(StringComparer.OrdinalIgnoreCase);
+        if (usbEnum.ControllerCapabilities != null)
+        {
+            for (int i = 0; i < usbEnum.ControllerCapabilities.Count; i++)
+            {
+                UsbControllerCapabilityRecord cap = usbEnum.ControllerCapabilities[i];
+                if (cap == null || String.IsNullOrWhiteSpace(cap.HostControllerPath)) { continue; }
+                string ck = DeviceTweakerPathHelpers.ConvertUsbHostControllerPathToPnpKey(cap.HostControllerPath);
+                if (!String.IsNullOrWhiteSpace(ck)) { capByCtrlKey[ck] = cap; }
+            }
+        }
+
+        Dictionary<string, string> ctrlOriginMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> ctrlMaxMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> ctrlNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (usbDisplayRecords != null)
+        {
+            for (int i = 0; i < usbDisplayRecords.Count; i++)
+            {
+                UsbDeviceInfo u = usbDisplayRecords[i];
+                if (u == null) { continue; }
+                string ck = DeviceTweakerPathHelpers.GetPciLookupInstanceId(u.RegistryPath);
+                if (String.IsNullOrWhiteSpace(ck)) { continue; }
+                string origin = "Chipset";
+                string hdr = u.UsbHeaderTitle ?? u.DisplayName ?? String.Empty;
+                if (hdr.StartsWith("CPU", StringComparison.OrdinalIgnoreCase)) { origin = "CPU Direct"; }
+                else if (hdr.IndexOf("ASMedia", StringComparison.OrdinalIgnoreCase) >= 0 || hdr.IndexOf("3rd", StringComparison.OrdinalIgnoreCase) >= 0) { origin = "3rd-Party"; }
+                ctrlOriginMap[ck] = origin;
+                if (!String.IsNullOrWhiteSpace(u.UsbControllerMaxLabel)) { ctrlMaxMap[ck] = u.UsbControllerMaxLabel; }
+                if (!String.IsNullOrWhiteSpace(u.Description)) { ctrlNameMap[ck] = u.Description; }
+            }
+        }
+
+        Dictionary<string, string> hidNameByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> hidRoleByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (hidDevices != null)
+        {
+            for (int i = 0; i < hidDevices.Count; i++)
+            {
+                UsbHidDeviceInfo h = hidDevices[i];
+                if (h == null) { continue; }
+                UsbVidPidParseResult vp = DeviceTweakerPathHelpers.ExtractUsbVidPid(h.DeviceInstanceID);
+                if (vp == null || !vp.Success) { continue; }
+                if (!String.IsNullOrWhiteSpace(h.ProductString) && !h.ProductString.Equals("<none>", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!hidNameByVidPid.ContainsKey(vp.ColonKey)) { hidNameByVidPid[vp.ColonKey] = h.ProductString.Trim(); }
+                }
+                if (!String.IsNullOrWhiteSpace(h.DeviceType))
+                {
+                    string rt = h.DeviceType.Trim();
+                    string existingRole;
+                    if (!hidRoleByVidPid.TryGetValue(vp.ColonKey, out existingRole) || String.Equals(rt, "Mouse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hidRoleByVidPid[vp.ColonKey] = rt;
+                    }
+                }
+            }
+        }
+
+        Dictionary<string, string> audioNameByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> audioRoleByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (audioDetails != null)
+        {
+            for (int i = 0; i < audioDetails.Count; i++)
+            {
+                AudioEndpointInfo a = audioDetails[i];
+                if (a == null) { continue; }
+                UsbVidPidParseResult vp = DeviceTweakerPathHelpers.ExtractUsbVidPidFlexible(a.UsbVidPid, a.InstanceId);
+                if (vp == null || !vp.Success) { continue; }
+                if (!String.IsNullOrWhiteSpace(a.AudioDevice) && !audioNameByVidPid.ContainsKey(vp.ColonKey))
+                {
+                    audioNameByVidPid[vp.ColonKey] = a.AudioDevice.Trim();
+                }
+                if (!String.IsNullOrWhiteSpace(a.AudioType))
+                {
+                    audioRoleByVidPid[vp.ColonKey] = a.AudioType.Trim();
+                }
+            }
+        }
+
+        Dictionary<string, string> pnpNameByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (model.TopologySnapshot.DevicesByInstanceId != null)
+        {
+            foreach (KeyValuePair<string, DeviceNode> kv in model.TopologySnapshot.DevicesByInstanceId)
+            {
+                DeviceNode rec = kv.Value;
+                if (rec == null) { continue; }
+                UsbVidPidParseResult vp = DeviceTweakerPathHelpers.ExtractUsbVidPid(kv.Key);
+                if (vp == null || !vp.Success) { continue; }
+                string nm = !String.IsNullOrWhiteSpace(rec.FriendlyName) ? rec.FriendlyName.Trim() : (!String.IsNullOrWhiteSpace(rec.DeviceDesc) ? rec.DeviceDesc.Trim() : String.Empty);
+                if (!String.IsNullOrWhiteSpace(nm) && !nm.Equals("USB Composite Device", StringComparison.OrdinalIgnoreCase) && !nm.Equals("USB Input Device", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!pnpNameByVidPid.ContainsKey(vp.ColonKey)) { pnpNameByVidPid[vp.ColonKey] = nm; }
+                }
+            }
+        }
+
+        Dictionary<string, List<UsbEndpointRecord>> deviceGroups = new Dictionary<string, List<UsbEndpointRecord>>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < usbEnum.Endpoints.Count; i++)
+        {
+            UsbEndpointRecord ep = usbEnum.Endpoints[i];
+            if (ep == null || ep.DeviceIsHub) { continue; }
+            string ck = DeviceTweakerPathHelpers.ConvertUsbHostControllerPathToPnpKey(ep.HostControllerPath);
+            string grpKey = (ck ?? ep.HostControllerIndex.ToString()) + "|" + (ep.TopologyPath ?? ("P" + ep.PortNumber.ToString())) + "|" + (ep.VendorId ?? "") + ":" + (ep.ProductId ?? "");
+            List<UsbEndpointRecord> list;
+            if (!deviceGroups.TryGetValue(grpKey, out list)) { list = new List<UsbEndpointRecord>(); deviceGroups[grpKey] = list; }
+            list.Add(ep);
+        }
+
+        foreach (KeyValuePair<string, List<UsbEndpointRecord>> grp in deviceGroups)
+        {
+            List<UsbEndpointRecord> eps = grp.Value;
+            if (eps == null || eps.Count == 0) { continue; }
+            UsbEndpointRecord first = eps[0];
+            string ck = DeviceTweakerPathHelpers.ConvertUsbHostControllerPathToPnpKey(first.HostControllerPath);
+            string vidPid = ((first.VendorId ?? "").ToUpperInvariant() + ":" + (first.ProductId ?? "").ToUpperInvariant()).Trim(':');
+            bool isViaHub = DetectIsViaHub(first.TopologyPath);
+            int rootPort = ParseFirstPortNumber(first.TopologyPath, first.PortNumber);
+            int leafPort = first.PortNumber > 0 ? first.PortNumber : rootPort;
+
+            double bestHz = 0.0;
+            List<string> ifRates = new List<string>();
+            HashSet<string> seenIfRate = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> ifClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> ifSubClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> ifProtocols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < eps.Count; i++)
+            {
+                UsbEndpointRecord ep = eps[i];
+                if (!String.IsNullOrWhiteSpace(ep.InterfaceClass)) { ifClasses.Add(ep.InterfaceClass); }
+                if (!String.IsNullOrWhiteSpace(ep.InterfaceSubClass)) { ifSubClasses.Add(ep.InterfaceSubClass); }
+                if (!String.IsNullOrWhiteSpace(ep.InterfaceProtocol)) { ifProtocols.Add(ep.InterfaceProtocol); }
+                if (String.Equals(ep.TransferType, "Interrupt", StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(ep.Direction, "IN", StringComparison.OrdinalIgnoreCase) &&
+                    ep.AlternateSetting == 0 &&
+                    ep.bInterval > 0)
+                {
+                    double hz = DeviceTweakerPathHelpers.CalculateUsbEndpointPollingHz(ep.Speed, ep.bInterval);
+                    if (hz > bestHz) { bestHz = hz; }
+                    if (hz > 0.0 && ep.InterfaceNumber >= 0)
+                    {
+                        string tag = "IF" + ep.InterfaceNumber.ToString() + ":" + ((hz >= 1000.0) ? DeviceTweakerPathHelpers.FormatPollingRateTag(hz) : (Math.Round(hz).ToString("0") + "Hz"));
+                        if (seenIfRate.Add(tag)) { ifRates.Add(tag); }
+                    }
+                }
+            }
+
+            string devName = "";
+            if (hidNameByVidPid.ContainsKey(vidPid)) { devName = hidNameByVidPid[vidPid]; }
+            else if (audioNameByVidPid.ContainsKey(vidPid)) { devName = audioNameByVidPid[vidPid]; }
+            else if (pnpNameByVidPid.ContainsKey(vidPid)) { devName = pnpNameByVidPid[vidPid]; }
+            if (String.IsNullOrWhiteSpace(devName)) { devName = "USB Device (" + vidPid + ")"; }
+
+            string role = "";
+            if (hidRoleByVidPid.ContainsKey(vidPid)) { role = hidRoleByVidPid[vidPid]; }
+            else if (audioRoleByVidPid.ContainsKey(vidPid)) { role = audioRoleByVidPid[vidPid]; }
+            role = InferRoleFromClassesAndName(role, devName, ifClasses, ifSubClasses, ifProtocols);
+
+            string ctrlOrigin = (!String.IsNullOrWhiteSpace(ck) && ctrlOriginMap.ContainsKey(ck)) ? ctrlOriginMap[ck] : "Chipset";
+            string ctrlMax = (!String.IsNullOrWhiteSpace(ck) && ctrlMaxMap.ContainsKey(ck)) ? ctrlMaxMap[ck] : "";
+            string ctrlName = (!String.IsNullOrWhiteSpace(ck) && ctrlNameMap.ContainsKey(ck)) ? ctrlNameMap[ck] : ("USB Controller #" + first.HostControllerIndex.ToString());
+            string portMaxSpeed = ctrlMax;
+
+            UsbControllerCapabilityRecord cap;
+            if (!String.IsNullOrWhiteSpace(ck) && capByCtrlKey.TryGetValue(ck, out cap) && cap != null)
+            {
+                if (String.IsNullOrWhiteSpace(ctrlMax) && !String.IsNullOrWhiteSpace(cap.MaxSpeed)) { ctrlMax = cap.MaxSpeed; }
+                Dictionary<int, string> pMap = ParsePortSummary(cap.PortSummary);
+                if (rootPort > 0 && pMap.ContainsKey(rootPort)) { portMaxSpeed = pMap[rootPort]; }
+                else if (String.IsNullOrWhiteSpace(portMaxSpeed)) { portMaxSpeed = cap.MaxSpeed; }
+            }
+            if (String.IsNullOrWhiteSpace(portMaxSpeed)) { portMaxSpeed = "Unknown"; }
+            if (String.IsNullOrWhiteSpace(ctrlMax)) { ctrlMax = portMaxSpeed; }
+
+            string linkSpeed = FormatDeviceLinkSpeed(first.Speed, first.UsbVersion);
+            bool downgrade = CheckSpeedDowngrade(first.UsbVersion, first.Speed);
+            string pollLabel = "-";
+            if (bestHz > 0.0)
+            {
+                double intervalUs = 1000000.0 / bestHz;
+                pollLabel = (bestHz >= 1000.0)
+                    ? (DeviceTweakerPathHelpers.FormatPollingRateTag(bestHz) + " (" + Math.Round(intervalUs).ToString("0") + " us)")
+                    : (Math.Round(bestHz).ToString("0") + " Hz (" + (intervalUs / 1000.0).ToString("0.#") + " ms)");
+            }
+
+            UsbPortMapEntry entry = new UsbPortMapEntry();
+            entry.ControllerKey = ck ?? ("HC" + first.HostControllerIndex.ToString());
+            entry.ControllerName = ctrlName;
+            entry.ControllerOrigin = ctrlOrigin;
+            entry.ControllerMaxSpeed = ctrlMax;
+            entry.RootPortNumber = rootPort;
+            entry.PortNumber = leafPort;
+            entry.IsViaHub = isViaHub;
+            entry.PortPathDisplay = BuildPortPathDisplay(first.TopologyPath, rootPort, leafPort, isViaHub);
+            entry.TopologyPath = first.TopologyPath ?? "";
+            entry.VidPid = vidPid;
+            entry.DeviceName = devName;
+            entry.Role = role;
+            entry.PortMaxSpeed = portMaxSpeed;
+            entry.DeviceLinkSpeed = linkSpeed;
+            entry.UsbVersion = first.UsbVersion ?? "";
+            entry.HasSpeedDowngrade = downgrade;
+            entry.DescriptorPollingHz = bestHz;
+            entry.DescriptorPollingLabel = pollLabel;
+            entry.InterfaceSummary = String.Join(", ", ifRates.ToArray());
+            entry.SharesControllerWithAudioOrCam = false;
+            entry.StatusLevel = "OK";
+            entry.StatusHint = "Direct OK";
+            results.Add(entry);
+        }
+
+        // Cross-device controller sharing analysis
+        Dictionary<string, bool> ctrlHasAudioOrCam = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < results.Count; i++)
+        {
+            UsbPortMapEntry e = results[i];
+            if (e.Role.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                e.Role.IndexOf("Microphone", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                e.Role.IndexOf("Headphone", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                e.Role.IndexOf("Camera", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                ctrlHasAudioOrCam[e.ControllerKey] = true;
+            }
+        }
+
+        for (int i = 0; i < results.Count; i++)
+        {
+            UsbPortMapEntry e = results[i];
+            bool isMouseOrCtrl = String.Equals(e.Role, "Mouse", StringComparison.OrdinalIgnoreCase) || String.Equals(e.Role, "Controller", StringComparison.OrdinalIgnoreCase);
+            bool sharedAudio = ctrlHasAudioOrCam.ContainsKey(e.ControllerKey) && ctrlHasAudioOrCam[e.ControllerKey] && isMouseOrCtrl;
+            e.SharesControllerWithAudioOrCam = sharedAudio;
+
+            List<string> hints = new List<string>();
+            if (isMouseOrCtrl && e.IsViaHub)
+            {
+                e.StatusLevel = (e.DescriptorPollingHz >= 2000.0) ? "CRITICAL" : "WARN";
+                hints.Add("Move off USB Hub to direct port");
+            }
+            if (e.HasSpeedDowngrade)
+            {
+                if (e.StatusLevel == "OK") { e.StatusLevel = "WARN"; }
+                hints.Add("USB 3.x device running at USB 2.0/1.1 speed");
+            }
+            if (sharedAudio)
+            {
+                if (e.StatusLevel == "OK") { e.StatusLevel = "WARN"; }
+                hints.Add("Shares controller with Audio/Camera");
+            }
+            if (!isLaptop && isMouseOrCtrl && !e.ControllerOrigin.StartsWith("CPU", StringComparison.OrdinalIgnoreCase) && hasUnusedCpuController)
+            {
+                if (e.StatusLevel == "OK") { e.StatusLevel = "WARN"; }
+                hints.Add("Unused CPU-Direct USB controller available");
+            }
+            if (hints.Count > 0)
+            {
+                e.StatusHint = String.Join("; ", hints.ToArray());
+            }
+            else if (e.IsViaHub)
+            {
+                e.StatusHint = "Via Hub";
+            }
+        }
+
+        results.Sort(delegate(UsbPortMapEntry a, UsbPortMapEntry b) {
+            int c = String.Compare(a.ControllerOrigin, b.ControllerOrigin, StringComparison.OrdinalIgnoreCase);
+            if (c != 0) { return c; }
+            int k = String.Compare(a.ControllerKey, b.ControllerKey, StringComparison.OrdinalIgnoreCase);
+            if (k != 0) { return k; }
+            int p = a.RootPortNumber.CompareTo(b.RootPortNumber);
+            if (p != 0) { return p; }
+            return String.Compare(a.DeviceName, b.DeviceName, StringComparison.OrdinalIgnoreCase);
+        });
+        return results;
+    }
+}
+
+public sealed class ExovanceRawInputPollingForm : Form
+{
+    private const int WM_INPUT = 0x00FF;
+    private const uint RID_INPUT = 0x10000003;
+    private const uint RIM_TYPEMOUSE = 0;
+    private const uint RIM_TYPEKEYBOARD = 1;
+    private const uint RIDEV_REMOVE = 0x00000001;
+    private const uint RIDEV_INPUTSINK = 0x00000100;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWINPUTDEVICE
+    {
+        public ushort usUsagePage;
+        public ushort usUsage;
+        public uint dwFlags;
+        public IntPtr hwndTarget;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWINPUTHEADER
+    {
+        public uint dwType;
+        public uint dwSize;
+        public IntPtr hDevice;
+        public IntPtr wParam;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+
+    private const int RAW_BUFFER_CAPACITY = 1024;
+    private const int RING_CAPACITY = 4000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWMOUSE
+    {
+        public ushort usFlags;
+        public ushort usButtonFlags;
+        public ushort usButtonData;
+        public uint ulRawButtons;
+        public int lLastX;
+        public int lLastY;
+        public uint ulExtraInformation;
+    }
+
+    private bool _mouseMode = true;
+    private bool _registered = false;
+    private readonly double _expectedMouseHz;
+    private readonly double _expectedKeyboardHz;
+    private readonly string _expectedMouseLabel;
+    private readonly string _expectedKeyboardLabel;
+
+    private readonly Queue<long> _windowTicks = new Queue<long>();
+    private readonly double[] _intervalRing = new double[RING_CAPACITY];
+    private int _intervalHead = 0;
+    private int _intervalCount = 0;
+    private readonly List<double> _hzHistory = new List<double>();
+    private IntPtr _rawBuffer = IntPtr.Zero;
+    private int _rawBufferSize = 0;
+    private IntPtr _activeDevice = IntPtr.Zero;
+    private long _lastTick = 0;
+    private double _currentHz = 0.0;
+    private double _peakHz = 0.0;
+    private double _avgHz = 0.0;
+    private int _totalSamples = 0;
+
+    private readonly List<Font> _ownedFonts = new List<Font>();
+    private ExovanceActionButton _btnMouse;
+    private ExovanceActionButton _btnKeyboard;
+    private ExovanceActionButton _btnReset;
+    private ExovanceActionButton _btnClose;
+    private Label _lblPrompt;
+    private Label _lblCurrentHz;
+    private Label _lblPeakHz;
+    private Label _lblStats;
+    private Label _lblCompare;
+    private Panel _graphPanel;
+    private System.Windows.Forms.Timer _uiTimer;
+
+    private Font TrackFont(string family, float size, FontStyle style)
+    {
+        Font f = new Font(family, size, style);
+        _ownedFonts.Add(f);
+        return f;
+    }
+
+    public ExovanceRawInputPollingForm(double expectedMouseHz, string expectedMouseLabel, double expectedKeyboardHz, string expectedKeyboardLabel)
+    {
+        _expectedMouseHz = expectedMouseHz;
+        _expectedMouseLabel = expectedMouseLabel ?? "";
+        _expectedKeyboardHz = expectedKeyboardHz;
+        _expectedKeyboardLabel = expectedKeyboardLabel ?? "";
+
+        _rawBufferSize = RAW_BUFFER_CAPACITY;
+        _rawBuffer = Marshal.AllocHGlobal(_rawBufferSize);
+
+        Text = "Exovance - Live USB Polling Rate Tester (Raw Input)";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = ExovancePalette.Background;
+        ForeColor = ExovancePalette.Text;
+
+        Font bodyFont = TrackFont("Segoe UI", 10f, FontStyle.Regular);
+        Font hdrFont = TrackFont("Segoe UI", 12f, FontStyle.Bold);
+        Font bigFont = TrackFont("Segoe UI", 26f, FontStyle.Bold);
+        Font boldBodyFont = TrackFont("Segoe UI", 10f, FontStyle.Bold);
+        Font = bodyFont;
+
+        TextFormatFlags mFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        Size maxSz = new Size(32767, 100);
+        int bodyH = Math.Max(22, bodyFont.Height + 4);
+        int hdrH = Math.Max(26, hdrFont.Height + 6);
+        int bigH = Math.Max(52, bigFont.Height + 8);
+        int btnH = Math.Max(34, bodyFont.Height + 14);
+        int formW = 760;
+        int innerW = formW - 44;
+
+        int y = 14;
+        Label hdr = new Label();
+        hdr.Text = "LIVE POLLING RATE TESTER  (Win32 Raw Input + QPC)";
+        hdr.ForeColor = ExovancePalette.Accent;
+        hdr.Font = hdrFont;
+        hdr.SetBounds(22, y, innerW, hdrH);
+        Controls.Add(hdr);
+        y += hdrH + 8;
+
+        int mouseBtnW = Math.Max(136, TextRenderer.MeasureText("MOUSE TEST", bodyFont, maxSz, mFlags).Width + 32);
+        int kbdBtnW = Math.Max(156, TextRenderer.MeasureText("KEYBOARD TEST", bodyFont, maxSz, mFlags).Width + 32);
+        int rstBtnW = Math.Max(100, TextRenderer.MeasureText("RESET", bodyFont, maxSz, mFlags).Width + 32);
+
+        _btnMouse = new ExovanceActionButton();
+        _btnMouse.Text = "MOUSE TEST";
+        _btnMouse.Primary = true;
+        _btnMouse.Font = bodyFont;
+        _btnMouse.SetBounds(22, y, mouseBtnW, btnH);
+        _btnMouse.Click += delegate { SwitchMode(true); };
+        Controls.Add(_btnMouse);
+
+        _btnKeyboard = new ExovanceActionButton();
+        _btnKeyboard.Text = "KEYBOARD TEST";
+        _btnKeyboard.Primary = false;
+        _btnKeyboard.Font = bodyFont;
+        _btnKeyboard.SetBounds(22 + mouseBtnW + 8, y, kbdBtnW, btnH);
+        _btnKeyboard.Click += delegate { SwitchMode(false); };
+        Controls.Add(_btnKeyboard);
+
+        _btnReset = new ExovanceActionButton();
+        _btnReset.Text = "RESET";
+        _btnReset.Primary = false;
+        _btnReset.Font = bodyFont;
+        _btnReset.SetBounds(22 + innerW - rstBtnW, y, rstBtnW, btnH);
+        _btnReset.Click += delegate { ResetStats(); };
+        Controls.Add(_btnReset);
+        y += btnH + 8;
+
+        _lblPrompt = new Label();
+        _lblPrompt.ForeColor = ExovancePalette.Muted;
+        _lblPrompt.Font = bodyFont;
+        _lblPrompt.AutoEllipsis = true;
+        _lblPrompt.SetBounds(22, y, innerW, bodyH);
+        Controls.Add(_lblPrompt);
+        y += bodyH + 6;
+
+        int hzColW = Math.Max(260, TextRenderer.MeasureText("8888 Hz", bigFont, maxSz, mFlags).Width + 24);
+        _lblCurrentHz = new Label();
+        _lblCurrentHz.Text = "0 Hz";
+        _lblCurrentHz.ForeColor = ExovancePalette.Accent;
+        _lblCurrentHz.Font = bigFont;
+        _lblCurrentHz.SetBounds(22, y, hzColW, bigH);
+        Controls.Add(_lblCurrentHz);
+
+        _lblPeakHz = new Label();
+        _lblPeakHz.Text = "Peak: 0 Hz   |   Avg: 0 Hz";
+        _lblPeakHz.ForeColor = ExovancePalette.Text;
+        _lblPeakHz.Font = hdrFont;
+        _lblPeakHz.SetBounds(22 + hzColW + 12, y + Math.Max(0, (bigH - hdrH) / 2), Math.Max(200, innerW - hzColW - 12), hdrH);
+        Controls.Add(_lblPeakHz);
+        y += bigH + 6;
+
+        _lblStats = new Label();
+        _lblStats.Text = "Samples: 0   |   Interval: min - ms / avg - ms / p99 - ms";
+        _lblStats.ForeColor = ExovancePalette.Muted;
+        _lblStats.Font = bodyFont;
+        _lblStats.AutoEllipsis = true;
+        _lblStats.SetBounds(22, y, innerW, bodyH);
+        Controls.Add(_lblStats);
+        y += bodyH + 4;
+
+        _lblCompare = new Label();
+        _lblCompare.ForeColor = ExovancePalette.Info;
+        _lblCompare.Font = boldBodyFont;
+        _lblCompare.AutoEllipsis = true;
+        _lblCompare.SetBounds(22, y, innerW, bodyH + 2);
+        Controls.Add(_lblCompare);
+        y += bodyH + 10;
+
+        _graphPanel = new Panel();
+        _graphPanel.BackColor = ExovancePalette.Card;
+        _graphPanel.SetBounds(22, y, innerW, 160);
+        typeof(Panel).InvokeMember("DoubleBuffered", System.Reflection.BindingFlags.SetProperty | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, _graphPanel, new object[] { true });
+        _graphPanel.Paint += OnPaintGraph;
+        Controls.Add(_graphPanel);
+        y += 174;
+
+        int closeW = Math.Max(120, TextRenderer.MeasureText("CLOSE", bodyFont, maxSz, mFlags).Width + 36);
+        _btnClose = new ExovanceActionButton();
+        _btnClose.Text = "CLOSE";
+        _btnClose.Primary = false;
+        _btnClose.Font = bodyFont;
+        _btnClose.SetBounds(22 + innerW - closeW, y, closeW, btnH + 2);
+        _btnClose.Click += delegate { Close(); };
+        Controls.Add(_btnClose);
+        CancelButton = _btnClose;
+
+        ClientSize = new Size(formW, y + btnH + 18);
+
+        _uiTimer = new System.Windows.Forms.Timer();
+        _uiTimer.Interval = 60;
+        _uiTimer.Tick += delegate { RefreshUiReadout(); };
+
+        UpdatePromptAndCompare();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { DarkMode.EnableDarkModeForWindow(Handle); } catch { }
+        RegisterDevices(true);
+        _uiTimer.Start();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        try { _uiTimer.Stop(); _uiTimer.Dispose(); } catch { }
+        RegisterDevices(false);
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            RegisterDevices(false);
+            try { if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; } } catch { }
+            for (int i = 0; i < _ownedFonts.Count; i++)
+            {
+                try { if (_ownedFonts[i] != null) { _ownedFonts[i].Dispose(); } } catch { }
+            }
+            _ownedFonts.Clear();
+        }
+        if (_rawBuffer != IntPtr.Zero)
+        {
+            try { Marshal.FreeHGlobal(_rawBuffer); } catch { }
+            _rawBuffer = IntPtr.Zero;
+            _rawBufferSize = 0;
+        }
+        base.Dispose(disposing);
+    }
+
+    private void RegisterDevices(bool enable)
+    {
+        try
+        {
+            if (!enable && !_registered) { return; }
+            RAWINPUTDEVICE[] rids = new RAWINPUTDEVICE[2];
+            rids[0].usUsagePage = 0x01;
+            rids[0].usUsage = 0x02;
+            rids[0].dwFlags = enable ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+            rids[0].hwndTarget = enable ? Handle : IntPtr.Zero;
+
+            rids[1].usUsagePage = 0x01;
+            rids[1].usUsage = 0x06;
+            rids[1].dwFlags = enable ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+            rids[1].hwndTarget = enable ? Handle : IntPtr.Zero;
+
+            bool ok = RegisterRawInputDevices(rids, 2u, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+            _registered = enable && ok;
+        }
+        catch { }
+    }
+
+    private void SwitchMode(bool mouseMode)
+    {
+        _mouseMode = mouseMode;
+        _btnMouse.Primary = mouseMode;
+        _btnKeyboard.Primary = !mouseMode;
+        _btnMouse.Invalidate();
+        _btnKeyboard.Invalidate();
+        ResetStats();
+        UpdatePromptAndCompare();
+    }
+
+    private void ResetStats()
+    {
+        _windowTicks.Clear();
+        _intervalHead = 0;
+        _intervalCount = 0;
+        _hzHistory.Clear();
+        _activeDevice = IntPtr.Zero;
+        _lastTick = 0;
+        _currentHz = 0.0;
+        _peakHz = 0.0;
+        _avgHz = 0.0;
+        _totalSamples = 0;
+        RefreshUiReadout();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_INPUT)
+        {
+            HandleRawInput(m.LParam);
+        }
+        base.WndProc(ref m);
+    }
+
+    private void HandleRawInput(IntPtr hRawInput)
+    {
+        if (_rawBuffer == IntPtr.Zero) { return; }
+        uint hdrSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+        uint dataSize = (uint)_rawBufferSize;
+        uint rc = GetRawInputData(hRawInput, RID_INPUT, _rawBuffer, ref dataSize, hdrSize);
+        if (rc == uint.MaxValue)
+        {
+            uint needed = 0u;
+            if (GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref needed, hdrSize) != 0u || needed < hdrSize || needed > 4096u) { return; }
+            if ((int)needed > _rawBufferSize)
+            {
+                Marshal.FreeHGlobal(_rawBuffer);
+                _rawBuffer = Marshal.AllocHGlobal((int)needed);
+                _rawBufferSize = (int)needed;
+            }
+            dataSize = (uint)_rawBufferSize;
+            rc = GetRawInputData(hRawInput, RID_INPUT, _rawBuffer, ref dataSize, hdrSize);
+            if (rc == uint.MaxValue) { return; }
+        }
+        if (rc < hdrSize) { return; }
+
+        uint dwType = (uint)Marshal.ReadInt32(_rawBuffer, 0);
+        bool match = (_mouseMode && dwType == RIM_TYPEMOUSE) || (!_mouseMode && dwType == RIM_TYPEKEYBOARD);
+        if (!match) { return; }
+
+        if (_mouseMode)
+        {
+            if (rc < hdrSize + (uint)Marshal.SizeOf(typeof(RAWMOUSE))) { return; }
+            IntPtr mousePtr = new IntPtr(_rawBuffer.ToInt64() + hdrSize);
+            RAWMOUSE rm = (RAWMOUSE)Marshal.PtrToStructure(mousePtr, typeof(RAWMOUSE));
+            if (rm.lLastX == 0 && rm.lLastY == 0) { return; }
+        }
+
+        IntPtr hDevice = Marshal.ReadIntPtr(_rawBuffer, 8);
+        long now = Stopwatch.GetTimestamp();
+        long freq = Stopwatch.Frequency;
+        if (freq <= 0) { return; }
+
+        if (_activeDevice != IntPtr.Zero && _activeDevice != hDevice)
+        {
+            _lastTick = 0;
+        }
+        _activeDevice = hDevice;
+
+        if (_lastTick > 0)
+        {
+            double dtMs = ((double)(now - _lastTick) * 1000.0) / (double)freq;
+            if (dtMs > 0.01 && dtMs < 500.0)
+            {
+                _intervalRing[_intervalHead] = dtMs;
+                _intervalHead = (_intervalHead + 1) % RING_CAPACITY;
+                if (_intervalCount < RING_CAPACITY) { _intervalCount++; }
+            }
+        }
+        _lastTick = now;
+        _totalSamples++;
+        _windowTicks.Enqueue(now);
+        long cutoff = now - (freq / 2);
+        while (_windowTicks.Count > 0 && _windowTicks.Peek() < cutoff) { _windowTicks.Dequeue(); }
+    }
+
+    private void UpdatePromptAndCompare()
+    {
+        if (_mouseMode)
+        {
+            _lblPrompt.Text = "Move your mouse continuously in smooth circles for 2-3 seconds to measure live hardware polling rate.";
+        }
+        else
+        {
+            _lblPrompt.Text = "Rapidly tap/hold keys to measure raw keyboard HID report intervals (note: keyboards only report on key state changes).";
+        }
+        RefreshCompareText();
+    }
+
+    private void RefreshCompareText()
+    {
+        double expected = _mouseMode ? _expectedMouseHz : _expectedKeyboardHz;
+        string devLabel = _mouseMode ? _expectedMouseLabel : _expectedKeyboardLabel;
+        if (expected <= 0.0)
+        {
+            _lblCompare.Text = "USB Descriptor: not detected for this device type";
+            _lblCompare.ForeColor = ExovancePalette.Muted;
+            return;
+        }
+        string targetName = String.IsNullOrWhiteSpace(devLabel) ? (_mouseMode ? "Mouse" : "Keyboard") : devLabel;
+        if (_peakHz <= 0.0)
+        {
+            _lblCompare.Text = String.Format("USB Descriptor ({0}): {1:0} Hz  |  Waiting for live input...", targetName, expected);
+            _lblCompare.ForeColor = ExovancePalette.Info;
+            return;
+        }
+        double ratio = _peakHz / expected;
+        if (_mouseMode && ratio < 0.72)
+        {
+            _lblCompare.Text = String.Format("Descriptor ({0}): {1:0} Hz  vs  Live Peak: {2:0} Hz  - Lower than descriptor (check mouse DPI/software/dongle)", targetName, expected, _peakHz);
+            _lblCompare.ForeColor = ExovancePalette.Warning;
+        }
+        else if (_mouseMode)
+        {
+            _lblCompare.Text = String.Format("Descriptor ({0}): {1:0} Hz  vs  Live Peak: {2:0} Hz  - Matches hardware rate", targetName, expected, _peakHz);
+            _lblCompare.ForeColor = ExovancePalette.Accent;
+        }
+        else
+        {
+            _lblCompare.Text = String.Format("Descriptor ({0}): {1:0} Hz  |  Measured Event Rate Peak: {2:0} Hz", targetName, expected, _peakHz);
+            _lblCompare.ForeColor = ExovancePalette.Info;
+        }
+    }
+
+    private void RefreshUiReadout()
+    {
+        long now = Stopwatch.GetTimestamp();
+        long freq = Stopwatch.Frequency;
+        if (freq > 0)
+        {
+            long cutoff = now - (freq / 2);
+            while (_windowTicks.Count > 0 && _windowTicks.Peek() < cutoff) { _windowTicks.Dequeue(); }
+            _currentHz = _windowTicks.Count * 2.0;
+            if (_currentHz > _peakHz) { _peakHz = _currentHz; }
+        }
+
+        double minMs = 0.0, avgMs = 0.0, p99Ms = 0.0;
+        if (_intervalCount > 0)
+        {
+            double sum = 0.0;
+            double[] copy = new double[_intervalCount];
+            Array.Copy(_intervalRing, 0, copy, 0, _intervalCount);
+            Array.Sort(copy);
+            minMs = copy[0];
+            for (int i = 0; i < copy.Length; i++) { sum += copy[i]; }
+            avgMs = sum / copy.Length;
+            int p99Idx = Math.Min(copy.Length - 1, (int)(copy.Length * 0.99));
+            p99Ms = copy[p99Idx];
+            _avgHz = avgMs > 0.0 ? (1000.0 / avgMs) : 0.0;
+        }
+
+        _hzHistory.Add(_currentHz);
+        if (_hzHistory.Count > 90) { _hzHistory.RemoveAt(0); }
+
+        _lblCurrentHz.Text = String.Format("{0:0} Hz", _currentHz);
+        _lblPeakHz.Text = String.Format("Peak: {0:0} Hz   |   Avg: {1:0} Hz", _peakHz, _avgHz);
+        if (_intervalCount > 0)
+        {
+            _lblStats.Text = String.Format("Samples: {0}   |   Interval: min {1:0.00} ms / avg {2:0.00} ms / p99 {3:0.00} ms", _totalSamples, minMs, avgMs, p99Ms);
+        }
+        else
+        {
+            _lblStats.Text = String.Format("Samples: {0}   |   Interval: min - ms / avg - ms / p99 - ms", _totalSamples);
+        }
+        RefreshCompareText();
+        _graphPanel.Invalidate();
+    }
+
+    private void OnPaintGraph(object sender, PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle r = new Rectangle(0, 0, Math.Max(1, _graphPanel.Width - 1), Math.Max(1, _graphPanel.Height - 1));
+        using (Pen border = new Pen(ExovancePalette.Border)) { g.DrawRectangle(border, r); }
+
+        double expected = _mouseMode ? _expectedMouseHz : _expectedKeyboardHz;
+        double scaleMax = Math.Max(1000.0, Math.Max(_peakHz * 1.15, expected * 1.15));
+        int padL = 8, padR = 8, padT = 12, padB = 12;
+        int plotW = Math.Max(10, r.Width - padL - padR);
+        int plotH = Math.Max(10, r.Height - padT - padB);
+
+        if (expected > 0.0)
+        {
+            int ey = padT + plotH - (int)Math.Round((expected / scaleMax) * plotH);
+            using (Pen dash = new Pen(Color.FromArgb(90, ExovancePalette.Info)))
+            {
+                dash.DashStyle = DashStyle.Dash;
+                g.DrawLine(dash, padL, ey, padL + plotW, ey);
+            }
+        }
+
+        if (_hzHistory.Count < 2) { return; }
+        int count = _hzHistory.Count;
+        float barW = Math.Max(2f, (float)plotW / 90f);
+        using (SolidBrush br = new SolidBrush(ExovancePalette.Accent))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                double v = _hzHistory[i];
+                if (v <= 0.0) { continue; }
+                int bh = Math.Max(2, (int)Math.Round((Math.Min(v, scaleMax) / scaleMax) * plotH));
+                float bx = padL + (i * barW);
+                g.FillRectangle(br, bx, padT + plotH - bh, Math.Max(1f, barW - 1.5f), bh);
+            }
+        }
+    }
+}
+
 public static class DeviceTopologyNative
 {
     public static DeviceTopologySnapshot BuildDeviceTopologySnapshot()
@@ -29968,7 +31207,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_device_tweaker_v2_20261104'
+    $cacheKey = 'exovance_device_tweaker_v2_20261209_smart2'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -46393,6 +47632,62 @@ function Get-ExovanceDeviceHealthSnapshot {
     }
 }
 
+function Update-ExovanceToolbarRow1Layout {
+    try {
+        if ($null -eq $script:deviceToolbarPanel -or $script:deviceToolbarPanel.IsDisposed) { return }
+        if ($null -eq $script:lblCpuProfile -or $script:lblCpuProfile.IsDisposed) { return }
+        $w = [int]$script:deviceToolbarPanel.ClientSize.Width
+        if ($w -lt 400) { $w = [int]$script:deviceToolbarPanel.Width }
+        $padR = 12
+        $gap = 12
+        $f = $script:fontCache9
+        $flags = [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::NoPadding
+        $maxSz = [System.Drawing.Size]::new(32767, 40)
+
+        $measureLabelW = {
+            param([System.Windows.Forms.Label]$lbl, [int]$minW)
+            if ($null -eq $lbl -or $lbl.IsDisposed) { return $minW }
+            $txt = if ([string]::IsNullOrEmpty($lbl.Text)) { ' ' } else { $lbl.Text }
+            $sz = [System.Windows.Forms.TextRenderer]::MeasureText($txt, $f, $maxSz, $flags)
+            return [Math]::Max($minW, $sz.Width + 10)
+        }
+
+        $countW = & $measureLabelW $script:lblFilterCount 74
+        $msiW   = & $measureLabelW $script:lblHealthMsi 72
+        $colW   = & $measureLabelW $script:lblHealthCollisions 84
+        $core0W = & $measureLabelW $script:lblHealthCore0 80
+
+        $rightTotal = $countW + $msiW + $colW + $core0W + ($gap * 3) + $padR
+        if (($w - $rightTotal) -lt 160) { $gap = 6 }
+
+        $countX = $w - $padR - $countW
+        $msiX   = $countX - $gap - $msiW
+        $colX   = $msiX - $gap - $colW
+        $core0X = $colX - $gap - $core0W
+        $cpuW   = [Math]::Max(60, $core0X - 20)
+        if (($core0X) -lt (12 + $cpuW + 6)) { $cpuW = [Math]::Max(40, $core0X - 18) }
+        $rowH   = [Math]::Max(20, $f.Height + 4)
+
+        $script:lblCpuProfile.SetBounds(12, 8, $cpuW, $rowH)
+        if ($script:lblHealthCore0 -and -not $script:lblHealthCore0.IsDisposed) { $script:lblHealthCore0.SetBounds($core0X, 8, $core0W, $rowH) }
+        if ($script:lblHealthCollisions -and -not $script:lblHealthCollisions.IsDisposed) { $script:lblHealthCollisions.SetBounds($colX, 8, $colW, $rowH) }
+        if ($script:lblHealthMsi -and -not $script:lblHealthMsi.IsDisposed) { $script:lblHealthMsi.SetBounds($msiX, 8, $msiW, $rowH) }
+        if ($script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) { $script:lblFilterCount.SetBounds($countX, 8, $countW, $rowH) }
+
+        if ($null -ne $script:ExovanceSearchHost -and -not $script:ExovanceSearchHost.IsDisposed) {
+            $newSearchW = [Math]::Max(120, $w - $script:ExovanceSearchHost.Left - 12)
+            $script:ExovanceSearchHost.Width = $newSearchW
+            if ($null -ne $script:txtDeviceSearch -and -not $script:txtDeviceSearch.IsDisposed) {
+                $script:txtDeviceSearch.Width = [Math]::Max(80, $newSearchW - 16)
+            }
+        }
+        if ($null -ne $script:lblToolbarOsHint -and -not $script:lblToolbarOsHint.IsDisposed) {
+            $newHintW = [Math]::Max(100, $w - $script:lblToolbarOsHint.Left - 12)
+            $script:lblToolbarOsHint.Width = $newHintW
+        }
+    } catch { }
+}
+
 function Update-ExovanceHealthSummary {
     if ($null -eq $script:lblHealthCore0 -or $script:lblHealthCore0.IsDisposed) { return }
     try {
@@ -46407,13 +47702,14 @@ function Update-ExovanceHealthSummary {
         $script:lblHealthCollisions.Text = if ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
         $script:lblHealthCollisions.ForeColor = if ($col -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Warning }
 
-        $script:lblHealthMsi.Text = if ($msiOff -eq 0) { 'MSI-Capable: OK' } else { "MSI Off: $msiOff" }
+        $script:lblHealthMsi.Text = if ($msiOff -eq 0) { 'MSI: OK' } else { "MSI Off: $msiOff" }
         $script:lblHealthMsi.ForeColor = if ($msiOff -eq 0) { [ExovancePalette]::Muted } else { [ExovancePalette]::Warning }
 
         if ($null -ne $script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) {
             $vis = if ($script:scrollInnerPanel -is [DeviceTweakerMainSurface]) { $script:scrollInnerPanel.GetVisibleCardCount() } else { $snap.TotalDevices }
             $script:lblFilterCount.Text = "$vis / $($snap.TotalDevices) devices"
         }
+        Update-ExovanceToolbarRow1Layout
     } catch { }
 }
 
@@ -46674,11 +47970,790 @@ function Show-ExovancePlanPreviewDialog {
     } finally { $dialog.Dispose() }
 }
 
+function Get-ExovancePlatformSnapshot {
+    param([switch]$ForceRefresh)
+    if (-not $ForceRefresh -and $null -ne $script:ExovancePlatformSnapshot) {
+        return $script:ExovancePlatformSnapshot
+    }
+    try {
+        if ('ExovancePlatformInfo' -as [type]) {
+            $script:ExovancePlatformSnapshot = [ExovancePlatformInfo]::Collect()
+            return $script:ExovancePlatformSnapshot
+        }
+    } catch { }
+    return [pscustomobject]@{
+        RawPlatformRole        = 1
+        HasBattery             = $false
+        IsLaptop               = $false
+        PlatformRoleLabel      = 'Desktop'
+        ActivePowerSchemeGuid  = ''
+        ActivePowerSchemeName  = 'Unknown'
+        IsBalancedPowerPlan    = $false
+        UsbSelectiveSuspendAc  = -1
+        ProcessorIdleDisableAc = -1
+        WindowsProductName     = 'Windows'
+        WindowsDisplayVersion  = ''
+        WindowsBuildNumber     = 0
+        WindowsUbr             = 0
+        HagsEnabled            = $false
+        GameModeEnabled        = $true
+        WindowedOptEnabled     = $true
+        VbsEnabled             = $false
+    }
+}
+
+function Get-ExovanceCpuProfileSummary {
+    $cpuName = ''
+    $topo = $null
+    try {
+        if ($script:StartupModel -and $script:StartupModel.CpuTopology) {
+            $topo = $script:StartupModel.CpuTopology
+            if (-not [string]::IsNullOrWhiteSpace([string]$topo.ProcessorName)) { $cpuName = [string]$topo.ProcessorName }
+        }
+        if ([string]::IsNullOrWhiteSpace($cpuName)) {
+            $regCpu = (Get-ItemProperty -Path 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -Name 'ProcessorNameString' -ErrorAction SilentlyContinue).ProcessorNameString
+            if (-not [string]::IsNullOrWhiteSpace([string]$regCpu)) { $cpuName = [string]$regCpu }
+        }
+    } catch { }
+    $cpuName = ($cpuName -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($cpuName)) { $cpuName = "$($script:cachedLogicalCount) Logical CPUs" }
+
+    $logical = [Math]::Max(1, [int]$script:cachedLogicalCount)
+    $phys = if ($topo -and $topo.PhysicalCoreCount -gt 0) { [int]$topo.PhysicalCoreCount } else { [Math]::Max(1, (Get-PhysicalCoreCount)) }
+    $layoutPart = "${phys}C/${logical}T"
+
+    try {
+        if ($script:isHeteroCpu -and $topo -and $topo.CoreGroups -and $topo.CoreGroups.Count -gt 0) {
+            $pPhys = 0; $ePhys = 0
+            foreach ($cg in $topo.CoreGroups) {
+                $firstCpu = if ($cg.LogicalProcessors -and $cg.LogicalProcessors.Length -gt 0) { [int]$cg.LogicalProcessors[0] } else { -1 }
+                if ($firstCpu -ge 0 -and (Is-PCore $firstCpu)) { $pPhys++ } else { $ePhys++ }
+            }
+            if ($pPhys -gt 0 -and $ePhys -gt 0) { $layoutPart = "${pPhys}P+${ePhys}E / ${logical}T" }
+        } elseif ($script:IsDualCCDCpu) {
+            $layoutPart = "Dual-CCD ${phys}C/${logical}T"
+        }
+    } catch { }
+
+    $l3Part = ''
+    try {
+        if ($topo -and $topo.L3CacheGroups -and $topo.L3CacheGroups.Count -gt 0) {
+            [uint64]$totalL3 = 0
+            foreach ($cg in $topo.L3CacheGroups) { $totalL3 += [uint64]$cg.CacheSize }
+            if ($totalL3 -ge 1048576) {
+                $mb = [Math]::Round($totalL3 / 1048576.0, 0)
+                $l3Part = " | ${mb}MB L3"
+            }
+        }
+    } catch { }
+
+    $plat = Get-ExovancePlatformSnapshot
+    $roleLabel = if ($plat -and -not [string]::IsNullOrWhiteSpace([string]$plat.PlatformRoleLabel)) { [string]$plat.PlatformRoleLabel } else { 'Desktop' }
+    return "$cpuName  ($layoutPart$l3Part)  [$roleLabel]"
+}
+
+function Get-ExovanceUsbPortMap {
+    $rows = [System.Collections.Generic.List[UsbPortMapEntry]]::new()
+    try {
+        if (-not ('ExovanceUsbPortMapBuilder' -as [type])) { return $rows }
+        $dm = if ($script:StartupModel -and $script:StartupModel.DiscoveryModel) { $script:StartupModel.DiscoveryModel } elseif ($script:DiscoveryModel) { $script:DiscoveryModel } else { $null }
+        if ($null -eq $dm) { return $rows }
+
+        $hids = [System.Collections.Generic.List[UsbHidDeviceInfo]]::new()
+        if ($script:StartupModel -and $script:StartupModel.HidRows) {
+            foreach ($h in $script:StartupModel.HidRows) {
+                if ($h -is [UsbHidDeviceInfo]) { [void]$hids.Add($h) }
+            }
+        }
+        $auds = [System.Collections.Generic.List[AudioEndpointInfo]]::new()
+        if ($script:StartupModel -and $script:StartupModel.UsbAudioEndpointRows) {
+            foreach ($a in $script:StartupModel.UsbAudioEndpointRows) {
+                if ($a -is [AudioEndpointInfo]) { [void]$auds.Add($a) }
+            }
+        }
+        $usbs = [System.Collections.Generic.List[UsbDeviceInfo]]::new()
+        $rawUsbs = if ($script:StartupModel -and $script:StartupModel.UsbControllerRows) { $script:StartupModel.UsbControllerRows } elseif ($dm.UsbDisplayRecords) { $dm.UsbDisplayRecords } else { $null }
+        if ($rawUsbs) {
+            foreach ($u in $rawUsbs) {
+                if ($u -is [UsbDeviceInfo]) { [void]$usbs.Add($u) }
+            }
+        }
+        $hasUnusedCpu = ($script:StartupModel -and $script:StartupModel.UsbUnusedCpuControllers -and $script:StartupModel.UsbUnusedCpuControllers.Count -gt 0)
+        $plat = Get-ExovancePlatformSnapshot
+        $isLap = if ($plat) { [bool]$plat.IsLaptop } else { $false }
+
+        $built = [ExovanceUsbPortMapBuilder]::Build($dm, $hids, $auds, $usbs, $isLap, $hasUnusedCpu)
+        if ($null -ne $built) { return $built }
+    } catch { }
+    return $rows
+}
+
+function Show-ExovancePollingTestDialog {
+    param([System.Windows.Forms.IWin32Window]$Owner = $null)
+    if (-not ('ExovanceRawInputPollingForm' -as [type])) {
+        Show-DarkMessageBox -Message 'Raw Input Polling Tester is not available in this session.' -Title 'Polling Test' -Icon Warning
+        return
+    }
+    $mouseHz = 0.0; $mouseName = ''
+    $kbdHz = 0.0; $kbdName = ''
+    try {
+        $usbMap = @(Get-ExovanceUsbPortMap)
+        foreach ($r in $usbMap) {
+            if ($r.Role -eq 'Mouse' -and $r.DescriptorPollingHz -gt $mouseHz) {
+                $mouseHz = [double]$r.DescriptorPollingHz
+                $mouseName = [string]$r.DeviceName
+            }
+            if ($r.Role -eq 'Keyboard' -and $r.DescriptorPollingHz -gt $kbdHz) {
+                $kbdHz = [double]$r.DescriptorPollingHz
+                $kbdName = [string]$r.DeviceName
+            }
+        }
+        if ($mouseHz -le 0.0) {
+            $allDevs = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) }
+            foreach ($d in $allDevs) {
+                if ($d.Category -eq 'USB' -and $d.PSObject.Properties['MaxMousePollingHz'] -and [double]$d.MaxMousePollingHz -gt $mouseHz) {
+                    $mouseHz = [double]$d.MaxMousePollingHz
+                    $mouseName = 'USB Mouse'
+                }
+            }
+        }
+    } catch { }
+
+    $dlg = [ExovanceRawInputPollingForm]::new($mouseHz, $mouseName, $kbdHz, $kbdName)
+    try {
+        if ($Owner) { [void]$dlg.ShowDialog($Owner) } else { [void]$dlg.ShowDialog() }
+    } finally { $dlg.Dispose() }
+}
+
+function Show-ExovanceUsbMapDialog {
+    param([System.Windows.Forms.IWin32Window]$Owner = $null)
+    $rows = @(Get-ExovanceUsbPortMap)
+    $plat = Get-ExovancePlatformSnapshot
+    $platLabel = if ($plat) { [string]$plat.PlatformRoleLabel } else { 'Desktop' }
+    $warnCount = @($rows | Where-Object { $_.StatusLevel -ne 'OK' }).Count
+
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'Exovance - USB Controller & Physical Port Map'
+        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MaximizeBox = $false
+        $dialog.MinimizeBox = $false
+        $dialog.BackColor = [ExovancePalette]::Background
+        $dialog.Font = $script:fontCache10
+        $dialog.ClientSize = [System.Drawing.Size]::new(1020, 560)
+        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
+
+        $hdr = [System.Windows.Forms.Label]::new()
+        $hdr.Text = "USB Topology & Physical Port Inspector  ($($rows.Count) devices detected | $warnCount warnings | Platform: $platLabel)"
+        $hdr.ForeColor = [ExovancePalette]::Accent
+        $hdr.Font = $script:fontCache12
+        $hdr.SetBounds(20, 14, 980, 26)
+        $dialog.Controls.Add($hdr)
+
+        $sub = [System.Windows.Forms.Label]::new()
+        $sub.Text = 'Shows exact controller origin (CPU Direct vs Chipset), physical port/hub path, port max speed vs current device link speed, and all-interface descriptor polling rate.'
+        $sub.ForeColor = [ExovancePalette]::Muted
+        $sub.Font = $script:fontCache9
+        $sub.SetBounds(20, 42, 980, 22)
+        $dialog.Controls.Add($sub)
+
+        $lv = [System.Windows.Forms.ListView]::new()
+        $lv.View = 'Details'
+        $lv.FullRowSelect = $true
+        $lv.GridLines = $true
+        $lv.HeaderStyle = 'Nonclickable'
+        $lv.BackColor = [ExovancePalette]::Card
+        $lv.ForeColor = [ExovancePalette]::Text
+        $lv.Font = $script:fontCache9
+        $lv.SetBounds(20, 72, 980, 424)
+        [void]$lv.Columns.Add('Controller', 132)
+        [void]$lv.Columns.Add('Port / Path', 128)
+        [void]$lv.Columns.Add('Device Name', 174)
+        [void]$lv.Columns.Add('Role', 80)
+        [void]$lv.Columns.Add('Port Max -> Link Speed', 194)
+        [void]$lv.Columns.Add('Desc. Hz', 86)
+        [void]$lv.Columns.Add('Status / Hint', 156)
+
+        $copyLines = [System.Collections.Generic.List[string]]::new()
+        [void]$copyLines.Add("Exovance USB Port Map ($platLabel) - $($rows.Count) devices")
+        $ctrlIndexMap = @{}
+        $ctrlSeq = 0
+        foreach ($r in $rows) {
+            $ck = if (-not [string]::IsNullOrWhiteSpace([string]$r.ControllerKey)) { [string]$r.ControllerKey } else { [string]$r.ControllerName }
+            if (-not $ctrlIndexMap.ContainsKey($ck)) { $ctrlSeq++; $ctrlIndexMap[$ck] = $ctrlSeq }
+            $ctrlCol = "$($r.ControllerOrigin) #$($ctrlIndexMap[$ck])"
+            $speedCol = "$($r.PortMaxSpeed) -> $($r.DeviceLinkSpeed)"
+            $item = [System.Windows.Forms.ListViewItem]::new($ctrlCol)
+            [void]$item.SubItems.Add([string]$r.PortPathDisplay)
+            [void]$item.SubItems.Add([string]$r.DeviceName)
+            [void]$item.SubItems.Add([string]$r.Role)
+            [void]$item.SubItems.Add($speedCol)
+            [void]$item.SubItems.Add([string]$r.DescriptorPollingLabel)
+            [void]$item.SubItems.Add([string]$r.StatusHint)
+            if ($r.StatusLevel -eq 'CRITICAL') { $item.ForeColor = [ExovancePalette]::Error }
+            elseif ($r.StatusLevel -eq 'WARN') { $item.ForeColor = [ExovancePalette]::Warning }
+            elseif ($r.Role -eq 'Mouse' -or $r.Role -eq 'Keyboard' -or $r.Role -eq 'Controller') { $item.ForeColor = [ExovancePalette]::Accent }
+            [void]$lv.Items.Add($item)
+            [void]$copyLines.Add("[$ctrlCol] $($r.PortPathDisplay) | $($r.DeviceName) ($($r.Role)) | $speedCol | Poll: $($r.DescriptorPollingLabel) | $($r.StatusLevel): $($r.StatusHint)")
+        }
+        if ($rows.Count -eq 0) {
+            $emptyItem = [System.Windows.Forms.ListViewItem]::new('-')
+            [void]$emptyItem.SubItems.Add('-')
+            [void]$emptyItem.SubItems.Add('No active USB endpoint descriptors were enumerated.')
+            [void]$emptyItem.SubItems.Add('-')
+            [void]$emptyItem.SubItems.Add('-')
+            [void]$emptyItem.SubItems.Add('-')
+            [void]$emptyItem.SubItems.Add('Run as Administrator for full USB hub IOCTL access')
+            $emptyItem.ForeColor = [ExovancePalette]::Muted
+            [void]$lv.Items.Add($emptyItem)
+        }
+        $dialog.Controls.Add($lv)
+
+        $btnPoll = [ExovanceActionButton]::new()
+        $btnPoll.Text = 'LIVE POLLING TEST'
+        $btnPoll.Primary = $true
+        $btnPoll.Font = $script:fontCache9
+        $btnPoll.SetBounds(20, 508, 170, 36)
+        $btnPoll.Tag = $dialog
+        $btnPoll.Add_Click({ Show-ExovancePollingTestDialog -Owner $this.Tag })
+        $dialog.Controls.Add($btnPoll)
+
+        $btnCopy = [ExovanceActionButton]::new()
+        $btnCopy.Text = 'COPY MAP'
+        $btnCopy.Primary = $false
+        $btnCopy.Font = $script:fontCache9
+        $btnCopy.SetBounds(200, 508, 120, 36)
+        $btnCopy.Tag = ($copyLines -join "`r`n")
+        $btnCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText([string]$this.Tag) } catch { } })
+        $dialog.Controls.Add($btnCopy)
+
+        $btnClose = [ExovanceActionButton]::new()
+        $btnClose.Text = 'CLOSE'
+        $btnClose.Primary = $false
+        $btnClose.Font = $script:fontCache9
+        $btnClose.SetBounds(880, 508, 120, 36)
+        $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $dialog.CancelButton = $btnClose
+        $dialog.Controls.Add($btnClose)
+
+        if ($Owner) { [void]$dialog.ShowDialog($Owner) } else { [void]$dialog.ShowDialog() }
+    } finally { $dialog.Dispose() }
+}
+
+function Get-ExovanceAutoAuditReport {
+    param(
+        $Devices = $null,
+        $HealthSnapshot = $null,
+        $UsbPortMap = $null,
+        $PlatformSnapshot = $null,
+        [int]$LogicalCount = 0,
+        [int]$PhysicalCount = 0,
+        [Nullable[bool]]$IsHetero = $null,
+        [Nullable[bool]]$IsDualCcd = $null,
+        [uint64]$Ccd0L3Bytes = 0,
+        [uint64]$Ccd1L3Bytes = 0,
+        [string[]]$UnusedCpuControllers = $null,
+        [int[]]$PCoreIndices = $null,
+        [int[]]$DeviceCcdCores = $null
+    )
+
+    if ($null -eq $Devices) { $Devices = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) } }
+    $allDevs = @($Devices | Where-Object { $null -ne $_ })
+    if ($null -eq $HealthSnapshot) { $HealthSnapshot = Get-ExovanceDeviceHealthSnapshot }
+    if ($null -eq $UsbPortMap) { $UsbPortMap = @(Get-ExovanceUsbPortMap) } else { $UsbPortMap = @($UsbPortMap) }
+    if ($null -eq $PlatformSnapshot) { $PlatformSnapshot = Get-ExovancePlatformSnapshot }
+    if ($LogicalCount -le 0) { $LogicalCount = [Math]::Max(1, [int]$script:cachedLogicalCount) }
+    if ($PhysicalCount -le 0) {
+        try { $PhysicalCount = [Math]::Max(1, (Get-PhysicalCoreCount)) } catch { $PhysicalCount = $LogicalCount }
+    }
+    $hetero = if ($null -ne $IsHetero) { [bool]$IsHetero } else { [bool]$script:isHeteroCpu }
+    $dualCcd = if ($null -ne $IsDualCcd) { [bool]$IsDualCcd } else { [bool]$script:IsDualCCDCpu }
+    if ($Ccd0L3Bytes -eq 0 -and $script:StartupModel -and $script:StartupModel.CpuTopology) {
+        $Ccd0L3Bytes = [uint64]$script:StartupModel.CpuTopology.Ccd0L3Bytes
+        $Ccd1L3Bytes = [uint64]$script:StartupModel.CpuTopology.Ccd1L3Bytes
+    }
+    if ($null -eq $UnusedCpuControllers) {
+        $UnusedCpuControllers = if ($script:StartupModel -and $script:StartupModel.UsbUnusedCpuControllers) { @($script:StartupModel.UsbUnusedCpuControllers) } else { @() }
+    }
+    if ($null -eq $PCoreIndices -or $PCoreIndices.Count -eq 0) {
+        $pList = [System.Collections.Generic.List[int]]::new()
+        for ($i = 0; $i -lt $LogicalCount; $i++) {
+            $isP = $true
+            if ($hetero) { try { $isP = [bool](Is-PCore $i) } catch { $isP = $true } }
+            if ($isP) { [void]$pList.Add($i) }
+        }
+        $PCoreIndices = @($pList.ToArray())
+    }
+    $eCoreIndices = @()
+    for ($i = 0; $i -lt $LogicalCount; $i++) {
+        if (-not ($PCoreIndices -contains $i)) { $eCoreIndices += $i }
+    }
+
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $addFinding = {
+        param([string]$Severity, [string]$Category, [string]$Issue, [string]$Recommendation)
+        [void]$findings.Add([pscustomobject]@{
+            Severity       = $Severity
+            Category       = $Category
+            Issue          = $Issue
+            Recommendation = $Recommendation
+        })
+    }
+
+    $isLaptop = [bool]$PlatformSnapshot.IsLaptop
+    $platLabel = if (-not [string]::IsNullOrWhiteSpace([string]$PlatformSnapshot.PlatformRoleLabel)) { [string]$PlatformSnapshot.PlatformRoleLabel } else { 'Desktop' }
+
+    # 1. Core 0 BSP Check
+    $c0Devs = if ($HealthSnapshot -and $HealthSnapshot.Core0Devices) { @($HealthSnapshot.Core0Devices) } else { @() }
+    if ($c0Devs.Count -gt 0) {
+        & $addFinding 'CRITICAL' 'CPU / IRQ' ("$($c0Devs.Count) device(s) pinned to Core 0 (BSP): " + (($c0Devs | Select-Object -First 3) -join ', ')) 'Move interrupts off Core 0 (OS clock/ACPI/SCI core) using Auto Optimization or manual affinity.'
+    } else {
+        & $addFinding 'OK' 'CPU / IRQ' 'Core 0 (BSP) has no pinned gaming/PCI/USB devices.' 'Keep Core 0 free for OS ticks, DPCs, and ACPI.'
+    }
+
+    # 2. High-polling (>=2K Hz) Mouse/Controller pinned on E-core check
+    $eCoreHighHz = [System.Collections.Generic.List[string]]::new()
+    if ($hetero -and $eCoreIndices.Count -gt 0 -and $HealthSnapshot -and $HealthSnapshot.CoreMap) {
+        foreach ($kv in $HealthSnapshot.CoreMap.GetEnumerator()) {
+            $cpuIdx = [int]$kv.Key
+            if (-not ($eCoreIndices -contains $cpuIdx)) { continue }
+            foreach ($ownerName in @($kv.Value)) {
+                if ($ownerName -match '(?i)(Mouse|Controller)' -and $ownerName -match '(?i)(2K|4K|8K)') {
+                    [void]$eCoreHighHz.Add("$ownerName on E-core CPU $cpuIdx")
+                }
+            }
+        }
+    }
+    if ($eCoreHighHz.Count -gt 0) {
+        & $addFinding 'CRITICAL' 'Hybrid CPU' ('High-polling input device pinned to an E-core: ' + ($eCoreHighHz -join '; ')) 'Pin 2K-8K Hz Mouse/Controller USB controllers to a dedicated non-Core-0 P-core to prevent polling jitter.'
+    }
+
+    # 3. Core Collisions Check
+    $colCores = if ($HealthSnapshot -and $HealthSnapshot.CollisionCores) { @($HealthSnapshot.CollisionCores) } else { @() }
+    if ($colCores.Count -gt 0) {
+        & $addFinding 'WARN' 'CPU / IRQ' ("Interrupt collisions detected on $($colCores.Count) logical core(s): CPU " + ($colCores -join ', ')) 'Separate high-rate GPU, USB Mouse, and NIC interrupts onto distinct non-Core-0 cores.'
+    } else {
+        & $addFinding 'OK' 'CPU / IRQ' 'No interrupt affinity collisions detected across pinned devices.' 'Clean per-core isolation.'
+    }
+
+    # 4. MSI-Capable Off Check
+    $msiOffDevs = if ($HealthSnapshot -and $HealthSnapshot.MsiOffCapable) { @($HealthSnapshot.MsiOffCapable) } else { @() }
+    if ($msiOffDevs.Count -gt 0) {
+        & $addFinding 'WARN' 'PCIe / MSI' ("$($msiOffDevs.Count) hardware MSI-capable device(s) have MSI disabled: " + (($msiOffDevs | Select-Object -First 3) -join ', ')) 'Enable MSI Mode on supported GPU, USB xHCI, NVMe, and NIC controllers to eliminate legacy IRQ sharing.'
+    } else {
+        & $addFinding 'OK' 'PCIe / MSI' 'All detected MSI-capable devices have MSI Mode enabled.' 'No action needed.'
+    }
+
+    # 5. USB Topology & Physical Port Checks
+    $maxMouseHz = 0.0
+    foreach ($u in $UsbPortMap) {
+        $isMouseCtrl = ($u.Role -eq 'Mouse' -or $u.Role -eq 'Controller')
+        if ($u.Role -eq 'Mouse' -and [double]$u.DescriptorPollingHz -gt $maxMouseHz) { $maxMouseHz = [double]$u.DescriptorPollingHz }
+        if ($isMouseCtrl -and $u.IsViaHub) {
+            $sev = if ([double]$u.DescriptorPollingHz -ge 2000.0) { 'CRITICAL' } else { 'WARN' }
+            & $addFinding $sev 'USB Port' ("$($u.DeviceName) ($($u.Role), $($u.DescriptorPollingLabel)) is connected through a USB Hub ($($u.PortPathDisplay)).") 'Plug your mouse/dongle directly into a motherboard rear USB port (avoid monitor/external hubs).'
+        }
+        if ($u.HasSpeedDowngrade) {
+            & $addFinding 'WARN' 'USB Speed' ("$($u.DeviceName) declares USB $($u.UsbVersion) but is linked at $($u.DeviceLinkSpeed) on $($u.PortPathDisplay).") 'Check cable quality or move device to a SuperSpeed USB 3.0/3.1 port.'
+        }
+        if ($u.SharesControllerWithAudioOrCam) {
+            & $addFinding 'WARN' 'USB Sharing' ("$($u.DeviceName) ($($u.Role)) shares its USB controller with Audio/Camera traffic.") 'If another USB controller is available, move Audio/Mic/Webcam onto a separate rear/front USB group.'
+        }
+        if ((-not $isLaptop) -and $isMouseCtrl -and ($u.ControllerOrigin -notmatch '^CPU') -and ($UnusedCpuControllers.Count -gt 0)) {
+            & $addFinding 'WARN' 'USB Routing' ("$($u.DeviceName) is on a $($u.ControllerOrigin) USB port while a CPU-Direct USB controller is completely unused.") 'Test moving the mouse to a motherboard rear port wired directly to the CPU (typically blue/red near PS/2 or BIOS flashback).'
+        }
+    }
+
+    # 6. Platform & OS Gaming/Power Audit (Desktop vs Laptop aware)
+    $isAsymmetricX3D = $dualCcd -and ($Ccd0L3Bytes -gt 0 -and $Ccd1L3Bytes -gt 0) -and ($Ccd0L3Bytes -ne $Ccd1L3Bytes)
+    if ($isAsymmetricX3D) {
+        if (-not [bool]$PlatformSnapshot.IsBalancedPowerPlan) {
+            & $addFinding 'CRITICAL' 'Dual-CCD X3D' ("Active power plan is '$($PlatformSnapshot.ActivePowerSchemeName)' instead of Windows Balanced.") 'Dual-CCD AMD X3D (7950X3D/9950X3D) requires Windows Balanced power plan so AMD 3D V-Cache Performance Optimizer parks the non-V-Cache CCD in games.'
+        }
+        if (-not [bool]$PlatformSnapshot.GameModeEnabled) {
+            & $addFinding 'CRITICAL' 'Dual-CCD X3D' 'Windows Game Mode is disabled on a Dual-CCD X3D processor.' 'Enable Windows Game Mode so Xbox Game Bar + AMD PPM correctly schedule games onto the 3D V-Cache CCD.'
+        }
+    }
+
+    if ([int]$PlatformSnapshot.ProcessorIdleDisableAc -eq 1) {
+        if ($isLaptop) {
+            & $addFinding 'CRITICAL' 'Power / Thermal' 'Processor Idle States (C-States) are DISABLED (IDLEDISABLE=1) on a Laptop!' 'Re-enable Processor Idle (IDLEDISABLE=0) immediately to stop overheating, thermal throttling, and fan noise.'
+        } else {
+            & $addFinding 'WARN' 'Power / Thermal' 'Processor Idle States (IDLEDISABLE=1) are disabled on AC power.' 'Keeping CPU Idle enabled (IDLEDISABLE=0) avoids +5C-10C idle/gaming temperature spikes and preserves single-core Turbo Boost.'
+        }
+    }
+
+    if ([int]$PlatformSnapshot.UsbSelectiveSuspendAc -eq 1) {
+        if ($isLaptop) {
+            & $addFinding 'INFO' 'USB Power' 'USB Selective Suspend is enabled on AC (normal for laptop power saving).' 'If wireless mouse wakes sluggishly while plugged in, disable USB Selective Suspend on AC only.'
+        } else {
+            & $addFinding 'WARN' 'USB Power' 'USB Selective Suspend is enabled on Desktop AC power.' 'Disable USB Selective Suspend in your Desktop power plan to prevent USB dongle sleep latency.'
+        }
+    }
+
+    if (-not [bool]$PlatformSnapshot.WindowedOptEnabled -and [int]$PlatformSnapshot.WindowsBuildNumber -ge 22621) {
+        & $addFinding 'INFO' 'Windows Graphics' 'Optimizations for Windowed Games is disabled.' 'Enable in Settings -> System -> Display -> Graphics for lower borderless/windowed latency (Flip Model).'
+    }
+
+    if ($maxMouseHz -ge 4000.0 -and [int]$PlatformSnapshot.WindowsBuildNumber -gt 0 -and [int]$PlatformSnapshot.WindowsBuildNumber -lt 22631) {
+        & $addFinding 'INFO' 'Windows Build' ("4K-8K Hz mouse detected on Windows build $($PlatformSnapshot.WindowsBuildNumber).") 'Windows 11 23H2/24H2 includes improved high-polling-rate raw mouse input coalescing.'
+    }
+
+    # 7. Read-Only Recommended Core Allocation Preview (respects Dual-CCD non-V-Cache CCD & physical core / SMT separation)
+    $recRows = [System.Collections.Generic.List[object]]::new()
+    $htActive = ($LogicalCount -gt $PhysicalCount)
+    $physCoreByLogical = @{}
+    if ($script:PhysicalCoreIdByLogicalProcessor -and $script:PhysicalCoreIdByLogicalProcessor.Count -ge $LogicalCount) {
+        foreach ($kv in $script:PhysicalCoreIdByLogicalProcessor.GetEnumerator()) { $physCoreByLogical[[int]$kv.Key] = [int]$kv.Value }
+    } else {
+        for ($i = 0; $i -lt $LogicalCount; $i++) {
+            $physCoreByLogical[$i] = if ($htActive -and ($PCoreIndices -contains $i)) { [int][Math]::Floor($i / 2) } else { $i }
+        }
+    }
+
+    $core0PhysId = if ($physCoreByLogical.ContainsKey(0)) { $physCoreByLogical[0] } else { 0 }
+    $eligibleP = @($PCoreIndices | Where-Object { $_ -ne 0 -and ($physCoreByLogical[$_] -ne $core0PhysId) } | Sort-Object)
+    if ($eligibleP.Count -eq 0) { $eligibleP = @($PCoreIndices | Where-Object { $_ -ne 0 } | Sort-Object) }
+
+    $deviceCcdPool = $null
+    if ($dualCcd) {
+        if ($null -ne $DeviceCcdCores -and $DeviceCcdCores.Count -gt 0) {
+            $deviceCcdPool = @($DeviceCcdCores | Where-Object { $_ -ne 0 } | Sort-Object)
+        } else {
+            try {
+                if (Get-Command Get-DeviceSelectionCoresForDualCCD -ErrorAction SilentlyContinue) {
+                    $resolvedCcd = @(Get-DeviceSelectionCoresForDualCCD -Context 'Auto')
+                    if ($resolvedCcd.Count -gt 0) { $deviceCcdPool = @($resolvedCcd | Where-Object { $_ -ne 0 } | Sort-Object) }
+                }
+            } catch { }
+            if ($null -eq $deviceCcdPool -or $deviceCcdPool.Count -eq 0) {
+                $half = [int][Math]::Floor($LogicalCount / 2)
+                if ($half -gt 0) {
+                    # Non-V-Cache CCD is whichever CCD has smaller L3 cache (default CCD1 when Ccd0L3 >= Ccd1L3)
+                    $deviceCcdPool = if ($Ccd1L3Bytes -gt $Ccd0L3Bytes -and $Ccd0L3Bytes -gt 0) { @(0..($half - 1) | Where-Object { $_ -ne 0 -and $physCoreByLogical[$_] -ne $core0PhysId }) } else { @($half..($LogicalCount - 1)) }
+                }
+            }
+        }
+    }
+
+    $nonZeroP = if ($null -ne $deviceCcdPool -and $deviceCcdPool.Count -gt 0) {
+        @($deviceCcdPool | Where-Object { $eligibleP -contains $_ } | Sort-Object)
+    } else {
+        $eligibleP
+    }
+    if ($nonZeroP.Count -eq 0 -and $null -ne $deviceCcdPool -and $deviceCcdPool.Count -gt 0) { $nonZeroP = $deviceCcdPool }
+    $nonZeroE = @($eCoreIndices | Where-Object { $_ -ne 0 } | Sort-Object)
+    $usedPreview = @{}
+    $usedPhysPreview = @{}
+
+    # Identify current cores per device from HealthSnapshot.CoreMap
+    $curCoresByDev = @{}
+    if ($HealthSnapshot -and $HealthSnapshot.CoreMap) {
+        foreach ($kv in $HealthSnapshot.CoreMap.GetEnumerator()) {
+            foreach ($dn in @($kv.Value)) {
+                if (-not $curCoresByDev.ContainsKey($dn)) { $curCoresByDev[$dn] = [System.Collections.Generic.List[int]]::new() }
+                if (-not $curCoresByDev[$dn].Contains([int]$kv.Key)) { [void]$curCoresByDev[$dn].Add([int]$kv.Key) }
+            }
+        }
+    }
+
+    $pickNextCore = {
+        param([int[]]$pool, [bool]$distinctPhysical = $true)
+        if ($LogicalCount -le 1) { return -1 }
+        if ($distinctPhysical) {
+            foreach ($c in $pool) {
+                $physId = if ($physCoreByLogical.ContainsKey($c)) { $physCoreByLogical[$c] } else { $c }
+                if (-not $usedPreview.ContainsKey($c) -and -not $usedPhysPreview.ContainsKey($physId)) {
+                    $usedPreview[$c] = $true
+                    $usedPhysPreview[$physId] = $true
+                    return $c
+                }
+            }
+        }
+        foreach ($c in $pool) {
+            if (-not $usedPreview.ContainsKey($c)) {
+                $usedPreview[$c] = $true
+                return $c
+            }
+        }
+        if ($pool.Count -gt 0) { return $pool[$pool.Count - 1] }
+        if ($nonZeroP.Count -gt 0) { return $nonZeroP[$nonZeroP.Count - 1] }
+        return -1
+    }
+
+    # Sort priority: GPU -> High-Hz USB -> Other USB -> Network -> Audio -> Storage
+    $sortedDevs = @($allDevs | Sort-Object {
+        if ($_.Category -eq 'GPU' -or ($_.Category -eq 'PCI' -and $_.Role -eq 'GPU')) { 0 }
+        elseif ($_.Category -eq 'USB' -and $_.PSObject.Properties['MaxPollingHz'] -and [double]$_.MaxPollingHz -ge 2000) { 1 }
+        elseif ($_.Category -eq 'USB') { 2 }
+        elseif ($_.Category -eq 'Network') { 3 }
+        elseif ($_.Role -eq 'Audio' -or $_.Category -eq 'Audio') { 4 }
+        else { 5 }
+    })
+
+    $ccdTag = if ($dualCcd -and $null -ne $deviceCcdPool -and $deviceCcdPool.Count -gt 0) { 'non-V-Cache CCD' } else { 'P-core' }
+    foreach ($d in $sortedDevs) {
+        $dName = if ($d.PSObject.Properties['DisplayName'] -and -not [string]::IsNullOrWhiteSpace([string]$d.DisplayName)) { [string]$d.DisplayName } else { [string]$d.Category }
+        $dRole = if ($d.PSObject.Properties['Role'] -and -not [string]::IsNullOrWhiteSpace([string]$d.Role)) { [string]$d.Role } elseif ($d.PSObject.Properties['Roles'] -and $d.Roles) { (@($d.Roles) -join '/') } else { [string]$d.Category }
+        $curText = 'Auto (Windows)'
+        if ($curCoresByDev.ContainsKey($dName)) {
+            $curText = 'CPU ' + ((@($curCoresByDev[$dName] | Sort-Object)) -join ', ')
+        }
+
+        if ($LogicalCount -le 1) {
+            [void]$recRows.Add([pscustomobject]@{
+                Device = $dName; Role = $dRole; CurrentCores = $curText
+                RecommendedCores = 'Auto (Windows)'; Rationale = 'Single-core CPU: keep Windows default IRQ routing'
+            })
+            continue
+        }
+
+        $isGpu = ($d.Category -eq 'GPU' -or ($d.Category -eq 'PCI' -and $d.Role -eq 'GPU'))
+        $isHighHzUsb = ($d.Category -eq 'USB' -and $d.PSObject.Properties['MaxPollingHz'] -and [double]$d.MaxPollingHz -ge 2000)
+        $isMouseUsb = ($d.Category -eq 'USB' -and ($dRole -match '(?i)(Mouse|Controller)'))
+
+        if ($isGpu) {
+            $c1 = & $pickNextCore $nonZeroP $true
+            $c2 = & $pickNextCore $nonZeroP $true
+            if ($c1 -lt 0) {
+                $recText = 'Auto (Windows)'; $why = 'Too few non-Core-0 cores for manual GPU pin'
+            } elseif ($c2 -ge 0 -and $c1 -ne $c2) {
+                $recText = "CPU $c1, $c2 ($ccdTag)"
+                $why = if ($dualCcd) { 'Two distinct physical cores on non-V-Cache CCD (keeps V-Cache CCD clean for games)' } else { 'Two distinct non-Core-0 physical P-cores for GPU DPC/ISR stability' }
+            } else {
+                $recText = "CPU $c1 ($ccdTag)"
+                $why = 'Dedicated non-Core-0 physical core for GPU DPC/ISR stability'
+            }
+        } elseif ($isHighHzUsb) {
+            $c1 = & $pickNextCore $nonZeroP $true
+            $recText = if ($c1 -ge 0) { "CPU $c1 (Dedicated $ccdTag)" } else { 'Auto (Windows)' }
+            $why = if ($dualCcd) { '2K-8K Hz input isolated on non-V-Cache CCD physical core' } else { '2K-8K Hz input requires dedicated non-Core-0 P-core (never Core 0 or E-core)' }
+        } elseif ($isMouseUsb) {
+            $c1 = & $pickNextCore $nonZeroP $true
+            $recText = if ($c1 -ge 0) { "CPU $c1 ($ccdTag)" } else { 'Auto (Windows)' }
+            $why = 'Mouse/Controller USB isolated from GPU and Core 0'
+        } elseif ($d.Category -eq 'Network') {
+            $pool = if ($nonZeroE.Count -gt 0 -and $isLaptop) { $nonZeroE } elseif ($nonZeroP.Count -gt 2 -or $nonZeroE.Count -eq 0) { $nonZeroP } else { $nonZeroE }
+            $c1 = & $pickNextCore $pool $true
+            $tier = if ($nonZeroE -contains $c1) { 'E-core' } else { $ccdTag }
+            $recText = if ($c1 -ge 0) { "CPU $c1 ($tier)" } else { 'Auto (Windows)' }
+            $why = if ($isLaptop) { 'Laptop-safe isolated core for NIC RSS/IRQ' } else { 'Isolated non-Core-0 core for low-jitter networking' }
+        } else {
+            $pool = if ($nonZeroE.Count -gt 0) { $nonZeroE } else { $nonZeroP }
+            $c1 = & $pickNextCore $pool $true
+            $tier = if ($nonZeroE -contains $c1) { 'E-core offload' } else { $ccdTag }
+            $recText = if ($c1 -ge 0) { "CPU $c1 ($tier)" } else { 'Auto (Windows)' }
+            $why = if ($nonZeroE -contains $c1) { 'Low-rate background device offloaded to E-core' } else { 'Kept off Core 0 and GPU/Mouse cores' }
+        }
+
+        [void]$recRows.Add([pscustomobject]@{
+            Device           = $dName
+            Role             = $dRole
+            CurrentCores     = $curText
+            RecommendedCores = $recText
+            Rationale        = $why
+        })
+    }
+
+    $sevOrder = @{ 'CRITICAL' = 0; 'WARN' = 1; 'INFO' = 2; 'OK' = 3 }
+    $sortedFindings = @($findings | Sort-Object { if ($sevOrder.ContainsKey($_.Severity)) { $sevOrder[$_.Severity] } else { 9 } })
+    $critCount = @($sortedFindings | Where-Object { $_.Severity -eq 'CRITICAL' }).Count
+    $warnCount = @($sortedFindings | Where-Object { $_.Severity -eq 'WARN' }).Count
+    $okCount   = @($sortedFindings | Where-Object { $_.Severity -eq 'OK' }).Count
+    $score = [Math]::Max(0, [Math]::Min(100, 100 - ($critCount * 20) - ($warnCount * 8)))
+
+    $winStr = "$($PlatformSnapshot.WindowsProductName) $($PlatformSnapshot.WindowsDisplayVersion) (Build $($PlatformSnapshot.WindowsBuildNumber).$($PlatformSnapshot.WindowsUbr))".Trim()
+    $summaryLines = @(
+        "Platform: $platLabel  |  OS: $winStr",
+        "Power Plan: $($PlatformSnapshot.ActivePowerSchemeName)  |  Game Mode: $(if ($PlatformSnapshot.GameModeEnabled) {'On'} else {'Off'})  |  HAGS: $(if ($PlatformSnapshot.HagsEnabled) {'On'} else {'Off'})  |  Windowed Opt: $(if ($PlatformSnapshot.WindowedOptEnabled) {'On'} else {'Off'})  |  VBS/HVCI: $(if ($PlatformSnapshot.VbsEnabled) {'On'} else {'Off'})"
+    )
+
+    return [pscustomobject]@{
+        Score            = $score
+        CriticalCount    = $critCount
+        WarnCount        = $warnCount
+        OkCount          = $okCount
+        PlatformLabel    = $platLabel
+        IsLaptop         = $isLaptop
+        SummaryLines     = $summaryLines
+        Findings         = $sortedFindings
+        RecommendedCores = @($recRows.ToArray())
+    }
+}
+
+function Show-ExovanceAutoAuditDialog {
+    param([System.Windows.Forms.IWin32Window]$Owner = $null)
+    $report = Get-ExovanceAutoAuditReport
+    $cpuSummary = Get-ExovanceCpuProfileSummary
+
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'Exovance - Smart PC & Core Auto Audit (Read-Only)'
+        $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MaximizeBox = $false
+        $dialog.MinimizeBox = $false
+        $dialog.BackColor = [ExovancePalette]::Background
+        $dialog.Font = $script:fontCache10
+        $dialog.ClientSize = [System.Drawing.Size]::new(1020, 660)
+        $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
+
+        $scoreColor = if ($report.CriticalCount -gt 0) { [ExovancePalette]::Error } elseif ($report.WarnCount -gt 0) { [ExovancePalette]::Warning } else { [ExovancePalette]::Accent }
+        $hdr = [System.Windows.Forms.Label]::new()
+        $hdr.Text = "AUTO AUDIT SCORE: $($report.Score)/100   ($($report.CriticalCount) Critical | $($report.WarnCount) Warnings | $($report.OkCount) OK)  -  100% Read-Only"
+        $hdr.ForeColor = $scoreColor
+        $hdr.Font = $script:fontCache12
+        $hdr.SetBounds(20, 14, 980, 26)
+        $dialog.Controls.Add($hdr)
+
+        $lblSys1 = [System.Windows.Forms.Label]::new()
+        $lblSys1.Text = "CPU: $cpuSummary"
+        $lblSys1.ForeColor = [ExovancePalette]::Text
+        $lblSys1.Font = $script:fontCache9
+        $lblSys1.SetBounds(20, 44, 980, 20)
+        $dialog.Controls.Add($lblSys1)
+
+        $lblSys2 = [System.Windows.Forms.Label]::new()
+        $lblSys2.Text = ($report.SummaryLines -join '   ||   ')
+        $lblSys2.ForeColor = [ExovancePalette]::Muted
+        $lblSys2.Font = $script:fontCache9
+        $lblSys2.AutoEllipsis = $true
+        $lblSys2.SetBounds(20, 66, 980, 20)
+        $dialog.Controls.Add($lblSys2)
+
+        $lblF = [System.Windows.Forms.Label]::new()
+        $lblF.Text = '1. Hardware, USB & Windows Diagnostics'
+        $lblF.ForeColor = [ExovancePalette]::Accent
+        $lblF.Font = $script:fontCache10
+        $lblF.SetBounds(20, 94, 480, 22)
+        $dialog.Controls.Add($lblF)
+
+        $lvF = [System.Windows.Forms.ListView]::new()
+        $lvF.View = 'Details'
+        $lvF.FullRowSelect = $true
+        $lvF.GridLines = $true
+        $lvF.HeaderStyle = 'Nonclickable'
+        $lvF.BackColor = [ExovancePalette]::Card
+        $lvF.ForeColor = [ExovancePalette]::Text
+        $lvF.Font = $script:fontCache9
+        $lvF.SetBounds(20, 118, 980, 224)
+        [void]$lvF.Columns.Add('Level', 80)
+        [void]$lvF.Columns.Add('Area', 106)
+        [void]$lvF.Columns.Add('Finding', 378)
+        [void]$lvF.Columns.Add('Recommended Action', 386)
+
+        $copyBuf = [System.Collections.Generic.List[string]]::new()
+        [void]$copyBuf.Add("EXOVANCE AUTO AUDIT REPORT - Score: $($report.Score)/100 ($($report.CriticalCount) Critical, $($report.WarnCount) Warnings)")
+        [void]$copyBuf.Add("CPU: $cpuSummary")
+        foreach ($sl in $report.SummaryLines) { [void]$copyBuf.Add($sl) }
+        [void]$copyBuf.Add("")
+        [void]$copyBuf.Add("--- FINDINGS ---")
+        foreach ($f in $report.Findings) {
+            $li = [System.Windows.Forms.ListViewItem]::new([string]$f.Severity)
+            [void]$li.SubItems.Add([string]$f.Category)
+            [void]$li.SubItems.Add([string]$f.Issue)
+            [void]$li.SubItems.Add([string]$f.Recommendation)
+            if ($f.Severity -eq 'CRITICAL') { $li.ForeColor = [ExovancePalette]::Error }
+            elseif ($f.Severity -eq 'WARN') { $li.ForeColor = [ExovancePalette]::Warning }
+            elseif ($f.Severity -eq 'INFO') { $li.ForeColor = [ExovancePalette]::Info }
+            else { $li.ForeColor = [ExovancePalette]::Accent }
+            [void]$lvF.Items.Add($li)
+            [void]$copyBuf.Add("[$($f.Severity)] [$($f.Category)] $($f.Issue) -> $($f.Recommendation)")
+        }
+        $dialog.Controls.Add($lvF)
+
+        $lblR = [System.Windows.Forms.Label]::new()
+        $lblR.Text = '2. Recommended Core Allocation Map for This PC (Dry-Run Preview - Nothing Modified)'
+        $lblR.ForeColor = [ExovancePalette]::Accent
+        $lblR.Font = $script:fontCache10
+        $lblR.SetBounds(20, 352, 700, 22)
+        $dialog.Controls.Add($lblR)
+
+        $lvR = [System.Windows.Forms.ListView]::new()
+        $lvR.View = 'Details'
+        $lvR.FullRowSelect = $true
+        $lvR.GridLines = $true
+        $lvR.HeaderStyle = 'Nonclickable'
+        $lvR.BackColor = [ExovancePalette]::Card
+        $lvR.ForeColor = [ExovancePalette]::Text
+        $lvR.Font = $script:fontCache9
+        $lvR.SetBounds(20, 376, 980, 218)
+        [void]$lvR.Columns.Add('Device', 278)
+        [void]$lvR.Columns.Add('Role', 106)
+        [void]$lvR.Columns.Add('Current', 116)
+        [void]$lvR.Columns.Add('Recommended', 162)
+        [void]$lvR.Columns.Add('Rationale', 288)
+
+        [void]$copyBuf.Add("")
+        [void]$copyBuf.Add("--- RECOMMENDED CORES ---")
+        foreach ($rc in $report.RecommendedCores) {
+            $ri = [System.Windows.Forms.ListViewItem]::new([string]$rc.Device)
+            [void]$ri.SubItems.Add([string]$rc.Role)
+            [void]$ri.SubItems.Add([string]$rc.CurrentCores)
+            [void]$ri.SubItems.Add([string]$rc.RecommendedCores)
+            [void]$ri.SubItems.Add([string]$rc.Rationale)
+            if ($rc.CurrentCores -match '\b0\b') { $ri.ForeColor = [ExovancePalette]::Error }
+            [void]$lvR.Items.Add($ri)
+            [void]$copyBuf.Add("$($rc.Device) ($($rc.Role)): Current=$($rc.CurrentCores) | Recommended=$($rc.RecommendedCores) ($($rc.Rationale))")
+        }
+        $dialog.Controls.Add($lvR)
+
+        $btnUsb = [ExovanceActionButton]::new()
+        $btnUsb.Text = 'OPEN USB MAP'
+        $btnUsb.Primary = $false
+        $btnUsb.Font = $script:fontCache9
+        $btnUsb.SetBounds(20, 608, 148, 36)
+        $btnUsb.Tag = $dialog
+        $btnUsb.Add_Click({ Show-ExovanceUsbMapDialog -Owner $this.Tag })
+        $dialog.Controls.Add($btnUsb)
+
+        $btnPoll = [ExovanceActionButton]::new()
+        $btnPoll.Text = 'POLLING TEST'
+        $btnPoll.Primary = $false
+        $btnPoll.Font = $script:fontCache9
+        $btnPoll.SetBounds(178, 608, 148, 36)
+        $btnPoll.Tag = $dialog
+        $btnPoll.Add_Click({ Show-ExovancePollingTestDialog -Owner $this.Tag })
+        $dialog.Controls.Add($btnPoll)
+
+        $btnCopy = [ExovanceActionButton]::new()
+        $btnCopy.Text = 'COPY REPORT'
+        $btnCopy.Primary = $false
+        $btnCopy.Font = $script:fontCache9
+        $btnCopy.SetBounds(336, 608, 144, 36)
+        $btnCopy.Tag = ($copyBuf -join "`r`n")
+        $btnCopy.Add_Click({ try { [System.Windows.Forms.Clipboard]::SetText([string]$this.Tag) } catch { } })
+        $dialog.Controls.Add($btnCopy)
+
+        $btnClose = [ExovanceActionButton]::new()
+        $btnClose.Text = 'CLOSE'
+        $btnClose.Primary = $true
+        $btnClose.Font = $script:fontCache9
+        $btnClose.SetBounds(880, 608, 120, 36)
+        $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $dialog.CancelButton = $btnClose
+        $dialog.Controls.Add($btnClose)
+
+        if ($Owner) { [void]$dialog.ShowDialog($Owner) } else { [void]$dialog.ShowDialog() }
+    } finally { $dialog.Dispose() }
+}
+
 function Build-ExovanceDeviceToolbar {
     param([System.Windows.Forms.Control]$Parent, [int]$Top, [int]$Width)
+    $f = $script:fontCache9
+    $flags = [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::NoPadding
+    $maxSz = [System.Drawing.Size]::new(32767, 40)
+    $rowH = [Math]::Max(22, $f.Height + 4)
+    $btnH = [Math]::Max(30, $f.Height + 12)
+    $row2Y = 8 + $rowH + 6
+    $row3Y = $row2Y + $btnH + 7
+    $barH  = $row3Y + $btnH + 10
+
     $bar = [System.Windows.Forms.Panel]::new()
     $bar.BackColor = [ExovancePalette]::Card
-    $bar.SetBounds(20, $Top, $Width, 78)
+    $bar.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
+    $bar.SetBounds(20, $Top, $Width, $barH)
     $bar.Add_Paint({
         param($s, $e)
         $rect = [System.Drawing.Rectangle]::new(0, 0, [Math]::Max(1, $s.Width - 1), [Math]::Max(1, $s.Height - 1))
@@ -46690,71 +48765,51 @@ function Build-ExovanceDeviceToolbar {
         } finally { $pen.Dispose(); $path.Dispose() }
     })
 
-    $cpuModel = ''
-    try {
-        if ($script:StartupModel -and -not [string]::IsNullOrWhiteSpace($script:StartupModel.CpuName)) { $cpuModel = [string]$script:StartupModel.CpuName }
-        elseif (-not [string]::IsNullOrWhiteSpace($script:cachedCpuName)) { $cpuModel = [string]$script:cachedCpuName }
-    } catch { }
-    if ([string]::IsNullOrWhiteSpace($cpuModel)) { $cpuModel = "$($script:cachedLogicalCount) Logical CPUs" }
-    else { $cpuModel = ($cpuModel -replace '\s+', ' ').Trim() }
+    $cpuProfile = Get-ExovanceCpuProfileSummary
 
-    $countW = 112
-    $msiW   = 118
-    $colW   = 134
-    $core0W = 118
-    $gapR1  = 8
-    $countX = $Width - 12 - $countW
-    $msiX   = $countX - $gapR1 - $msiW
-    $colX   = $msiX - $gapR1 - $colW
-    $core0X = $colX - $gapR1 - $core0W
-    $cpuW   = [Math]::Max(160, $core0X - 24)
-
-    $lblCpu = [System.Windows.Forms.Label]::new()
-    $lblCpu.Text = "CPU: $cpuModel"
-    $lblCpu.ForeColor = [ExovancePalette]::Text
-    $lblCpu.BackColor = [ExovancePalette]::Card
-    $lblCpu.Font = $script:fontCache9
-    $lblCpu.AutoEllipsis = $true
-    $lblCpu.SetBounds(12, 9, $cpuW, 20)
-    $bar.Controls.Add($lblCpu)
+    $script:lblCpuProfile = [System.Windows.Forms.Label]::new()
+    $script:lblCpuProfile.Text = "CPU: $cpuProfile"
+    $script:lblCpuProfile.ForeColor = [ExovancePalette]::Text
+    $script:lblCpuProfile.BackColor = [ExovancePalette]::Card
+    $script:lblCpuProfile.Font = $f
+    $script:lblCpuProfile.AutoEllipsis = $true
+    $script:lblCpuProfile.SetBounds(12, 8, [Math]::Max(200, $Width - 420), $rowH)
+    $bar.Controls.Add($script:lblCpuProfile)
 
     $script:lblHealthCore0 = [System.Windows.Forms.Label]::new()
-    $script:lblHealthCore0.Text = 'Core 0: ...'
+    $script:lblHealthCore0.Text = 'Core 0: Clean'
     $script:lblHealthCore0.ForeColor = [ExovancePalette]::Accent
     $script:lblHealthCore0.BackColor = [ExovancePalette]::Card
-    $script:lblHealthCore0.Font = $script:fontCache9
+    $script:lblHealthCore0.Font = $f
     $script:lblHealthCore0.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $script:lblHealthCore0.SetBounds($core0X, 9, $core0W, 20)
-    $script:lblHealthCore0.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
+    $script:lblHealthCore0.Add_Click({ Show-ExovanceCoreMapDialog -Owner ($this.FindForm()) })
     $bar.Controls.Add($script:lblHealthCore0)
 
     $script:lblHealthCollisions = [System.Windows.Forms.Label]::new()
-    $script:lblHealthCollisions.Text = 'Collisions: ...'
+    $script:lblHealthCollisions.Text = 'Collisions: 0'
     $script:lblHealthCollisions.ForeColor = [ExovancePalette]::Accent
     $script:lblHealthCollisions.BackColor = [ExovancePalette]::Card
-    $script:lblHealthCollisions.Font = $script:fontCache9
+    $script:lblHealthCollisions.Font = $f
     $script:lblHealthCollisions.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $script:lblHealthCollisions.SetBounds($colX, 9, $colW, 20)
-    $script:lblHealthCollisions.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
+    $script:lblHealthCollisions.Add_Click({ Show-ExovanceCoreMapDialog -Owner ($this.FindForm()) })
     $bar.Controls.Add($script:lblHealthCollisions)
 
     $script:lblHealthMsi = [System.Windows.Forms.Label]::new()
-    $script:lblHealthMsi.Text = 'MSI: ...'
+    $script:lblHealthMsi.Text = 'MSI: OK'
     $script:lblHealthMsi.ForeColor = [ExovancePalette]::Muted
     $script:lblHealthMsi.BackColor = [ExovancePalette]::Card
-    $script:lblHealthMsi.Font = $script:fontCache9
-    $script:lblHealthMsi.SetBounds($msiX, 9, $msiW, 20)
+    $script:lblHealthMsi.Font = $f
     $bar.Controls.Add($script:lblHealthMsi)
 
     $script:lblFilterCount = [System.Windows.Forms.Label]::new()
     $script:lblFilterCount.Text = ''
     $script:lblFilterCount.ForeColor = [ExovancePalette]::Muted
     $script:lblFilterCount.BackColor = [ExovancePalette]::Card
-    $script:lblFilterCount.Font = $script:fontCache9
+    $script:lblFilterCount.Font = $f
     $script:lblFilterCount.TextAlign = 'MiddleRight'
-    $script:lblFilterCount.SetBounds($countX, 9, $countW, 20)
     $bar.Controls.Add($script:lblFilterCount)
 
+    # Row 2: Dynamically measured filter buttons + flexible search input
     $cats = @('All', 'GPU', 'USB', 'Network', 'Audio', 'Storage')
     $cx = 12
     $script:ExovanceFilterButtons = @{}
@@ -46763,9 +48818,10 @@ function Build-ExovanceDeviceToolbar {
         $fb.Text = $cat
         $fb.Tag = $cat
         $fb.Primary = ($cat -eq 'All')
-        $fb.Font = $script:fontCache9
-        $fw = if ($cat -eq 'Network' -or $cat -eq 'Storage') { 78 } elseif ($cat -eq 'Audio') { 66 } else { 58 }
-        $fb.SetBounds($cx, 38, $fw, 29)
+        $fb.Font = $f
+        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($cat, $f, $maxSz, $flags)
+        $fw = [Math]::Max(54, $sz.Width + 24)
+        $fb.SetBounds($cx, $row2Y, $fw, $btnH)
         $fb.Add_Click({
             $script:ExovanceActiveFilterCategory = [string]$this.Tag
             Apply-ExovanceDeviceFilter
@@ -46778,32 +48834,71 @@ function Build-ExovanceDeviceToolbar {
     $searchHost = [System.Windows.Forms.Panel]::new()
     $searchHost.BackColor = [ExovancePalette]::Background
     $searchHost.BorderStyle = 'FixedSingle'
-    $searchW = [Math]::Max(180, $Width - $cx - 134)
-    $searchHost.SetBounds($cx + 8, 39, $searchW, 27)
+    $searchW = [Math]::Max(180, $Width - $cx - 20)
+    $searchHost.SetBounds($cx + 8, $row2Y + 1, $searchW, $btnH - 2)
     $bar.Controls.Add($searchHost)
+    $script:ExovanceSearchHost = $searchHost
 
     $script:txtDeviceSearch = [System.Windows.Forms.TextBox]::new()
     $script:txtDeviceSearch.BorderStyle = 'None'
     $script:txtDeviceSearch.BackColor = [ExovancePalette]::Background
     $script:txtDeviceSearch.ForeColor = [ExovancePalette]::Text
-    $script:txtDeviceSearch.Font = $script:fontCache9
-    $script:txtDeviceSearch.SetBounds(8, 5, $searchW - 16, 18)
+    $script:txtDeviceSearch.Font = $f
+    $script:txtDeviceSearch.SetBounds(8, [Math]::Max(4, [int](($btnH - 2 - $f.Height) / 2)), [Math]::Max(120, $searchW - 16), $f.Height + 2)
     $script:txtDeviceSearch.Add_TextChanged({
         $script:ExovanceActiveFilterQuery = [string]$this.Text
         Apply-ExovanceDeviceFilter
     })
     $searchHost.Controls.Add($script:txtDeviceSearch)
 
-    $script:btnCoreMap = [ExovanceActionButton]::new()
-    $script:btnCoreMap.Text = 'CORE MAP'
-    $script:btnCoreMap.Primary = $false
-    $script:btnCoreMap.Font = $script:fontCache9
-    $script:btnCoreMap.SetBounds($Width - 116, 38, 104, 29)
-    $script:btnCoreMap.Add_Click({ Show-ExovanceCoreMapDialog -Owner $form })
-    $bar.Controls.Add($script:btnCoreMap)
+    # Row 3: Smart Inspection & Diagnostic Tools (dynamically measured - zero clipping at any DPI)
+    $tx = 12
+    $toolSpecs = @(
+        @{ Key = 'CoreMap'; Label = 'CORE MAP';     Primary = $false },
+        @{ Key = 'UsbMap';  Label = 'USB MAP';      Primary = $false },
+        @{ Key = 'Polling'; Label = 'POLLING TEST'; Primary = $false },
+        @{ Key = 'Audit';   Label = 'AUTO AUDIT';   Primary = $true  }
+    )
+    foreach ($ts in $toolSpecs) {
+        $tb = [ExovanceActionButton]::new()
+        $tb.Text = $ts.Label
+        $tb.Primary = [bool]$ts.Primary
+        $tb.Font = $f
+        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($ts.Label, $f, $maxSz, $flags)
+        $tw = [Math]::Max(104, $sz.Width + 28)
+        $tb.SetBounds($tx, $row3Y, $tw, $btnH)
+        switch ($ts.Key) {
+            'CoreMap' { $tb.Add_Click({ Show-ExovanceCoreMapDialog -Owner ($this.FindForm()) }); $script:btnCoreMap = $tb }
+            'UsbMap'  { $tb.Add_Click({ Show-ExovanceUsbMapDialog -Owner ($this.FindForm()) }); $script:btnUsbMap = $tb }
+            'Polling' { $tb.Add_Click({ Show-ExovancePollingTestDialog -Owner ($this.FindForm()) }); $script:btnPollingTest = $tb }
+            'Audit'   { $tb.Add_Click({ Show-ExovanceAutoAuditDialog -Owner ($this.FindForm()) }); $script:btnAutoAudit = $tb }
+        }
+        $bar.Controls.Add($tb)
+        $tx += $tw + 8
+    }
 
+    $plat = Get-ExovancePlatformSnapshot
+    $osHint = if ($plat) {
+        $winPrefix = if ([int]$plat.WindowsBuildNumber -ge 22000) { 'Win11' } else { 'Win10' }
+        $wVer = if (-not [string]::IsNullOrWhiteSpace([string]$plat.WindowsDisplayVersion)) { "$winPrefix $($plat.WindowsDisplayVersion)" } else { [string]$plat.WindowsProductName }
+        "$($plat.PlatformRoleLabel)  |  $wVer  |  Power: $($plat.ActivePowerSchemeName)"
+    } else { '' }
+    $hintW = [Math]::Max(140, $Width - $tx - 16)
+    $lblOsHint = [System.Windows.Forms.Label]::new()
+    $lblOsHint.Text = $osHint
+    $lblOsHint.ForeColor = [ExovancePalette]::Muted
+    $lblOsHint.BackColor = [ExovancePalette]::Card
+    $lblOsHint.Font = $f
+    $lblOsHint.TextAlign = 'MiddleRight'
+    $lblOsHint.AutoEllipsis = $true
+    $lblOsHint.SetBounds($tx + 4, $row3Y, $hintW, $btnH)
+    $bar.Controls.Add($lblOsHint)
+    $script:lblToolbarOsHint = $lblOsHint
+
+    $bar.Add_Resize({ Update-ExovanceToolbarRow1Layout })
     $Parent.Controls.Add($bar)
     $script:deviceToolbarPanel = $bar
+    Update-ExovanceToolbarRow1Layout
     return $bar
 }
 
@@ -46824,6 +48919,9 @@ function Register-ExovanceTooltips {
         if ($btnBackup)    { $tt.SetToolTip($btnBackup,    'Save a complete JSON snapshot of current IRQ affinity, RSS, MSI, priority, and ReservedCpuSets settings.') }
         if ($btnReset)     { $tt.SetToolTip($btnReset,     'Restore settings from a Backup JSON file OR reset all custom IRQ affinity/policy/priority/ReservedCpuSets to Windows defaults.') }
         if ($script:btnCoreMap) { $tt.SetToolTip($script:btnCoreMap, 'Open visual CPU Core Map to inspect per-core device assignments, Core 0 usage, collisions, and ReservedCpuSets.') }
+        if ($script:btnUsbMap) { $tt.SetToolTip($script:btnUsbMap, 'Inspect every USB controller, physical port number, hub path, port max speed vs device link speed, and peripheral descriptor polling rate.') }
+        if ($script:btnPollingTest) { $tt.SetToolTip($script:btnPollingTest, 'Measure live hardware Mouse & Keyboard polling rate (Hz) and interval jitter via Win32 Raw Input and compare with USB descriptor.') }
+        if ($script:btnAutoAudit) { $tt.SetToolTip($script:btnAutoAudit, '100% read-only smart diagnostic: audits USB ports, Core 0, E-core mice, collisions, MSI, Dual-CCD/Laptop power settings, and shows recommended cores.') }
         if ($script:txtDeviceSearch) { $tt.SetToolTip($script:txtDeviceSearch, 'Filter devices by name, role, polling rate (e.g. 4K, 8K), or PNP/registry path.') }
         if ($script:lblHealthCore0) { $tt.SetToolTip($script:lblHealthCore0, 'Click to open Core Map. Core 0 is the BSP handling OS clock ticks and ACPI/SCI - avoid pinning gaming devices there.') }
         if ($script:lblHealthCollisions) { $tt.SetToolTip($script:lblHealthCollisions, 'Click to open Core Map. Shows logical CPUs shared by 2 or more pinned devices.') }
@@ -47073,12 +49171,23 @@ $btnApply.Add_Click({
         }
     }
 
+    try {
+        $usbPreviewMap = @(Get-ExovanceUsbPortMap)
+        foreach ($um in $usbPreviewMap) {
+            if (($um.Role -eq 'Mouse' -or $um.Role -eq 'Controller') -and $um.IsViaHub) {
+                $previewWarnings.Add("Physical USB hint: $($um.DeviceName) is via a USB Hub ($($um.PortPathDisplay)) - plug directly into a motherboard port")
+            }
+        }
+    } catch { }
+
     if (-not $script:CLIMode) {
         if ($pendingChanges.Count -eq 0) {
             $applyAnyway = Show-DarkMessageBox -Message "No differences were detected between the UI and current registry values.`n`nWrite all current UI values anyway?" -Title "No Pending Changes" -Buttons YesNo -Icon Question
             if ($applyAnyway -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         } else {
-            $proceed = Show-ExovancePlanPreviewDialog -Title 'Apply Settings - Plan Preview' -Summary 'Review every registry modification before writing. A reboot is required for PCI IRQ/MSI changes to take full effect.' -Changes $pendingChanges -Warnings @($previewWarnings | Select-Object -Unique) -Owner $form
+            $platPreview = Get-ExovancePlatformSnapshot
+            $platModeLabel = if ($platPreview) { [string]$platPreview.PlatformRoleLabel } else { 'Desktop' }
+            $proceed = Show-ExovancePlanPreviewDialog -Title "Apply Settings - Plan Preview ($platModeLabel)" -Summary "Platform: $platModeLabel. Review every registry modification before writing. A reboot is required for PCI IRQ/MSI changes to take full effect." -Changes $pendingChanges -Warnings @($previewWarnings | Select-Object -Unique) -Owner $form
             if (-not $proceed) { return }
         }
     }
@@ -47767,10 +49876,24 @@ $btnAutoOpt.Add_Click({
                 try { Write-Host $Message -ForegroundColor $Color } catch { }
             }
         }
+        $autoOptPlatform = Get-ExovancePlatformSnapshot
+        $autoOptIsLaptop = if ($autoOptPlatform) { [bool]$autoOptPlatform.IsLaptop } else { $false }
+        $autoOptPlatLabel = if ($autoOptPlatform) { [string]$autoOptPlatform.PlatformRoleLabel } else { 'Desktop' }
         Write-Host ""
         Write-Host "  ================================================================" -ForegroundColor DarkCyan
-        Write-Host "    AUTO-OPTIMIZATION STARTED" -ForegroundColor Cyan
+        Write-Host ("    AUTO-OPTIMIZATION STARTED  ({0} Profile)" -f $autoOptPlatLabel) -ForegroundColor Cyan
         Write-Host "  ================================================================" -ForegroundColor DarkCyan
+        if ($autoOptIsLaptop) {
+            Write-Host "  [Platform] Laptop detected: preserving CPU C-states/thermal stability while isolating GPU & 2K-8K input off Core 0." -ForegroundColor DarkYellow
+        } else {
+            Write-Host "  [Platform] Desktop detected: full low-latency gaming IRQ isolation active." -ForegroundColor DarkCyan
+        }
+        try {
+            $usbHints = @(Get-ExovanceUsbPortMap | Where-Object { $_.StatusLevel -ne 'OK' })
+            foreach ($uh in $usbHints) {
+                Write-Host ("  [USB Port Advice] {0} ({1}) on {2}: {3}" -f $uh.DeviceName, $uh.Role, $uh.PortPathDisplay, $uh.StatusHint) -ForegroundColor Yellow
+            }
+        } catch { }
         Write-Host ""
 
         $logicalCount = $script:cachedLogicalCount

@@ -87,5 +87,14 @@ Test-Case 'semantic palette tokens for Info, Warning, Danger and Locked states a
     Assert-True ((Contrast ([ExovancePalette]::LockedText) ([ExovancePalette]::LockedFill)) -ge 3.0) 'Locked CPU cell contrast too low.'
     Assert-True (([ExovancePalette]::ScrollThumbHover).ToArgb() -ne ([ExovancePalette]::ScrollThumb).ToArgb()) 'Scrollbar hover state is indistinct.'
 }
+Test-Case 'header and toolbar measure text dynamically to prevent DPI text clipping' {
+    $hdrBlock = ($source -split 'public static DeviceTweakerHeaderControlsNative CreateHeaderControls')[1].Substring(0, 2200)
+    Assert-True ($hdrBlock.Contains('c.TitlePrefix.LocalBottom')) 'CreateHeaderControls must position subtitle relative to TitlePrefix.LocalBottom for high DPI.'
+    $tbBlock = (($source -split 'function Build-ExovanceDeviceToolbar')[1] -split 'function Register-ExovanceTooltips')[0]
+    Assert-True ($tbBlock.Contains('TextRenderer]::MeasureText')) 'Build-ExovanceDeviceToolbar must dynamically measure filter and action buttons.'
+    foreach ($label in @('CORE MAP', 'USB MAP', 'POLLING TEST', 'AUTO AUDIT')) {
+        Assert-True ($tbBlock.Contains($label)) "Toolbar missing $label action button."
+    }
+}
 Write-Host ('Exovance UI checks: {0} passed. No window or hardware settings were started.' -f $script:Passed)
 exit 0

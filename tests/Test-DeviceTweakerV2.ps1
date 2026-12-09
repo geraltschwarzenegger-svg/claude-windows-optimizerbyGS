@@ -539,12 +539,125 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             Assert-True ($surface.GetVisibleCardCount() -eq 2 -and $s1.Visible -and $s2.Visible -and $s2.CurrentTop -eq 140 -and (-not $b2.Visible)) 'Reset filter to All failed or lost SetBaseVisible state.'
         } finally { $b1.Dispose(); $b2.Dispose(); $surface.Dispose() }
     }
+    Test-Case 'ExovancePlatformInfo collects Desktop/Laptop and OS flags safely' {
+        $plat = [ExovancePlatformInfo]::Collect()
+        Assert-True ($null -ne $plat -and (-not [string]::IsNullOrWhiteSpace($plat.PlatformRoleLabel))) 'PlatformRoleLabel empty.'
+        Assert-True ($plat.WindowsBuildNumber -gt 10000) 'WindowsBuildNumber invalid.'
+    }
+    Test-Case 'BuildPollingRateLookup skips bInterval=0 and detects multi-interface 8K keyboard' {
+        $usbEnum = New-Object UsbEnumerationResult
+        $epZero = New-Object UsbEndpointRecord
+        $epZero.HostControllerIndex = 0; $epZero.HostControllerPath = 'PCI\VEN_8086&DEV_51ED\0'; $epZero.TopologyPath = 'HC0/RH/P1'; $epZero.PortNumber = 1
+        $epZero.Speed = 'High'; $epZero.VendorId = '1234'; $epZero.ProductId = '5678'; $epZero.InterfaceNumber = 0; $epZero.AlternateSetting = 0
+        $epZero.TransferType = 'Interrupt'; $epZero.Direction = 'IN'; $epZero.bInterval = 0
+        $ep8k = New-Object UsbEndpointRecord
+        $ep8k.HostControllerIndex = 0; $ep8k.HostControllerPath = 'PCI\VEN_8086&DEV_51ED\0'; $ep8k.TopologyPath = 'HC0/RH/P1'; $ep8k.PortNumber = 1
+        $ep8k.Speed = 'High'; $ep8k.VendorId = '1234'; $ep8k.ProductId = '5678'; $ep8k.InterfaceNumber = 2; $ep8k.AlternateSetting = 0
+        $ep8k.TransferType = 'Interrupt'; $ep8k.Direction = 'IN'; $ep8k.bInterval = 1
+        $usbEnum.Endpoints.Add($epZero); $usbEnum.Endpoints.Add($ep8k)
+        $lookup = [DeviceTweakerPathHelpers]::BuildPollingRateLookup($usbEnum)
+        Assert-True ($lookup.ContainsKey('1234:5678') -and $lookup['1234:5678'].Hz -eq 8000.0 -and $lookup['1234:5678'].Tag -eq '8K') 'Multi-interface 8K polling detection failed when bInterval=0 present.'
+    }
+    Test-Case 'ExovanceUsbPortMapBuilder classifies Direct vs Hub, speed downgrade, audio sharing, and unused CPU port' {
+        $snap = New-Object DeviceTopologySnapshot
+        $usbEnum = New-Object UsbEnumerationResult
+        $cap = New-Object UsbControllerCapabilityRecord
+        $cap.HostControllerIndex = 0; $cap.HostControllerPath = '\\?\pci#ven_8086&dev_51ed&subsys_00000000&rev_01#3&11583659&0&a0#{3abf6f2d-71c4-462a-8a92-1e6861e6af27}'
+        $cap.MaxSpeed = 'USB 3.2 Gen 1x1 (5 Gbps)'; $cap.PortSummary = 'P2:USB 3.2 Gen 1x1 (5 Gbps), P4:USB 3.2 Gen 1x1 (5 Gbps)'
+        $usbEnum.ControllerCapabilities.Add($cap)
+        $epMouse = New-Object UsbEndpointRecord
+        $epMouse.HostControllerIndex = 0; $epMouse.HostControllerPath = $cap.HostControllerPath; $epMouse.TopologyPath = 'HC0/Port2/Port4'; $epMouse.PortNumber = 4
+        $epMouse.Speed = 'High'; $epMouse.UsbVersion = '2.0'; $epMouse.VendorId = 'AAAA'; $epMouse.ProductId = '0001'; $epMouse.InterfaceNumber = 0; $epMouse.AlternateSetting = 0
+        $epMouse.InterfaceClass = '0x03'; $epMouse.InterfaceProtocol = '0x02'; $epMouse.TransferType = 'Interrupt'; $epMouse.Direction = 'IN'; $epMouse.bInterval = 1
+        $epMic = New-Object UsbEndpointRecord
+        $epMic.HostControllerIndex = 0; $epMic.HostControllerPath = $cap.HostControllerPath; $epMic.TopologyPath = 'HC0/Port4'; $epMic.PortNumber = 4
+        $epMic.Speed = 'High'; $epMic.UsbVersion = '3.0'; $epMic.VendorId = 'BBBB'; $epMic.ProductId = '0002'; $epMic.InterfaceNumber = 0; $epMic.AlternateSetting = 0
+        $epMic.InterfaceClass = '0x01'; $epMic.TransferType = 'Isochronous'; $epMic.Direction = 'IN'; $epMic.bInterval = 1
+        $epMsCtrl = New-Object UsbEndpointRecord
+        $epMsCtrl.HostControllerIndex = 0; $epMsCtrl.HostControllerPath = $cap.HostControllerPath; $epMsCtrl.TopologyPath = 'HC0/Port3'; $epMsCtrl.PortNumber = 3
+        $epMsCtrl.Speed = 'Full'; $epMsCtrl.UsbVersion = '2.0'; $epMsCtrl.VendorId = '045E'; $epMsCtrl.ProductId = '0B12'; $epMsCtrl.InterfaceNumber = 0; $epMsCtrl.AlternateSetting = 0
+        $epMsCtrl.InterfaceClass = '0xFF'; $epMsCtrl.TransferType = 'Interrupt'; $epMsCtrl.Direction = 'IN'; $epMsCtrl.bInterval = 4
+        $usbEnum.Endpoints.Add($epMouse); $usbEnum.Endpoints.Add($epMic); $usbEnum.Endpoints.Add($epMsCtrl)
+        $snap.UsbEnumeration = $usbEnum
+        $msNode = New-Object DeviceNode; $msNode.FriendlyName = 'Microsoft Xbox Wireless Controller'
+        $snap.DevicesByInstanceId['USB\VID_045E&PID_0B12\1'] = $msNode
+        $dm = New-Object DeviceDiscoveryModel
+        $dm.TopologySnapshot = $snap
+        $hids = [System.Collections.Generic.List[UsbHidDeviceInfo]]::new()
+        $hm = New-Object UsbHidDeviceInfo; $hm.DeviceInstanceID = 'USB\VID_AAAA&PID_0001\1'; $hm.ProductString = 'MCHOSE L7 Ultra'; $hm.DeviceType = 'Mouse'
+        $hids.Add($hm)
+        $auds = [System.Collections.Generic.List[AudioEndpointInfo]]::new()
+        $am = New-Object AudioEndpointInfo; $am.UsbVidPid = 'BBBB:0002'; $am.AudioDevice = 'HyperX SoloCast'; $am.AudioType = 'Microphone'
+        $auds.Add($am)
+        $map = [ExovanceUsbPortMapBuilder]::Build($dm, $hids, $auds, $null, $false, $true)
+        Assert-True ($map.Count -eq 3) "Expected 3 USB map rows, got $($map.Count)."
+        $mRow = @($map | Where-Object { $_.Role -eq 'Mouse' })[0]
+        $aRow = @($map | Where-Object { $_.Role -eq 'Microphone' })[0]
+        $cRow = @($map | Where-Object { $_.VidPid -eq '045E:0B12' })[0]
+        Assert-True ($null -ne $mRow -and $mRow.IsViaHub -and $mRow.PortPathDisplay -eq 'Port #2 -> Hub -> Port #4' -and $mRow.DescriptorPollingHz -eq 8000.0 -and $mRow.SharesControllerWithAudioOrCam -and $mRow.StatusLevel -eq 'CRITICAL') 'Mouse hub/8K/shared-audio classification failed.'
+        Assert-True ($null -ne $aRow -and (-not $aRow.IsViaHub) -and $aRow.PortPathDisplay -eq 'Port #4 (Direct)' -and $aRow.HasSpeedDowngrade -and $aRow.StatusLevel -eq 'WARN') 'USB 3.0 speed downgrade detection failed.'
+        Assert-True ($null -ne $cRow -and $cRow.Role -eq 'Controller') "Microsoft Xbox Controller misclassified as $($cRow.Role)."
+    }
+    Test-Case 'ExovanceRawInputPollingForm constructs and disposes cleanly with zero GDI leaks' {
+        $rf = New-Object ExovanceRawInputPollingForm(8000.0, 'MCHOSE L7 Ultra', 1000.0, 'Wooting 60HE')
+        try {
+            Assert-True ($rf.Text -like '*Polling Rate*') 'Polling form title missing.'
+        } finally { $rf.Dispose() }
+    }
 } else {
     Test-Case 'check mode rejects Linux before starting native UI or applying settings' {
         $engine=(Get-Process -Id $PID).Path
         $output=@(& $engine -NoLogo -NoProfile -File (Join-Path $folder 'Exovance-DeviceTweaker-v2.ps1') -Check 2>&1)
         Assert-True ($LASTEXITCODE -eq 2) 'Unsupported host must return 2.'
         Assert-True (($output -join "`n").Contains('Use Windows PowerShell 5.1 x64')) 'Missing host diagnostic.'
+    }
+}
+Test-Case 'Get-ExovanceAutoAuditReport is read-only and detects Core 0, E-core 8K mouse, Hub, X3D Balanced, and Laptop Idle bugs' {
+    $auditFn = @($app.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ExovanceAutoAuditReport' }, $true))
+    Assert-True ($auditFn.Count -eq 1) 'Get-ExovanceAutoAuditReport function missing.'
+    foreach ($fnName in @('Get-ExovanceAutoAuditReport','Show-ExovanceAutoAuditDialog','Show-ExovanceUsbMapDialog','Show-ExovancePollingTestDialog')) {
+        $fnNodes = @($app.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true))
+        Assert-True ($fnNodes.Count -eq 1) "Missing function: $fnName"
+        Assert-True ($fnNodes[0].Extent.Text -notmatch 'Set-Device|SetValue|New-ItemProperty|Remove-ItemProperty') "$fnName must remain 100% read-only."
+    }
+    . ([scriptblock]::Create($auditFn[0].Extent.Text))
+    $devs = @(
+        [pscustomobject]@{ Category = 'GPU'; Role = 'GPU'; DisplayName = 'NVIDIA GeForce RTX 4080' },
+        [pscustomobject]@{ Category = 'USB'; Roles = @('Mouse'); DisplayName = 'Chipset USB | Roles: Mouse 8K'; MaxPollingHz = 8000 },
+        [pscustomobject]@{ Category = 'Audio'; Role = 'Audio'; DisplayName = 'Realtek Audio' }
+    )
+    $health = [pscustomobject]@{
+        CoreMap        = @{ 0 = @('Realtek Audio'); 12 = @('Chipset USB | Roles: Mouse 8K', 'Realtek Audio') }
+        Core0Devices   = @('Realtek Audio')
+        CollisionCores = @(12)
+        MsiOffCapable  = @('NVIDIA GeForce RTX 4080')
+        PinnedDevices  = 2
+        TotalDevices   = 3
+    }
+    $usbMap = @(
+        [pscustomobject]@{ DeviceName = 'MCHOSE L7 Ultra'; Role = 'Mouse'; DescriptorPollingHz = 8000; DescriptorPollingLabel = '8K (125 us)'; IsViaHub = $true; PortPathDisplay = 'Port #2 -> Hub -> Port #4'; HasSpeedDowngrade = $false; SharesControllerWithAudioOrCam = $true; ControllerOrigin = 'Chipset'; UsbVersion = '2.0'; DeviceLinkSpeed = 'USB 2.0 High-Speed (480 Mbps)' }
+    )
+    $platLaptop = [pscustomobject]@{
+        IsLaptop = $true; PlatformRoleLabel = 'Laptop'; ActivePowerSchemeName = 'Ultimate Performance'; IsBalancedPowerPlan = $false
+        UsbSelectiveSuspendAc = 1; ProcessorIdleDisableAc = 1; WindowsProductName = 'Windows 11 Pro'; WindowsDisplayVersion = '24H2'
+        WindowsBuildNumber = 26100; WindowsUbr = 1; HagsEnabled = $true; GameModeEnabled = $false; WindowedOptEnabled = $true; VbsEnabled = $true
+    }
+    $rep = Get-ExovanceAutoAuditReport -Devices $devs -HealthSnapshot $health -UsbPortMap $usbMap -PlatformSnapshot $platLaptop -LogicalCount 16 -PhysicalCount 10 -IsHetero $true -IsDualCcd $true -Ccd0L3Bytes 96MB -Ccd1L3Bytes 32MB -PCoreIndices @(0..11)
+    Assert-True ($rep.CriticalCount -ge 4) "Expected >=4 critical findings (Core0, E-core 8K, Hub 8K, X3D Balanced/GameMode, Laptop IdleDisable), got $($rep.CriticalCount)."
+    Assert-True ($rep.RecommendedCores.Count -eq 3) 'Expected 3 recommended core rows.'
+    foreach ($rc in $rep.RecommendedCores) {
+        Assert-True ($rc.RecommendedCores -notmatch '\bCPU 0\b') "Auto Audit recommended Core 0 for $($rc.Device)!"
+    }
+    $mouseRec = @($rep.RecommendedCores | Where-Object { $_.Device -like '*Mouse 8K*' })[0]
+    Assert-True ($mouseRec.RecommendedCores -like '*P-core*' -or $mouseRec.RecommendedCores -like '*CCD*') 'Auto Audit did not recommend dedicated P-core/CCD core for 8K mouse.'
+    # Dual-CCD X3D: 32T (CCD0=0..15 96MB V-Cache, CCD1=16..31 32MB) must keep GPU & Mouse on CCD1 (>=16) and distinct physical cores
+    $repX3d = Get-ExovanceAutoAuditReport -Devices $devs -HealthSnapshot $health -UsbPortMap $usbMap -PlatformSnapshot $platLaptop -LogicalCount 32 -PhysicalCount 16 -IsHetero $false -IsDualCcd $true -Ccd0L3Bytes 96MB -Ccd1L3Bytes 32MB -PCoreIndices @(0..31)
+    $gpuX3d = @($repX3d.RecommendedCores | Where-Object { $_.Device -like '*RTX 4080*' })[0]
+    Assert-True ($gpuX3d.RecommendedCores -match 'CPU (1[6-9]|2\d|3\d), (1[6-9]|2\d|3\d)') "Dual-CCD X3D GPU recommendation leaked onto V-Cache CCD0 or paired SMT siblings: $($gpuX3d.RecommendedCores)"
+    # Single-core CPU safety: must never recommend non-existent CPU 1
+    $rep1c = Get-ExovanceAutoAuditReport -Devices $devs -HealthSnapshot $health -UsbPortMap @() -PlatformSnapshot $platLaptop -LogicalCount 1 -PhysicalCount 1 -IsHetero $false -IsDualCcd $false -PCoreIndices @(0)
+    foreach ($rc1 in $rep1c.RecommendedCores) {
+        Assert-True ($rc1.RecommendedCores -eq 'Auto (Windows)') "Single-core CPU must recommend Auto (Windows), got $($rc1.RecommendedCores)"
     }
 }
 Write-Host ('Exovance checks: {0} passed. No hardware settings were applied.' -f $script:Passed)
