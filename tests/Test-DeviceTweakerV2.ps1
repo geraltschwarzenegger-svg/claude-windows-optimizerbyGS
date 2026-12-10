@@ -632,6 +632,58 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $b72 = [ReservedCpuSetsUiNative]::BuildReservedCpuSetsBytesFromCores(@(64), 72)
         Assert-True ($b72.Length -eq 16 -and ($b72.Length % 8) -eq 0) "Expected 16-byte aligned ReservedCpuSets for >64 CPUs, got $($b72.Length)."
     }
+    Test-Case 'ExovanceToggleSwitch renders cleanly and ExovanceMouseThrottleNative / ExovanceDevicePowerNative work read-only' {
+        $sw = New-Object ExovanceToggleSwitch
+        $bmp = New-Object System.Drawing.Bitmap(140, 30)
+        try {
+            $sw.SetBounds(0, 0, 140, 30)
+            $sw.Checked = $false; $sw.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0,0,140,30)))
+            $sw.Checked = $true; $sw.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0,0,140,30)))
+            $sw.Enabled = $false; $sw.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0,0,140,30)))
+        } finally { $bmp.Dispose(); $sw.Dispose() }
+        Assert-True ([ExovanceMouseThrottleNative]::DurationFromPresetIndex(0) -eq 20 -and [ExovanceMouseThrottleNative]::LabelFromDuration(20) -eq '50Hz') 'MouseThrottle 50Hz preset mismatch.'
+        Assert-True ([ExovanceMouseThrottleNative]::DurationFromPresetIndex(2) -eq 8 -and [ExovanceMouseThrottleNative]::LabelFromDuration(8) -eq '125Hz') 'MouseThrottle 125Hz preset mismatch.'
+        $mtSt = [ExovanceMouseThrottleNative]::ReadState()
+        Assert-True ($null -ne $mtSt -and (-not [string]::IsNullOrWhiteSpace($mtSt.StatusText))) 'MouseThrottle ReadState returned empty status.'
+        $pwrOut = $false
+        $exposed = [ExovanceDevicePowerNative]::TryGetPowerSaving('PCI\VEN_0000&DEV_0000\NONEXISTENT', [ref]$pwrOut)
+        Assert-True (-not $exposed) 'Non-existent PCI path must return PowerSavingExposed=false.'
+        $mMatch = [ExovanceDevicePowerNative].GetMethod('MatchesWmiInstance', [System.Reflection.BindingFlags]'NonPublic,Static')
+        Assert-True ($null -ne $mMatch) 'ExovanceDevicePowerNative.MatchesWmiInstance missing.'
+        Assert-True ([bool]$mMatch.Invoke($null, @('PCI\VEN_8086&DEV_51ED\3&11583659&0&A0_0', 'PCI\VEN_8086&DEV_51ED\3&11583659&0&A0'))) 'Exact + _0 suffix must match.'
+        Assert-True (-not [bool]$mMatch.Invoke($null, @('PCI\VEN_8086&DEV_51ED\3&11583659&0&A0_0', 'PCI\VEN_8086&DEV_51ED\3&11583659&0&A'))) 'Prefix collision A vs A0_0 must NOT match.'
+        Assert-True (-not [bool]$mMatch.Invoke($null, @('PCI\VEN_8086&DEV_51ED\3&11583659&0&10_0', 'PCI\VEN_8086&DEV_51ED\3&11583659&0&1'))) 'Prefix collision 1 vs 10_0 must NOT match.'
+    }
+    Test-Case 'ReflowMsiPanelToRight moves all v2.4 PowerSaving and MouseThrottle controls in lockstep' {
+        $gb = [DeviceEditorControl]::new()
+        $gb.Width = 1000
+        $panelEl = $gb.AddBorderElement(500, 30, 420, 310, [ExovancePalette]::SurfaceAlt, [ExovancePalette]::Border)
+        $sep = [System.Windows.Forms.Panel]::new(); $sep.Left = 512
+        $pwrT = [ExovanceToggleSwitch]::new(); $pwrT.Left = 670
+        $mtT = [ExovanceToggleSwitch]::new(); $mtT.Left = 670
+        $mtC = [System.Windows.Forms.ComboBox]::new(); $mtC.Left = 778
+        $mtL = [System.Windows.Forms.Label]::new(); $mtL.Left = 514
+        $st = [DeviceEditorState]::new()
+        $st.GroupBox = $gb; $st.MsiPanel = $panelEl
+        $st.PowerSavingSeparator = $sep; $st.PowerSavingToggle = $pwrT
+        $st.MouseThrottleToggle = $mtT; $st.MouseThrottleCombo = $mtC; $st.MouseThrottleStatusLabel = $mtL
+        try {
+            $tSup = [DeviceEditorState].Assembly.GetType('DeviceEditorNativeUiSupport')
+            Assert-True ($null -ne $tSup) 'Internal type DeviceEditorNativeUiSupport not found in compiled assembly.'
+            $mReflow = $tSup.GetMethod('ReflowMsiPanelToRight', [System.Reflection.BindingFlags]'Public,NonPublic,Static')
+            Assert-True ($null -ne $mReflow) 'ReflowMsiPanelToRight method missing.'
+            [void]$mReflow.Invoke($null, @($st, 5))
+            $dx = $panelEl.Left - 500
+            Assert-True ($dx -eq 75) "Expected dx=75 (1000-420-5-500), got $dx"
+            Assert-True ($sep.Left -eq (512 + $dx)) 'PowerSavingSeparator did not move with msiPanel.'
+            Assert-True ($pwrT.Left -eq (670 + $dx)) 'PowerSavingToggle did not move with msiPanel.'
+            Assert-True ($mtT.Left -eq (670 + $dx)) 'MouseThrottleToggle did not move with msiPanel.'
+            Assert-True ($mtC.Left -eq (778 + $dx)) 'MouseThrottleCombo did not move with msiPanel.'
+            Assert-True ($mtL.Left -eq (514 + $dx)) 'MouseThrottleStatusLabel did not move with msiPanel.'
+        } finally {
+            $sep.Dispose(); $pwrT.Dispose(); $mtT.Dispose(); $mtC.Dispose(); $mtL.Dispose(); $gb.Dispose()
+        }
+    }
 } else {
     Test-Case 'check mode rejects Linux before starting native UI or applying settings' {
         $engine=(Get-Process -Id $PID).Path

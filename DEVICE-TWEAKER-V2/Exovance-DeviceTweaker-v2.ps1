@@ -2906,7 +2906,7 @@ function Start-DeviceTopologySnapshotPrefetch {
 
 function Test-DeviceTweakerMergedTypesAvailable {
     try {
-        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]) -and ('ExovancePlatformInfo' -as [type]) -and ('ExovanceUsbPortMapBuilder' -as [type]) -and ('ExovanceRawInputPollingForm' -as [type]) -and ('ExovanceUsbInspectorForm' -as [type]))
+        return [bool](('DeviceTopologyNative' -as [type]) -and ('DeviceTweakerScrollDynamics' -as [type]) -and ('DeviceTweakerDiscovery' -as [type]) -and ('ExovancePlatformInfo' -as [type]) -and ('ExovanceUsbPortMapBuilder' -as [type]) -and ('ExovanceRawInputPollingForm' -as [type]) -and ('ExovanceUsbInspectorForm' -as [type]) -and ('ExovanceToggleSwitch' -as [type]) -and ('ExovanceDevicePowerNative' -as [type]) -and ('ExovanceMouseThrottleNative' -as [type]))
     } catch {
         return $false
     }
@@ -3060,6 +3060,7 @@ public static class ExovanceInteractionState
 public static class ExovanceVisuals
 {
     private static readonly HashSet<Control> Styled = new HashSet<Control>();
+    private static readonly Font BadgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
     public static GraphicsPath Round(Rectangle r, int radius)
     {
         GraphicsPath path = new GraphicsPath();
@@ -3080,12 +3081,21 @@ public static class ExovanceVisuals
         SmoothingMode old = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle rect = new Rectangle(bounds.X + 1, bounds.Y + 9, Math.Max(2, bounds.Width - 3), Math.Max(2, bounds.Height - 11));
-        using (GraphicsPath path = Round(rect, 11))
+        using (GraphicsPath path = Round(rect, 12))
         using (SolidBrush fill = new SolidBrush(ExovancePalette.Card))
-        using (Pen border = new Pen(ExovancePalette.Border)) { g.FillPath(fill, path); g.DrawPath(border, path); }
-        int rightReserve = 16;
-        using (Font badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+        using (Pen border = new Pen(ExovancePalette.Border, 1f))
         {
+            g.FillPath(fill, path);
+            g.DrawPath(border, path);
+        }
+        using (Pen sheen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
+        {
+            g.DrawLine(sheen, rect.Left + 14, rect.Top + 1, rect.Right - 14, rect.Top + 1);
+        }
+        int rightReserve = 16;
+        if (!String.IsNullOrEmpty(secondaryBadgeText) || !String.IsNullOrEmpty(badgeText))
+        {
+            Font badgeFont = BadgeFont;
             if (!String.IsNullOrEmpty(secondaryBadgeText))
             {
                 Color c2 = secondaryBadgeColor.IsEmpty ? ExovancePalette.Muted : secondaryBadgeColor;
@@ -3202,6 +3212,7 @@ public sealed class ExovanceActionButton : Button
     private bool _pressed;
     private bool _busy;
     public bool Primary { get; set; }
+    public Color CornerBackdropColor { get; set; }
     public bool Busy { get { return _busy; } set { _busy = value; Invalidate(); } }
     public ExovanceActionButton()
     {
@@ -3223,7 +3234,8 @@ public sealed class ExovanceActionButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
-        g.Clear(Parent != null ? Parent.BackColor : ExovancePalette.Background);
+        Color backdrop = !CornerBackdropColor.IsEmpty ? CornerBackdropColor : (Parent != null ? Parent.BackColor : ExovancePalette.Background);
+        g.Clear(backdrop);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         bool lit = Enabled && (Primary || _hover);
         Color fill = Primary ? ExovancePalette.Accent : (_hover ? Color.FromArgb(30, 44, 68) : ExovancePalette.Raised);
@@ -3238,6 +3250,124 @@ public sealed class ExovanceActionButton : Button
         TextRenderer.DrawText(g, _busy ? "Working..." : Text, Font, Rectangle.Inflate(ClientRectangle, -9, -3), text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         if (Focused && ShowFocusCues) { ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(rect, -5, -5), text, fill); }
+    }
+}
+
+public sealed class ExovanceToggleSwitch : Control
+{
+    private bool _checked;
+    private bool _hover;
+    private string _onText = "Enabled";
+    private string _offText = "Disabled";
+    private bool _warnWhenChecked;
+
+    public event EventHandler CheckedChanged;
+
+    public bool Checked
+    {
+        get { return _checked; }
+        set
+        {
+            if (_checked == value) { return; }
+            _checked = value;
+            Invalidate();
+            EventHandler h = CheckedChanged;
+            if (h != null) { h(this, EventArgs.Empty); }
+        }
+    }
+
+    public string OnText { get { return _onText; } set { _onText = value ?? "Enabled"; Invalidate(); } }
+    public string OffText { get { return _offText; } set { _offText = value ?? "Disabled"; Invalidate(); } }
+    public bool WarnWhenChecked { get { return _warnWhenChecked; } set { _warnWhenChecked = value; Invalidate(); } }
+
+    public ExovanceToggleSwitch()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        Size = new Size(128, 26);
+        BackColor = ExovancePalette.SurfaceAlt;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+        Invalidate();
+        base.OnEnabledChanged(e);
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        if (Enabled && e.Button == MouseButtons.Left)
+        {
+            Focus();
+            Checked = !_checked;
+            ExovanceInteractionState.MarkChanged();
+        }
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+        {
+            Checked = !_checked;
+            ExovanceInteractionState.MarkChanged();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+
+        int trackW = 44;
+        int trackH = 22;
+        int trackY = Math.Max(1, (Height - trackH) / 2);
+        Rectangle track = new Rectangle(1, trackY, trackW, trackH);
+
+        Color activeColor = _warnWhenChecked ? ExovancePalette.Warning : ExovancePalette.Accent;
+        Color trackFill = !Enabled
+            ? ExovancePalette.LockedFill
+            : (_checked ? Color.FromArgb(46, activeColor.R, activeColor.G, activeColor.B) : ExovancePalette.Background);
+        Color trackBorder = !Enabled
+            ? ExovancePalette.Border
+            : (_checked ? activeColor : (_hover ? ExovancePalette.Muted : ExovancePalette.Border));
+
+        using (GraphicsPath path = ExovanceVisuals.Round(track, trackH / 2))
+        using (SolidBrush br = new SolidBrush(trackFill))
+        using (Pen pen = new Pen(trackBorder, Focused ? 1.8f : 1.2f))
+        {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+
+        int knobD = trackH - 6;
+        int knobX = _checked ? (track.Right - knobD - 3) : (track.Left + 3);
+        int knobY = track.Top + 3;
+        Color knobColor = !Enabled
+            ? ExovancePalette.LockedText
+            : (_checked ? activeColor : ExovancePalette.Text);
+        using (SolidBrush kb = new SolidBrush(knobColor))
+        {
+            g.FillEllipse(kb, knobX, knobY, knobD, knobD);
+        }
+
+        string statusText = _checked ? _onText : _offText;
+        Color txtColor = !Enabled
+            ? ExovancePalette.LockedText
+            : (_checked ? activeColor : (_warnWhenChecked ? ExovancePalette.Accent : ExovancePalette.Muted));
+        Rectangle txtRect = new Rectangle(track.Right + 9, 0, Math.Max(10, Width - track.Right - 10), Height);
+        TextRenderer.DrawText(g, statusText, Font ?? Control.DefaultFont, txtRect, txtColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }
 }
 
@@ -6972,6 +7102,19 @@ public sealed class DeviceEditorState
     public DeviceEditorTextElement RegistryPathElement;
     public DeviceCardSlot CardSlot;
     public int BodyTopOffset;
+    public Control PowerSavingSeparator;
+    public DeviceEditorTextElement PowerSavingLabel;
+    public ExovanceToggleSwitch PowerSavingToggle;
+    public bool PowerSavingExposed;
+    public bool PowerSavingInitial;
+    public DeviceEditorTextElement MouseThrottleLabel;
+    public ExovanceToggleSwitch MouseThrottleToggle;
+    public ComboBox MouseThrottleCombo;
+    public Label MouseThrottleStatusLabel;
+    public bool MouseThrottleSupported;
+    public bool MouseThrottleInitialExists;
+    public bool MouseThrottleInitialEnabled;
+    public int MouseThrottleInitialDuration;
     internal bool Updating;
 }
 
@@ -7062,7 +7205,7 @@ public static class DeviceTweakerPciMsiNative
                 }
                 else if (resType == 5) // CmResourceTypeDeviceSpecific
                 {
-                    extraDeviceData = BitConverter.ToUInt32(data, offset + 4);
+                    extraDeviceData += BitConverter.ToUInt32(data, offset + 4);
                 }
             }
             if (extraDeviceData > (uint)(data.Length - offset)) { return false; }
@@ -8573,6 +8716,16 @@ internal static class DeviceEditorNativeUiSupport
         map["NumQueues"] = state.NumQueues;
         map["NumQueuesLabel"] = state.NumQueuesLabel;
         map["NdisIrqToggle"] = state.NdisIrqToggle;
+        map["PowerSavingToggle"] = state.PowerSavingToggle;
+        map["PowerSavingExposed"] = state.PowerSavingExposed;
+        map["PowerSavingInitial"] = state.PowerSavingInitial;
+        map["MouseThrottleToggle"] = state.MouseThrottleToggle;
+        map["MouseThrottleCombo"] = state.MouseThrottleCombo;
+        map["MouseThrottleStatusLabel"] = state.MouseThrottleStatusLabel;
+        map["MouseThrottleSupported"] = state.MouseThrottleSupported;
+        map["MouseThrottleInitialExists"] = state.MouseThrottleInitialExists;
+        map["MouseThrottleInitialEnabled"] = state.MouseThrottleInitialEnabled;
+        map["MouseThrottleInitialDuration"] = state.MouseThrottleInitialDuration;
         map["NativeState"] = state;
         return map;
     }
@@ -9191,6 +9344,8 @@ internal static class DeviceEditorNativeUiSupport
         MoveTextElementX(state.MsiPriorityLabel, dx);
         MoveTextElementX(state.NumQueuesLabel, dx);
         MoveTextElementX(state.PolicyLabel, dx);
+        MoveTextElementX(state.PowerSavingLabel, dx);
+        MoveTextElementX(state.MouseThrottleLabel, dx);
 
         MoveControlX(state.MsiCombo, dx);
         Control msgLimitHost = state.MsgLimitBox == null ? null : state.MsgLimitBox.Parent;
@@ -9199,6 +9354,11 @@ internal static class DeviceEditorNativeUiSupport
         MoveControlX(state.NumQueues, dx);
         MoveControlX(state.PolicyCombo, dx);
         MoveControlX(state.NdisIrqToggle, dx);
+        MoveControlX(state.PowerSavingSeparator, dx);
+        MoveControlX(state.PowerSavingToggle, dx);
+        MoveControlX(state.MouseThrottleToggle, dx);
+        MoveControlX(state.MouseThrottleCombo, dx);
+        MoveControlX(state.MouseThrottleStatusLabel, dx);
     }
 
     private static int RequiredGroupWidth(Hashtable map, string panelKey, int rightPadding)
@@ -15220,17 +15380,30 @@ public static class DeviceEditorBuilder
         }
         else { lblMaskValue.Text = initialValue; }
 
-        int msiPanelWidth = metrics.DeviceTweakerMsiPanelWidth > 0 ? metrics.DeviceTweakerMsiPanelWidth : 360;
-        int msiPanelHeight = 195;
+        bool showPowerSaving = EqualsIgnoreCase(row.Category, "USB") || EqualsIgnoreCase(row.Category, "Network");
+        bool isUsbMouse = EqualsIgnoreCase(row.Category, "USB") &&
+            ((row.DisplayName != null && row.DisplayName.IndexOf("Mouse", StringComparison.OrdinalIgnoreCase) >= 0) ||
+             (row.UsbHeaderTitle != null && row.UsbHeaderTitle.IndexOf("Mouse", StringComparison.OrdinalIgnoreCase) >= 0) ||
+             (row.UsbEndpointUsageLabel != null && row.UsbEndpointUsageLabel.IndexOf("(Mouse)", StringComparison.OrdinalIgnoreCase) >= 0));
+
+        int msiLabelColW = 154;
+        if (isUsbMouse)
+        {
+            Size mtLblSz = TextRenderer.MeasureText("Mouse Throttle:", theme.Font11 ?? groupBox.Font, new Size(400, 60), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            msiLabelColW = Math.Max(154, mtLblSz.Width + 12);
+        }
+        int msiMinPanelWidth = 14 + msiLabelColW + 220 + 14;
+        int msiPanelWidth = Math.Max(Math.Max(406, msiMinPanelWidth), metrics.DeviceTweakerMsiPanelWidth > 0 ? metrics.DeviceTweakerMsiPanelWidth : 406);
+        int msiPanelHeight = isUsbMouse ? 330 : (showPowerSaving ? 252 : 196);
         int msiPanelLeft = groupBox.Width - msiPanelWidth - 10;
         int msiPanelTop = 30 + bodyTopOffset;
         DeviceEditorBorderElement msiPanel = groupBox.AddBorderElement(msiPanelLeft, msiPanelTop, msiPanelWidth, msiPanelHeight, ExovancePalette.SurfaceAlt, ExovancePalette.Border);
-        List<Control> msiPanelControls = new List<Control>(10);
-        int msiLabelLeft = msiPanel.Left + 12;
-        int msiInputLeft = msiPanel.Left + 165;
+        List<Control> msiPanelControls = new List<Control>(16);
+        int msiLabelLeft = msiPanel.Left + 14;
+        int msiInputLeft = msiLabelLeft + msiLabelColW;
         int msiInputRightPadding = 14;
-        int msiInputWidth = Math.Max(1, Math.Min(185, msiPanel.Right - msiInputLeft - msiInputRightPadding));
-        int msiControlTop = msiPanel.Top + 8;
+        int msiInputWidth = Math.Max(1, Math.Min(220, msiPanel.Right - msiInputLeft - msiInputRightPadding));
+        int msiControlTop = msiPanel.Top + 10;
         int msiRowStep = 44;
         int msiLabelYOffset = 4;
 
@@ -15316,6 +15489,108 @@ public static class DeviceEditorBuilder
         cboPolicy.Visible = !isNdis;
         DeviceTweakerUiHandlers.WireDarkCombo(cboPolicy);
         msiPanelControls.Add(cboPolicy);
+
+        Panel powerSep = null;
+        DeviceEditorTextElement powerLabel = null;
+        ExovanceToggleSwitch powerToggle = null;
+        bool powerExposed = false;
+        bool powerInitial = false;
+        DeviceEditorTextElement throttleLabel = null;
+        ExovanceToggleSwitch throttleToggle = null;
+        ComboBox throttleCombo = null;
+        Label throttleStatusLbl = null;
+        bool throttleOsSupported = false;
+        bool throttleInitialExists = false;
+        bool throttleInitialEnabled = false;
+        int throttleInitialDuration = 20;
+
+        int toggleH = Math.Max(26, ((theme.Font9 != null ? theme.Font9.Height : 16) + 8));
+        if (showPowerSaving)
+        {
+            int sepY = msiControlTop + (msiRowStep * 4) + 2;
+            powerSep = new Panel();
+            powerSep.BackColor = ExovancePalette.Border;
+            powerSep.SetBounds(msiPanel.Left + 12, sepY, Math.Max(10, msiPanel.Width - 24), 1);
+            msiPanelControls.Add(powerSep);
+
+            int pwrY = sepY + 12;
+            powerLabel = Text(groupBox, "Power Saving:", msiLabelLeft, pwrY + 2, theme.Font11, theme.LightGray, true);
+            string pwrLookupPath = (EqualsIgnoreCase(row.Category, "Network") && !String.IsNullOrWhiteSpace(row.ConfigPath)) ? row.ConfigPath : row.RegistryPath;
+            powerExposed = ExovanceDevicePowerNative.TryGetPowerSaving(pwrLookupPath, out powerInitial);
+
+            powerToggle = new ExovanceToggleSwitch();
+            powerToggle.Font = theme.Font9 ?? groupBox.Font;
+            powerToggle.BackColor = ExovancePalette.SurfaceAlt;
+            powerToggle.WarnWhenChecked = true;
+            powerToggle.OnText = "Enabled";
+            powerToggle.OffText = powerExposed ? "Disabled" : "Not Exposed";
+            powerToggle.Checked = powerExposed && powerInitial;
+            powerToggle.Enabled = powerExposed;
+            powerToggle.SetBounds(msiInputLeft, pwrY, msiInputWidth, toggleH);
+            msiPanelControls.Add(powerToggle);
+
+            int lastPanelBottom = powerToggle.Bottom;
+
+            if (isUsbMouse)
+            {
+                int thrY = powerToggle.Bottom + 12;
+                throttleLabel = Text(groupBox, "Mouse Throttle:", msiLabelLeft, thrY + 2, theme.Font11, theme.LightGray, true);
+                throttleOsSupported = ExovanceMouseThrottleNative.IsOsSupported();
+                ExovanceMouseThrottleState mtState = ExovanceMouseThrottleNative.ReadState();
+                throttleInitialExists = mtState.Exists;
+                throttleInitialEnabled = mtState.Exists && mtState.IsValid;
+                throttleInitialDuration = mtState.DurationMs > 0 ? mtState.DurationMs : 20;
+
+                throttleToggle = new ExovanceToggleSwitch();
+                throttleToggle.Font = theme.Font9 ?? groupBox.Font;
+                throttleToggle.BackColor = ExovancePalette.SurfaceAlt;
+                throttleToggle.WarnWhenChecked = false;
+                throttleToggle.OnText = "On";
+                throttleToggle.OffText = "Off";
+                throttleToggle.Checked = throttleOsSupported && throttleInitialEnabled;
+                throttleToggle.Enabled = throttleOsSupported;
+                throttleToggle.SetBounds(msiInputLeft, thrY, 102, toggleH);
+                msiPanelControls.Add(throttleToggle);
+
+                object[] throttleItems = new object[] { "50Hz", "100Hz", "125Hz", "200Hz", "250Hz", "500Hz", "1K" };
+                throttleCombo = Combo(msiInputLeft + 108, thrY - 2, Math.Max(82, msiInputWidth - 108), theme.Font9 ?? theme.Font12, theme, throttleItems);
+                DeviceTweakerUiHandlers.WireDarkCombo(throttleCombo);
+                throttleCombo.SelectedIndex = ExovanceMouseThrottleNative.PresetIndexFromDuration(throttleInitialDuration);
+                throttleCombo.Enabled = throttleOsSupported && throttleToggle.Checked;
+                msiPanelControls.Add(throttleCombo);
+
+                Font statusFont = theme.Font7_5 ?? theme.Font9 ?? groupBox.Font;
+                int statusTop = Math.Max(throttleToggle.Bottom, throttleCombo.Bottom) + 5;
+                int statusH = Math.Max(20, statusFont.Height + 4);
+                throttleStatusLbl = new Label();
+                throttleStatusLbl.Font = statusFont;
+                throttleStatusLbl.ForeColor = throttleOsSupported ? ExovancePalette.Muted : ExovancePalette.Warning;
+                throttleStatusLbl.BackColor = ExovancePalette.SurfaceAlt;
+                throttleStatusLbl.AutoEllipsis = true;
+                throttleStatusLbl.Text = throttleOsSupported
+                    ? (mtState.StatusText + "  (background apps only)")
+                    : "Requires Windows 11 22H2 (KB5028185)+";
+                throttleStatusLbl.SetBounds(msiLabelLeft, statusTop, Math.Max(160, msiPanel.Width - 28), statusH);
+                msiPanelControls.Add(throttleStatusLbl);
+
+                lastPanelBottom = throttleStatusLbl.Bottom;
+
+                ExovanceToggleSwitch capToggle = throttleToggle;
+                ComboBox capCombo = throttleCombo;
+                capToggle.CheckedChanged += delegate {
+                    if (capCombo != null && !capCombo.IsDisposed) { capCombo.Enabled = capToggle.Enabled && capToggle.Checked; }
+                };
+                capCombo.SelectedIndexChanged += delegate {
+                    if (capCombo.Focused) { ExovanceInteractionState.MarkChanged(); }
+                };
+            }
+
+            msiPanel.Height = Math.Max(msiPanelHeight, (lastPanelBottom - msiPanelTop) + 10);
+            if (!isUsbMouse) { msiPanel.Height = Math.Max(242, (lastPanelBottom - msiPanelTop) + 12); }
+            else { msiPanel.Height = Math.Max(296, (lastPanelBottom - msiPanelTop) + 10); }
+            chkNdisIrqToggle.Top = msiPanel.Bottom + 4;
+        }
+
         groupBox.Controls.AddRange(msiPanelControls.ToArray());
 
         int policyValue = state.Policy;
@@ -15334,7 +15609,9 @@ public static class DeviceEditorBuilder
         DeviceEditorTextElement lblPNP = Text(groupBox, "PNP ID: ", 6, lblMask.Bottom + 10, theme.Font11, theme.LightGray, true);
         DeviceEditorTextElement lblIRQ = Text(groupBox, "IRQ Count: ", 6, lblPNP.Bottom + 8, theme.Font11, theme.LightGray, true);
         DeviceEditorTextElement lblIRQValue = Text(groupBox, "Loading...", lblIRQ.Right, lblIRQ.Top, theme.Font11, theme.LightGray, true);
-        DeviceEditorTextElement lblRegPathTitle = Text(groupBox, String.Empty, 6, lblIRQ.Bottom + 8, theme.Font11, theme.LightGray, true);
+        int rightColBottom = isNdis ? (chkNdisIrqToggle.Top + Math.Max(22, chkNdisIrqToggle.PreferredSize.Height)) : msiPanel.Bottom;
+        int regPathTitleTop = Math.Max(lblIRQ.Bottom + 8, rightColBottom + 10);
+        DeviceEditorTextElement lblRegPathTitle = Text(groupBox, String.Empty, 6, regPathTitleTop, theme.Font11, theme.LightGray, true);
         DeviceEditorTextElement lblRegPath = BuildRegistryPathBlock(groupBox, row, theme, lblRegPathTitle);
         BuildPnpDisplay(groupBox, pnpId, lblPNP, theme);
 
@@ -15369,6 +15646,19 @@ public static class DeviceEditorBuilder
         editorState.IrqValueLabel = lblIRQValue;
         editorState.RegistryPathElement = lblRegPath;
         editorState.BodyTopOffset = bodyTopOffset;
+        editorState.PowerSavingSeparator = powerSep;
+        editorState.PowerSavingLabel = powerLabel;
+        editorState.PowerSavingToggle = powerToggle;
+        editorState.PowerSavingExposed = powerExposed;
+        editorState.PowerSavingInitial = powerInitial;
+        editorState.MouseThrottleLabel = throttleLabel;
+        editorState.MouseThrottleToggle = throttleToggle;
+        editorState.MouseThrottleCombo = throttleCombo;
+        editorState.MouseThrottleStatusLabel = throttleStatusLbl;
+        editorState.MouseThrottleSupported = throttleOsSupported;
+        editorState.MouseThrottleInitialExists = throttleInitialExists;
+        editorState.MouseThrottleInitialEnabled = throttleInitialEnabled;
+        editorState.MouseThrottleInitialDuration = throttleInitialDuration;
 
         DeviceEditorBuildResult result = new DeviceEditorBuildResult();
         result.GroupBox = groupBox;
@@ -15408,6 +15698,7 @@ public static class DeviceEditorBuilder
         ExovanceActionButton btn = new ExovanceActionButton();
         btn.Text = btnText;
         btn.Primary = false;
+        btn.CornerBackdropColor = ExovancePalette.Card;
         btn.Font = f;
         btn.Tag = row.RegistryPath ?? String.Empty;
         btn.SetBounds(btnX, top, btnW, rowH);
@@ -30045,13 +30336,15 @@ public static class DeviceTweakerFormFactory
             int[] minButtonWidths = new int[actionButtons.Length];
             int totalMinButtonWidth = 0;
             TextFormatFlags buttonMeasureFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            string[] ruButtonTexts = new string[] { "ПРИМЕНИТЬ", "АВТООПТИМИЗАЦИЯ", "АЛЬТЕРНАТИВА", "БЭКАП", "СБРОС" };
             for (int i = 0; i < actionButtons.Length; i++)
             {
                 Button b = actionButtons[i];
                 Font measureFont = buttonFont ?? (b != null ? b.Font : Control.DefaultFont);
                 string measureText = b != null ? (b.Text ?? String.Empty) : String.Empty;
                 Size textSize = TextRenderer.MeasureText(measureText, measureFont, new Size(32767, 99), buttonMeasureFlags);
-                int minWidth = Math.Max(72, textSize.Width + 34);
+                Size ruSize = (i < ruButtonTexts.Length) ? TextRenderer.MeasureText(ruButtonTexts[i], measureFont, new Size(32767, 99), buttonMeasureFlags) : Size.Empty;
+                int minWidth = Math.Max(72, Math.Max(textSize.Width, ruSize.Width) + 34);
                 minButtonWidths[i] = minWidth;
                 totalMinButtonWidth += minWidth;
             }
@@ -31896,6 +32189,299 @@ public sealed class ExovanceUsbInspectorForm : Form
     }
 }
 
+public sealed class ExovanceMouseThrottleState
+{
+    public bool Exists;
+    public bool IsValid;
+    public int DurationMs;
+    public string PresetLabel;
+    public string StatusText;
+}
+
+public static class ExovanceMouseThrottleNative
+{
+    private const string MouseKeyPath = @"Control Panel\Mouse";
+    private const string ValueName = "RawMouseThrottleDuration";
+    private static readonly int[] PresetDurations = new int[] { 20, 10, 8, 5, 4, 2, 1 };
+    private static readonly string[] PresetLabels = new string[] { "50Hz", "100Hz", "125Hz", "200Hz", "250Hz", "500Hz", "1K" };
+
+    public static bool IsOsSupported()
+    {
+        try
+        {
+            using (Microsoft.Win32.RegistryKey cv = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", false))
+            {
+                if (cv == null) { return false; }
+                int build = 0;
+                Int32.TryParse(Convert.ToString(cv.GetValue("CurrentBuildNumber", "0")), out build);
+                if (build > 22621) { return true; }
+                if (build < 22621) { return false; }
+                int ubr = 0;
+                object ubrObj = cv.GetValue("UBR", 0);
+                if (ubrObj != null) { Int32.TryParse(Convert.ToString(ubrObj), out ubr); }
+                return ubr >= 1928;
+            }
+        }
+        catch { return false; }
+    }
+
+    public static int DurationFromPresetIndex(int index)
+    {
+        if (index < 0 || index >= PresetDurations.Length) { return 20; }
+        return PresetDurations[index];
+    }
+
+    public static int PresetIndexFromDuration(int durationMs)
+    {
+        for (int i = 0; i < PresetDurations.Length; i++)
+        {
+            if (PresetDurations[i] == durationMs) { return i; }
+        }
+        int bestIdx = 0;
+        int bestDiff = Int32.MaxValue;
+        for (int i = 0; i < PresetDurations.Length; i++)
+        {
+            int d = Math.Abs(PresetDurations[i] - durationMs);
+            if (d < bestDiff) { bestDiff = d; bestIdx = i; }
+        }
+        return bestIdx;
+    }
+
+    public static string LabelFromDuration(int durationMs)
+    {
+        for (int i = 0; i < PresetDurations.Length; i++)
+        {
+            if (PresetDurations[i] == durationMs) { return PresetLabels[i]; }
+        }
+        if (durationMs <= 0) { return "50Hz"; }
+        return ((int)Math.Round(1000.0 / (double)durationMs)).ToString() + "Hz";
+    }
+
+    public static ExovanceMouseThrottleState ReadState()
+    {
+        ExovanceMouseThrottleState st = new ExovanceMouseThrottleState();
+        st.Exists = false;
+        st.IsValid = false;
+        st.DurationMs = 20;
+        st.PresetLabel = "50Hz";
+        st.StatusText = "current: disabled (Windows default)";
+        try
+        {
+            using (Microsoft.Win32.RegistryKey rk = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(MouseKeyPath, false))
+            {
+                if (rk == null) { return st; }
+                object raw = rk.GetValue(ValueName, null);
+                if (raw == null) { return st; }
+                st.Exists = true;
+                int val = 0;
+                if (Int32.TryParse(Convert.ToString(raw), out val) && val >= 1 && val <= 20)
+                {
+                    st.IsValid = true;
+                    st.DurationMs = val;
+                    st.PresetLabel = LabelFromDuration(val);
+                    st.StatusText = String.Format("current: {0} (DWORD={1})", st.PresetLabel, val);
+                }
+                else
+                {
+                    st.StatusText = "current: invalid value (" + Convert.ToString(raw) + ")";
+                }
+            }
+        }
+        catch { }
+        return st;
+    }
+
+    public static bool Apply(bool enabled, int durationMs, out string error)
+    {
+        error = null;
+        try
+        {
+            using (Microsoft.Win32.RegistryKey rk = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(MouseKeyPath))
+            {
+                if (rk == null) { error = "Cannot open HKCU\\Control Panel\\Mouse"; return false; }
+                if (!enabled)
+                {
+                    rk.DeleteValue(ValueName, false);
+                    return true;
+                }
+                if (durationMs < 1 || durationMs > 20) { error = "RawMouseThrottleDuration must be 1..20 ms"; return false; }
+                rk.SetValue(ValueName, durationMs, Microsoft.Win32.RegistryValueKind.DWord);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+}
+
+public static class ExovanceDevicePowerNative
+{
+    private static readonly object CacheLock = new object();
+    private static Dictionary<string, bool> _powerEnableCache = null;
+    private static bool _cacheLoadedOk = false;
+
+    private static string NormalizeInstanceId(string pnpOrRegistryPath)
+    {
+        string id = DeviceTweakerPciMsiNative.ExtractInstanceId(pnpOrRegistryPath);
+        if (String.IsNullOrWhiteSpace(id)) { return String.Empty; }
+        return id.Replace('#', '\\').Trim('\\').ToUpperInvariant();
+    }
+
+    private static bool MatchesWmiInstance(string wmiInstanceName, string normalizedTarget)
+    {
+        if (String.IsNullOrEmpty(wmiInstanceName) || String.IsNullOrEmpty(normalizedTarget)) { return false; }
+        if (String.Equals(wmiInstanceName, normalizedTarget, StringComparison.OrdinalIgnoreCase)) { return true; }
+        if (wmiInstanceName.Length <= normalizedTarget.Length + 1) { return false; }
+        if (!wmiInstanceName.StartsWith(normalizedTarget, StringComparison.OrdinalIgnoreCase)) { return false; }
+        if (wmiInstanceName[normalizedTarget.Length] != '_') { return false; }
+        for (int i = normalizedTarget.Length + 1; i < wmiInstanceName.Length; i++)
+        {
+            if (wmiInstanceName[i] < '0' || wmiInstanceName[i] > '9') { return false; }
+        }
+        return true;
+    }
+
+    private static Dictionary<string, bool> LoadSnapshotInternal(out bool ok)
+    {
+        ok = false;
+        Dictionary<string, bool> map = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using (System.Management.ManagementObjectSearcher searcher = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, Enable FROM MSPower_DeviceEnable"))
+            using (System.Management.ManagementObjectCollection items = searcher.Get())
+            {
+                foreach (System.Management.ManagementObject mo in items)
+                {
+                    using (mo)
+                    {
+                        string inst = Convert.ToString(mo["InstanceName"] ?? "");
+                        if (String.IsNullOrWhiteSpace(inst)) { continue; }
+                        string norm = inst.Replace('#', '\\').Trim();
+                        bool en = false;
+                        object val = mo["Enable"];
+                        if (val is bool) { en = (bool)val; }
+                        else { Boolean.TryParse(Convert.ToString(val), out en); }
+                        map[norm.ToUpperInvariant()] = en;
+                    }
+                }
+                ok = true;
+            }
+        }
+        catch { ok = false; }
+        return map;
+    }
+
+    public static void Warmup(bool forceRefresh)
+    {
+        lock (CacheLock)
+        {
+            if (!_cacheLoadedOk || _powerEnableCache == null || forceRefresh)
+            {
+                bool ok;
+                Dictionary<string, bool> fresh = LoadSnapshotInternal(out ok);
+                if (ok)
+                {
+                    _powerEnableCache = fresh;
+                    _cacheLoadedOk = true;
+                }
+            }
+        }
+    }
+
+    public static void WarmupAsync()
+    {
+        try
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { Warmup(false); });
+        }
+        catch { }
+    }
+
+    public static bool TryGetPowerSaving(string pnpOrRegistryPath, out bool allowTurnOff)
+    {
+        allowTurnOff = false;
+        string target = NormalizeInstanceId(pnpOrRegistryPath);
+        if (String.IsNullOrWhiteSpace(target)) { return false; }
+        Dictionary<string, bool> snap;
+        lock (CacheLock)
+        {
+            if (!_cacheLoadedOk || _powerEnableCache == null)
+            {
+                bool ok;
+                Dictionary<string, bool> fresh = LoadSnapshotInternal(out ok);
+                if (ok)
+                {
+                    _powerEnableCache = fresh;
+                    _cacheLoadedOk = true;
+                }
+            }
+            snap = _powerEnableCache;
+        }
+        if (snap == null || snap.Count == 0) { return false; }
+        if (snap.TryGetValue(target, out allowTurnOff)) { return true; }
+        foreach (KeyValuePair<string, bool> kv in snap)
+        {
+            if (MatchesWmiInstance(kv.Key, target))
+            {
+                allowTurnOff = kv.Value;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool TrySetPowerSaving(string pnpOrRegistryPath, bool allowTurnOff, out string error)
+    {
+        error = null;
+        string target = NormalizeInstanceId(pnpOrRegistryPath);
+        if (String.IsNullOrWhiteSpace(target)) { error = "Invalid device instance path"; return false; }
+        int verified = 0;
+        try
+        {
+            using (System.Management.ManagementObjectSearcher searcher = new System.Management.ManagementObjectSearcher(@"root\WMI", "SELECT * FROM MSPower_DeviceEnable"))
+            using (System.Management.ManagementObjectCollection items = searcher.Get())
+            {
+                foreach (System.Management.ManagementObject mo in items)
+                {
+                    using (mo)
+                    {
+                        string inst = Convert.ToString(mo["InstanceName"] ?? "").Replace('#', '\\').Trim();
+                        if (String.IsNullOrWhiteSpace(inst)) { continue; }
+                        if (!MatchesWmiInstance(inst, target)) { continue; }
+                        mo["Enable"] = allowTurnOff;
+                        mo.Put();
+                        mo.Get();
+                        bool actual = false;
+                        object val = mo["Enable"];
+                        if (val is bool) { actual = (bool)val; }
+                        else { Boolean.TryParse(Convert.ToString(val), out actual); }
+                        if (actual != allowTurnOff)
+                        {
+                            error = "WMI readback mismatch (requested=" + allowTurnOff.ToString() + ", actual=" + actual.ToString() + ")";
+                            return false;
+                        }
+                        lock (CacheLock)
+                        {
+                            if (_powerEnableCache != null) { _powerEnableCache[inst.ToUpperInvariant()] = actual; }
+                        }
+                        verified++;
+                    }
+                }
+            }
+            if (verified == 0) { error = "Device does not expose MSPower_DeviceEnable in WMI"; return false; }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+}
+
 public static class DeviceTopologyNative
 {
     public static DeviceTopologySnapshot BuildDeviceTopologySnapshot()
@@ -31947,7 +32533,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_device_tweaker_v2_20261210_v23_obsidian'
+    $cacheKey = 'exovance_device_tweaker_v2_20261210_v24_1_verified'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -31963,6 +32549,7 @@ function Initialize-DeviceTweakerMergedTypes {
 Measure-Function 'Add-Type-AllMerged' {
     Initialize-DeviceTweakerMergedTypes
 } | Out-Null
+try { if ('ExovanceDevicePowerNative' -as [type]) { [ExovanceDevicePowerNative]::WarmupAsync() } } catch { }
 
 try {
     [DeviceEditorBuilder]::DisableRWEnNVMe = [bool]$script:DisableRWEnNVMe
@@ -43513,7 +44100,7 @@ function Set-ExovanceReadOnlyAdapterUI {
         if ($device.Category -ne 'Network' -or (Test-ExovanceNetworkWritable $device)) { continue }
         $controls = $deviceControls[$device]
         if ($null -eq $controls) { continue }
-        foreach ($key in @('CpuGrid','MSICombo','MsgLimitBox','PriorityCombo','PolicyCombo','NumQueues','NdisIrqToggle')) {
+        foreach ($key in @('CpuGrid','MSICombo','MsgLimitBox','PriorityCombo','PolicyCombo','NumQueues','NdisIrqToggle','PowerSavingToggle','MouseThrottleToggle','MouseThrottleCombo')) {
             if ($controls.ContainsKey($key) -and $null -ne $controls[$key]) {
                 try { $controls[$key].Enabled = $false } catch { }
             }
@@ -45236,7 +45823,7 @@ if ($_hasHdaControls) {
 }
 $script:extensionMinGroupBoxWidth = [Math]::Max([Math]::Max($script:pciAspmMinGroupBoxWidth, $script:nvmeMinGroupBoxWidth), $script:hdaRintcntMinGroupBoxWidth)
 
-$script:deviceTweakerMsiPanelWidth = 360
+$script:deviceTweakerMsiPanelWidth = 406
 $_deviceTweakerBaseGroupBoxWidth = $script:affPanelWidth + ($script:deviceTweakerMsiPanelWidth + 45)
 if ($script:deviceTweakerExtensionUiEnabled) {
     $script:affGroupBoxWidth = [Math]::Max($_deviceTweakerBaseGroupBoxWidth, $(if ($script:cppcEnabled) { 808 } else { 799 }))
@@ -46114,7 +46701,7 @@ function Ensure-DeviceEditorNativeBuildContext {
     $metrics = [DeviceEditorLayoutMetrics]::new()
     $metrics.AffGroupBoxWidth = [int]$script:affGroupBoxWidth
     $metrics.AffPanelWidth = [int]$script:affPanelWidth
-    $metrics.DeviceTweakerMsiPanelWidth = if ($script:deviceTweakerMsiPanelWidth) { [int]$script:deviceTweakerMsiPanelWidth } else { 360 }
+    $metrics.DeviceTweakerMsiPanelWidth = if ($script:deviceTweakerMsiPanelWidth) { [int]$script:deviceTweakerMsiPanelWidth } else { 406 }
     $metrics.LogicalCount = [int]$script:cachedLogicalCount
     $metrics.MaxCoresPerColumn = [int]$m.MaxCoresPerColumn
     $metrics.Columns = [int]$m.Columns
@@ -49075,6 +49662,34 @@ function Get-ExovanceAutoAuditReport {
         & $addFinding 'INFO' 'Windows Build' ("4K-8K Hz mouse detected on Windows build $($PlatformSnapshot.WindowsBuildNumber).") 'Windows 11 23H2/24H2 includes improved high-polling-rate raw mouse input coalescing.'
     }
 
+    # Mouse Throttle (Win11 KB5028185+) & USB Device Power Saving read-only check
+    try {
+        if ($maxMouseHz -ge 2000.0 -and ('ExovanceMouseThrottleNative' -as [type]) -and [ExovanceMouseThrottleNative]::IsOsSupported()) {
+            $mt = [ExovanceMouseThrottleNative]::ReadState()
+            if ($mt.Exists -and $mt.IsValid) {
+                & $addFinding 'OK' 'Mouse Input' ("Windows 11 Raw Mouse Throttle is active: $($mt.PresetLabel) (DWORD=$($mt.DurationMs)) for background listeners.") 'Active game (CS2/Valorant) still receives full 2K-8K Hz while background apps are throttled.'
+            } else {
+                & $addFinding 'INFO' 'Mouse Input' ("High-polling mouse ($([Math]::Round($maxMouseHz)) Hz) detected with Windows 11 Mouse Throttle disabled.") 'Enable Mouse Throttle (50Hz or 125Hz) on the USB Mouse card to prevent Discord/browser background raw-input stutters without reducing in-game polling.'
+            }
+        }
+    } catch { }
+    try {
+        if ('ExovanceDevicePowerNative' -as [type]) {
+            foreach ($d in $allDevs) {
+                if ($d.Category -ne 'USB') { continue }
+                $dName = if ($d.PSObject.Properties['DisplayName']) { [string]$d.DisplayName } else { 'USB Controller' }
+                $dHdr  = if ($d.PSObject.Properties['UsbHeaderTitle']) { [string]$d.UsbHeaderTitle } else { '' }
+                $dEndp = if ($d.PSObject.Properties['UsbEndpointUsageLabel']) { [string]$d.UsbEndpointUsageLabel } else { '' }
+                if (($dName -notmatch '(?i)Mouse') -and ($dHdr -notmatch '(?i)Mouse') -and ($dEndp -notmatch '(?i)\(Mouse\)')) { continue }
+                $pwrOn = $false
+                if ([ExovanceDevicePowerNative]::TryGetPowerSaving([string]$d.RegistryPath, [ref]$pwrOn) -and $pwrOn) {
+                    $sev = if ($isLaptop) { 'INFO' } else { 'WARN' }
+                    & $addFinding $sev 'USB Power' ("Power Saving (allow Windows to turn off device) is ENABLED on $dName.") 'Turn off Power Saving toggle on this USB card to prevent sleep/wake input hitching.'
+                }
+            }
+        }
+    } catch { }
+
     # 7. Read-Only Recommended Core Allocation Preview (respects Dual-CCD non-V-Cache CCD & physical core / SMT separation)
     $recRows = [System.Collections.Generic.List[object]]::new()
     $htActive = ($LogicalCount -gt $PhysicalCount)
@@ -49557,18 +50172,27 @@ function Build-ExovanceDeviceToolbar {
     $script:lblFilterCount.TextAlign = 'MiddleRight'
     $bar.Controls.Add($script:lblFilterCount)
 
-    # Row 2: Dynamically measured filter buttons + flexible search input
-    $cats = @('All', 'GPU', 'USB', 'Network', 'Audio', 'Storage')
+    # Row 2: Dynamically measured filter buttons (EN & RU max width) + flexible search input
+    $cats = @(
+        @{ Key = 'All';     Ru = 'Все' },
+        @{ Key = 'GPU';     Ru = 'GPU' },
+        @{ Key = 'USB';     Ru = 'USB' },
+        @{ Key = 'Network'; Ru = 'Сеть' },
+        @{ Key = 'Audio';   Ru = 'Звук' },
+        @{ Key = 'Storage'; Ru = 'Диски' }
+    )
     $cx = 12
     $script:ExovanceFilterButtons = @{}
-    foreach ($cat in $cats) {
+    foreach ($catObj in $cats) {
+        $cat = [string]$catObj.Key
         $fb = [ExovanceActionButton]::new()
         $fb.Text = $cat
         $fb.Tag = $cat
         $fb.Primary = ($cat -eq 'All')
         $fb.Font = $f
-        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($cat, $f, $maxSz, $flags)
-        $fw = [Math]::Max(54, $sz.Width + 24)
+        $szEn = [System.Windows.Forms.TextRenderer]::MeasureText($cat, $f, $maxSz, $flags)
+        $szRu = [System.Windows.Forms.TextRenderer]::MeasureText([string]$catObj.Ru, $f, $maxSz, $flags)
+        $fw = [Math]::Max(58, ([Math]::Max($szEn.Width, $szRu.Width) + 28))
         $fb.SetBounds($cx, $row2Y, $fw, $btnH)
         $fb.Add_Click({
             $script:ExovanceActiveFilterCategory = [string]$this.Tag
@@ -49599,22 +50223,24 @@ function Build-ExovanceDeviceToolbar {
     })
     $searchHost.Controls.Add($script:txtDeviceSearch)
 
-    # Row 3: Smart Inspection & Diagnostic Tools (dynamically measured - zero clipping at any DPI)
+    # Row 3: Smart Inspection & Diagnostic Tools (dynamically measured for EN & RU - zero clipping at any DPI)
     $tx = 12
     $toolSpecs = @(
-        @{ Key = 'CoreMap'; Label = 'CORE MAP';     Primary = $false },
-        @{ Key = 'UsbMap';  Label = 'USB MAP';      Primary = $false },
-        @{ Key = 'Polling'; Label = 'POLLING TEST'; Primary = $false },
-        @{ Key = 'Audit';   Label = 'AUTO AUDIT';   Primary = $true  },
-        @{ Key = 'Lang';    Label = 'LANG: EN';     Primary = $false }
+        @{ Key = 'CoreMap'; Label = 'CORE MAP';     RuLabel = 'КАРТА ЯДЕР';    Primary = $false },
+        @{ Key = 'UsbMap';  Label = 'USB MAP';      RuLabel = 'USB ПОРТЫ';     Primary = $false },
+        @{ Key = 'Polling'; Label = 'POLLING TEST'; RuLabel = 'ТЕСТ ГЕРЦОВКИ'; Primary = $false },
+        @{ Key = 'Audit';   Label = 'AUTO AUDIT';   RuLabel = 'АВТО-АУДИТ';    Primary = $true  },
+        @{ Key = 'Lang';    Label = 'LANG: EN';     RuLabel = 'ЯЗЫК: RU';      Primary = $false }
     )
     foreach ($ts in $toolSpecs) {
         $tb = [ExovanceActionButton]::new()
         $tb.Text = $ts.Label
         $tb.Primary = [bool]$ts.Primary
         $tb.Font = $f
-        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($ts.Label, $f, $maxSz, $flags)
-        $tw = if ($ts.Key -eq 'Lang') { [Math]::Max(96, $sz.Width + 24) } else { [Math]::Max(114, $sz.Width + 32) }
+        $szEn = [System.Windows.Forms.TextRenderer]::MeasureText([string]$ts.Label, $f, $maxSz, $flags)
+        $szRu = [System.Windows.Forms.TextRenderer]::MeasureText([string]$ts.RuLabel, $f, $maxSz, $flags)
+        $maxW = [Math]::Max($szEn.Width, $szRu.Width)
+        $tw = if ($ts.Key -eq 'Lang') { [Math]::Max(102, $maxW + 28) } else { [Math]::Max(118, $maxW + 34) }
         $tb.SetBounds($tx, $row3Y, $tw, $btnH)
         switch ($ts.Key) {
             'CoreMap' { $tb.Add_Click({ Show-ExovanceCoreMapDialog -Owner ($this.FindForm()) }); $script:btnCoreMap = $tb }
@@ -49696,6 +50322,45 @@ function Register-ExovanceTooltips {
             if ($c.ContainsKey('NumQueues') -and $c.NumQueues) { $tt.SetToolTip($c.NumQueues, 'NDIS Receive Side Scaling (RSS) hardware queue count (*NumRssQueues).') }
             if ($c.ContainsKey('NdisIrqToggle') -and $c.NdisIrqToggle) { $tt.SetToolTip($c.NdisIrqToggle, 'Switch between NDIS RSS base processor assignment and raw PCI IRQ Affinity Policy.') }
             if ($c.ContainsKey('CpuGrid') -and $c.CpuGrid) { $tt.SetToolTip($c.CpuGrid, 'Click or press Space to select logical CPUs. Press APPLY to write changes. Amber corner dot indicates ReservedCpuSet.') }
+            if ($c.ContainsKey('PowerSavingToggle') -and $c.PowerSavingToggle) { $tt.SetToolTip($c.PowerSavingToggle, 'Device Manager Power Management (MSPower_DeviceEnable). Disable on Desktop USB/NIC to prevent device sleep wake latency; press APPLY to save.') }
+            if ($c.ContainsKey('MouseThrottleToggle') -and $c.MouseThrottleToggle) {
+                $tt.SetToolTip($c.MouseThrottleToggle, 'Windows 11 RawMouseThrottleDuration (HKCU). Limits raw mouse rate ONLY for background apps (Discord/browser/overlays) while keeping full 2K-8K Hz in the active game (CS2/Valorant). Press APPLY to save.')
+                if (-not [bool]$c._MouseThrottleLiveSyncWired) {
+                    $c._MouseThrottleLiveSyncWired = $true
+                    $c.MouseThrottleToggle.Add_CheckedChanged({
+                        param($s, $e)
+                        if ($script:ExovanceSyncingMouseThrottle) { return }
+                        $script:ExovanceSyncingMouseThrottle = $true
+                        try {
+                            foreach ($kAll in @($deviceControls.Keys)) {
+                                $cm = $deviceControls[$kAll]
+                                if ($cm -and $cm.ContainsKey('MouseThrottleToggle') -and $cm.MouseThrottleToggle -and (-not [object]::ReferenceEquals($cm.MouseThrottleToggle, $s))) {
+                                    $cm.MouseThrottleToggle.Checked = [bool]$s.Checked
+                                }
+                            }
+                        } finally { $script:ExovanceSyncingMouseThrottle = $false }
+                    })
+                }
+            }
+            if ($c.ContainsKey('MouseThrottleCombo') -and $c.MouseThrottleCombo) {
+                $tt.SetToolTip($c.MouseThrottleCombo, 'Target background listener rate: 50Hz (DWORD=20ms) or 125Hz (DWORD=8ms) recommended for 4K-8K mice. Foreground game is never throttled.')
+                if (-not [bool]$c._MouseThrottleComboSyncWired) {
+                    $c._MouseThrottleComboSyncWired = $true
+                    $c.MouseThrottleCombo.Add_SelectedIndexChanged({
+                        param($s, $e)
+                        if ($script:ExovanceSyncingMouseThrottle) { return }
+                        $script:ExovanceSyncingMouseThrottle = $true
+                        try {
+                            foreach ($kAll in @($deviceControls.Keys)) {
+                                $cm = $deviceControls[$kAll]
+                                if ($cm -and $cm.ContainsKey('MouseThrottleCombo') -and $cm.MouseThrottleCombo -and (-not [object]::ReferenceEquals($cm.MouseThrottleCombo, $s))) {
+                                    $cm.MouseThrottleCombo.SelectedIndex = [int]$s.SelectedIndex
+                                }
+                            }
+                        } finally { $script:ExovanceSyncingMouseThrottle = $false }
+                    })
+                }
+            }
         }
     } catch { }
 }
@@ -49711,6 +50376,7 @@ Measure-Function 'Build-StartupUI' {
     $script:_deviceEditorNativeMetrics.StartTop = [int]$script:_topPosUIBuild
     $script:_deviceEditorNativeMetrics.DeviceBoxSpacing = [int]$deviceBoxSpacing
 
+    try { if ('ExovanceDevicePowerNative' -as [type]) { [ExovanceDevicePowerNative]::WarmupAsync() } } catch { }
     [DeviceEditorBuilder]::UsbInspectClickHandler = [System.EventHandler]{
         param($s, $e)
         $ctrlPath = if ($s -and $s.Tag) { [string]$s.Tag } else { '' }
@@ -49923,6 +50589,33 @@ $btnApply.Add_Click({
             $afterParts += ("Pri=$($priMap[$newPri])")
         }
 
+        if ($controls.ContainsKey('PowerSavingToggle') -and $null -ne $controls.PowerSavingToggle -and [bool]$controls.PowerSavingExposed) {
+            $curPwr = [bool]$controls.PowerSavingInitial
+            $newPwr = [bool]$controls.PowerSavingToggle.Checked
+            if ($curPwr -ne $newPwr) {
+                $beforeParts += ("PowerSave=$(if ($curPwr) {'On'} else {'Off'})")
+                $afterParts += ("PowerSave=$(if ($newPwr) {'On'} else {'Off'})")
+                $platChk = Get-ExovancePlatformSnapshot
+                if ($platChk -and $platChk.IsLaptop -and (-not $newPwr)) {
+                    $previewWarnings.Add("Laptop note: disabling Power Saving on $devName may slightly increase battery drain")
+                }
+            }
+        }
+
+        if ($controls.ContainsKey('MouseThrottleToggle') -and $null -ne $controls.MouseThrottleToggle -and [bool]$controls.MouseThrottleSupported) {
+            $curMtExists = [bool]$controls.MouseThrottleInitialExists
+            $curMtEn = [bool]$controls.MouseThrottleInitialEnabled
+            $curMtDur = [int]$controls.MouseThrottleInitialDuration
+            $newMtEn = [bool]$controls.MouseThrottleToggle.Checked
+            $newMtDur = [ExovanceMouseThrottleNative]::DurationFromPresetIndex([int]$controls.MouseThrottleCombo.SelectedIndex)
+            if (($curMtEn -ne $newMtEn) -or ($newMtEn -and ($curMtDur -ne $newMtDur)) -or ($curMtExists -and (-not $curMtEn) -and (-not $newMtEn))) {
+                $curMtStr = if ($curMtEn) { "$([ExovanceMouseThrottleNative]::LabelFromDuration($curMtDur)) (DWORD=$curMtDur)" } elseif ($curMtExists) { 'Invalid DWORD' } else { 'Off' }
+                $newMtStr = if ($newMtEn) { "$([ExovanceMouseThrottleNative]::LabelFromDuration($newMtDur)) (DWORD=$newMtDur)" } else { 'Off' }
+                $beforeParts += ("MouseThrottle=$curMtStr")
+                $afterParts += ("MouseThrottle=$newMtStr")
+            }
+        }
+
         if ($beforeParts.Count -gt 0 -or $afterParts.Count -gt 0) {
             $pendingChanges.Add([pscustomobject]@{
                 Device = $devName; Role = $devRole
@@ -50093,6 +50786,58 @@ $btnApply.Add_Click({
         }
         $priResult = Set-DevicePriority $targetRegistryPath $priorityVal
         if (-not $priResult) { }
+
+        if ($ctrls.ContainsKey('PowerSavingToggle') -and $null -ne $ctrls.PowerSavingToggle -and [bool]$ctrls.PowerSavingExposed) {
+            $wantPwr = [bool]$ctrls.PowerSavingToggle.Checked
+            if ($wantPwr -ne [bool]$ctrls.PowerSavingInitial) {
+                $pwrTargetPath = if ($device.Category -eq 'Network' -and -not [string]::IsNullOrWhiteSpace([string]$device.ConfigPath)) { [string]$device.ConfigPath } else { [string]$device.RegistryPath }
+                $pwrErr = $null
+                $pwrOk = [ExovanceDevicePowerNative]::TrySetPowerSaving($pwrTargetPath, $wantPwr, [ref]$pwrErr)
+                if ($pwrOk) {
+                    $ctrls.PowerSavingInitial = $wantPwr
+                    if ($null -ne $ctrls.NativeState) { $ctrls.NativeState.PowerSavingInitial = $wantPwr }
+                    Write-ExovanceSettingAccepted -DevicePath $pwrTargetPath -Setting 'PowerSaving' -Value ([string]$wantPwr)
+                } else {
+                    Add-ExovanceWriteFailure -DevicePath $pwrTargetPath -Setting 'PowerSaving' ("Power Saving: $pwrErr")
+                }
+            }
+        }
+
+        if ($ctrls.ContainsKey('MouseThrottleToggle') -and $null -ne $ctrls.MouseThrottleToggle -and [bool]$ctrls.MouseThrottleSupported) {
+            $wantMtEn = [bool]$ctrls.MouseThrottleToggle.Checked
+            $wantMtDur = [ExovanceMouseThrottleNative]::DurationFromPresetIndex([int]$ctrls.MouseThrottleCombo.SelectedIndex)
+            $curMtExistsApply = [bool]$ctrls.MouseThrottleInitialExists
+            $curMtEnApply = [bool]$ctrls.MouseThrottleInitialEnabled
+            if (($wantMtEn -ne $curMtEnApply) -or ($wantMtEn -and ($wantMtDur -ne [int]$ctrls.MouseThrottleInitialDuration)) -or ($curMtExistsApply -and (-not $curMtEnApply) -and (-not $wantMtEn))) {
+                $mtErr = $null
+                $mtOk = [ExovanceMouseThrottleNative]::Apply($wantMtEn, $wantMtDur, [ref]$mtErr)
+                if ($mtOk) {
+                    $freshMt = [ExovanceMouseThrottleNative]::ReadState()
+                    Write-ExovanceSettingAccepted -DevicePath 'HKCU:\Control Panel\Mouse' -Setting 'RawMouseThrottleDuration' -Value $(if ($wantMtEn) { [string]$wantMtDur } else { '<removed>' })
+                    $script:ExovanceSyncingMouseThrottle = $true
+                    try {
+                        foreach ($dSync in $writableDevices) {
+                            $cSync = $deviceControls[$dSync]
+                            if ($null -ne $cSync -and $cSync.ContainsKey('MouseThrottleToggle') -and $null -ne $cSync.MouseThrottleToggle) {
+                                $cSync.MouseThrottleInitialExists = $wantMtEn
+                                $cSync.MouseThrottleInitialEnabled = $wantMtEn
+                                $cSync.MouseThrottleInitialDuration = $wantMtDur
+                                if ($null -ne $cSync.NativeState) {
+                                    $cSync.NativeState.MouseThrottleInitialExists = $wantMtEn
+                                    $cSync.NativeState.MouseThrottleInitialEnabled = $wantMtEn
+                                    $cSync.NativeState.MouseThrottleInitialDuration = $wantMtDur
+                                }
+                                $cSync.MouseThrottleToggle.Checked = $wantMtEn
+                                if ($cSync.MouseThrottleCombo) { $cSync.MouseThrottleCombo.SelectedIndex = [ExovanceMouseThrottleNative]::PresetIndexFromDuration($wantMtDur) }
+                                if ($cSync.MouseThrottleStatusLabel) { $cSync.MouseThrottleStatusLabel.Text = ($freshMt.StatusText + '  (background apps only)') }
+                            }
+                        }
+                    } finally { $script:ExovanceSyncingMouseThrottle = $false }
+                } else {
+                    Add-ExovanceWriteFailure -DevicePath 'HKCU:\Control Panel\Mouse' -Setting 'RawMouseThrottleDuration' ("Mouse Throttle: $mtErr")
+                }
+            }
+        }
 
         $shouldConsiderCores = $false
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
