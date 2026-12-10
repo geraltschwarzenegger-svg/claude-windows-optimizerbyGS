@@ -89,10 +89,13 @@ function Reset-ExovanceWriteFailures {
     $script:ExovanceWriteFailures = [System.Collections.Generic.List[string]]::new()
 }
 function Add-ExovanceWriteFailure {
-    param([string]$Message, [string]$DevicePath='', [string]$Setting='')
+    param([string]$Message, [string]$DevicePath='', [string]$Setting='', [string]$ErrorCode='', [string]$ExceptionType='')
     if ($null -eq $script:ExovanceWriteFailures) { Reset-ExovanceWriteFailures }
     $script:ExovanceWriteFailures.Add($Message)
-    Write-ExovanceLogEvent -Level Error -Code WriteFailure -Stage Write -DevicePath $DevicePath -Message $Message -Data ([ordered]@{Setting=$Setting})
+    $data = [ordered]@{Setting=$Setting}
+    if (-not [string]::IsNullOrWhiteSpace($ErrorCode)) { $data['ErrorCode'] = $ErrorCode }
+    if (-not [string]::IsNullOrWhiteSpace($ExceptionType)) { $data['ExceptionType'] = $ExceptionType }
+    Write-ExovanceLogEvent -Level Error -Code WriteFailure -Stage Write -DevicePath $DevicePath -Message $Message -Data $data
     Set-ExovanceUiFeedback -State Error -Text 'Action incomplete - review error details'
     Write-Warning $Message
 }
@@ -213,7 +216,7 @@ function Set-ExovanceRssConfiguration {
         }
         Write-ExovanceSettingAccepted -DevicePath $RegistryPath -Setting 'RSS' -Value ('base='+$plan.BaseProcessor+'; max='+$plan.MaxProcessor+'; queues='+$plan.QueueCount)
         return $plan
-    } catch { Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting 'RSS' ('RSS: ' + $_.Exception.Message); throw }
+    } catch { Add-ExovanceWriteFailure -DevicePath $RegistryPath -Setting 'RSS' -ErrorCode ('0x' + $_.Exception.HResult.ToString('X8')) -ExceptionType $_.Exception.GetType().Name ('RSS: ' + $_.Exception.Message); throw }
 }
 
 function Set-ExovanceUiFeedback {
@@ -266,6 +269,7 @@ function Initialize-ExovanceLogSession {
             EventsPath=(Join-Path $sessionDirectory 'events.jsonl');DiscoveryPath=(Join-Path $sessionDirectory 'discovery.txt')
             Events=[Collections.Generic.List[object]]::new();Actions=[Collections.Generic.List[object]]::new()
             ActiveAction=$null;Devices=@();LogicalCount=0;PhysicalCount=0;DiscoveryComplete=$false;Closed=$false;IoWarningShown=$false;IoError='';SeenDiscoveryLogErrors=[Collections.Generic.HashSet[string]]::new()
+            PlatformSummary='';TopologySummary='';MouseThrottle='';ReservedCpuSets='';HealthCore0=@();HealthCollisions=@();HealthMsiOffCapable=@();RebootPendingDevices=@()
         }
         Write-ExovanceLogEvent -Level Info -Code SessionStarted -Stage Startup -Message 'Программа запущена. Применение настроек ещё не запускалось.'
         Save-ExovanceLogReport -ClaimLatest
@@ -298,13 +302,23 @@ function Show-ExovanceLogIoWarning {
     }
 }
 
+function Set-ExovanceLogEnvironmentContext {
+    param([string]$PlatformSummary='', [string]$TopologySummary='')
+    $s=$script:ExovanceLogSession
+    if($null -eq $s){return}
+    if(-not [string]::IsNullOrWhiteSpace($PlatformSummary)){$s.PlatformSummary=$PlatformSummary}
+    if(-not [string]::IsNullOrWhiteSpace($TopologySummary)){$s.TopologySummary=$TopologySummary}
+    Write-ExovanceLogEvent -Level Info -Code EnvironmentContext -Stage Discovery -Message 'Зафиксирован профиль платформы и топология CPU.' -Data ([ordered]@{Platform=$s.PlatformSummary;Topology=$s.TopologySummary})
+    Save-ExovanceLogReport
+}
+
 function Start-ExovanceLoggedAction {
     param([string]$Name)
     $s=$script:ExovanceLogSession
     if($null -eq $s){return}
     if($s.ActiveAction){Complete-ExovanceLoggedAction -State Error -Text 'Предыдущее действие не завершено.'}
     Save-ExovanceLogReport # Drain diagnostics from the previous action before assigning a new ID.
-    $action=[pscustomobject]@{Id=[guid]::NewGuid().ToString('N').Substring(0,8);Name=$Name;Started=[DateTimeOffset]::Now.ToString('o');Finished='';Outcome='Выполняется';State='Working';Message='';Writes=0;Before=@();Changes=@()}
+    $action=[pscustomobject]@{Id=[guid]::NewGuid().ToString('N').Substring(0,8);Name=$Name;Started=[DateTimeOffset]::Now.ToString('o');StartedSw=[Diagnostics.Stopwatch]::StartNew();DurationMs=0;Finished='';Outcome='Выполняется';State='Working';Message='';Writes=0;ErrorsCount=0;Before=@();Changes=@();MouseThrottleBefore=$s.MouseThrottle;MouseThrottleAfter=''}
     $s.Actions.Add($action);$s.ActiveAction=$action
     Write-ExovanceLogEvent -Code ActionStarted -Message ('Начато: '+$Name)
     Save-ExovanceLogReport
@@ -315,14 +329,16 @@ function Complete-ExovanceLoggedAction {
     $s=$script:ExovanceLogSession
     if($null -eq $s -or $null -eq $s.ActiveAction){return}
     $action=$s.ActiveAction
+    if($null -ne $action.StartedSw){try{$action.StartedSw.Stop();$action.DurationMs=[int][Math]::Round($action.StartedSw.Elapsed.TotalMilliseconds)}catch{}}
     $errors=@($s.Events | Where-Object {$_.Action -eq $action.Id -and $_.Level -eq 'Error'})
+    $action.ErrorsCount=$errors.Count
     $action.State=$State;$action.Message=$Text;$action.Finished=[DateTimeOffset]::Now.ToString('o')
     $level='Info'
     if($State -eq 'Error' -or $errors.Count -gt 0){$action.Outcome='Завершено с ошибками; возможны частичные изменения';$level='Error'}
     elseif($State -eq 'Applied'){$action.Outcome='Действие завершено без зарегистрированных ошибок'}
     elseif($action.Writes -gt 0 -or $action.Changes.Count -gt 0){$action.Outcome='Результат не подтверждён; часть записей выполнена';$level='Warning'}
     else{$action.Outcome='Отменено / настройки устройств не записывались'}
-    Write-ExovanceLogEvent -Level $level -Code ActionFinished -Message ($action.Name+': '+$action.Outcome) -Data ([ordered]@{State=$State;WriteRequests=$action.Writes;DriverVerified=$false;Details=$Text;Changes=$action.Changes})
+    Write-ExovanceLogEvent -Level $level -Code ActionFinished -Message ($action.Name+': '+$action.Outcome) -Data ([ordered]@{State=$State;DurationMs=$action.DurationMs;WriteRequests=$action.Writes;ConfirmedChanges=$action.Changes.Count;ErrorsCount=$errors.Count;RebootPendingCount=@($s.RebootPendingDevices).Count;DriverVerified=$false;Details=$Text;Changes=$action.Changes})
     $s.ActiveAction=$null
     Save-ExovanceLogReport
 }
@@ -354,12 +370,27 @@ function Update-ExovanceDeviceLogSnapshot {
     if($null -eq $s){return}
     $s.LogicalCount=$LogicalCount;$s.PhysicalCount=$PhysicalCount
     $rows=[Collections.Generic.List[object]]::new()
+    $hasPciNative = [bool]('DeviceTweakerPciMsiNative' -as [type])
+    $hasPowerNative = [bool]('ExovanceDevicePowerNative' -as [type])
+    $hasMtNative = [bool]('ExovanceMouseThrottleNative' -as [type])
+    $coreOwners = @{}
+    $core0List = [Collections.Generic.List[string]]::new()
+    $msiOffCapList = [Collections.Generic.List[string]]::new()
+    $rebootList = [Collections.Generic.List[string]]::new()
+
     foreach($device in $Devices) {
         if($null -eq $device){continue}
         $network=$device.Category -eq 'Network'
         $writable=-not $network -or (Test-ExovanceNetworkWritable $device)
         $path=if($network -and $device.ConfigPath){[string]$device.ConfigPath}else{[string]$device.RegistryPath}
-        $row=[pscustomobject][ordered]@{Name=[string]$device.DisplayName;Category=[string]$device.Category;Role=$(if($device.Category -eq 'USB' -and $device.Roles){$device.Roles -join '/'}else{[string]$device.Role});Path=$path;Writable=$writable;Mask='<не прочитано>';CPUs='<не прочитано>';Policy='<не прочитано>';MSI='<не прочитано>';Limit='<не прочитано>';Priority='<не прочитано>';RSS='';ClassPath=$(if($network){[string]$device.RegistryPath}else{''});ReadError=''}
+        $usbInfo = ''
+        if($device.Category -eq 'USB') {
+            $uParts = @()
+            if($device.PSObject.Properties['UsbHeaderTitle'] -and -not [string]::IsNullOrWhiteSpace([string]$device.UsbHeaderTitle)){$uParts += [string]$device.UsbHeaderTitle}
+            if($device.PSObject.Properties['UsbEndpointUsageLabel'] -and -not [string]::IsNullOrWhiteSpace([string]$device.UsbEndpointUsageLabel)){$uParts += [string]$device.UsbEndpointUsageLabel}
+            $usbInfo = $uParts -join ' | '
+        }
+        $row=[pscustomobject][ordered]@{Name=[string]$device.DisplayName;Category=[string]$device.Category;Role=$(if($device.Category -eq 'USB' -and $device.Roles){$device.Roles -join '/'}else{[string]$device.Role});Path=$path;Writable=$writable;Mask='<не прочитано>';CPUs='<не прочитано>';Policy='<не прочитано>';MSI='<не прочитано>';Limit='<не прочитано>';Priority='<не прочитано>';HardwareMSI='';LiveIrq='';RebootRequired=$false;PowerSaving='';UsbInfo=$usbInfo;RSS='';ClassPath=$(if($network){[string]$device.RegistryPath}else{''});ReadError=''}
         try {
             $affinity=$path.TrimEnd('\')+'\Device Parameters\Interrupt Management\Affinity Policy'
             $msi=$path.TrimEnd('\')+'\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties'
@@ -379,15 +410,95 @@ function Update-ExovanceDeviceLogSnapshot {
             $row.ReadError=$_.Exception.Message
             Write-ExovanceLogEvent -Level Warning -Code SnapshotReadUnavailable -Stage Snapshot -DevicePath $path -Message ($row.Name+': не удалось полностью прочитать текущие значения') -Data $row.ReadError
         }
+        $isRealPciPath = ($path -match '(?i)\\Enum\\PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}')
+        if($hasPciNative -and $isRealPciPath) {
+            try {
+                $mi = [DeviceTweakerPciMsiNative]::QueryByPath($path)
+                if($null -ne $mi) {
+                    if($mi.Known -and -not [string]::IsNullOrWhiteSpace([string]$mi.SummaryText)) { $row.HardwareMSI = [string]$mi.SummaryText }
+                    if($mi.LiveIrqKnown -and -not [string]::IsNullOrWhiteSpace([string]$mi.LiveIrqModeText)) { $row.LiveIrq = [string]$mi.LiveIrqModeText }
+                    if($mi.Known -and ($mi.SupportsMsi -or $mi.SupportsMsiX)) {
+                        if($row.MSI -eq '0' -or $row.MSI -eq '<не задано>') { [void]$msiOffCapList.Add($row.Name) }
+                        if($row.MSI -eq '1' -and $mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) {
+                            $row.RebootRequired = $true
+                            [void]$rebootList.Add($row.Name)
+                        }
+                    }
+                }
+            } catch { }
+        }
+        if($hasPowerNative -and $isRealPciPath -and ($device.Category -eq 'USB' -or ($network -and $writable))) {
+            try {
+                $pwrOn = $false
+                if([ExovanceDevicePowerNative]::TryGetPowerSaving($path, [ref]$pwrOn)) {
+                    $row.PowerSaving = if($pwrOn) { 'Enabled' } else { 'Disabled' }
+                } else {
+                    $row.PowerSaving = 'Not Exposed'
+                }
+            } catch { }
+        }
+        if($writable -and $row.Policy -eq '4' -and $row.Mask -match '^0x[0-9a-fA-F]{1,16}$') {
+            $pinnedCpus = Get-ExovanceAffinityCpuList -MaskValue $row.Mask -LogicalCount ([Math]::Max(1, $LogicalCount))
+            foreach($cpuIdx in $pinnedCpus) {
+                if($cpuIdx -eq 0 -and (-not $core0List.Contains($row.Name))) { [void]$core0List.Add($row.Name) }
+                if(-not $coreOwners.ContainsKey($cpuIdx)) { $coreOwners[$cpuIdx] = [Collections.Generic.List[string]]::new() }
+                if(-not $coreOwners[$cpuIdx].Contains($row.Name)) { [void]$coreOwners[$cpuIdx].Add($row.Name) }
+            }
+        }
         $rows.Add($row)
         if($Discovery -and -not $writable) {
             Write-ExovanceLogEvent -Code NetworkReadOnly -Stage Discovery -DevicePath $path -Message ($row.Name+': виртуальный, не-PCI или неподтверждённый адаптер; новые IRQ/MSI/RSS записи исключены')
         }
     }
     $s.Devices=$rows.ToArray()
+    $s.HealthCore0 = $core0List.ToArray()
+    $s.HealthMsiOffCapable = $msiOffCapList.ToArray()
+    $s.RebootPendingDevices = $rebootList.ToArray()
+    $collList = [Collections.Generic.List[string]]::new()
+    foreach($cpuK in ($coreOwners.Keys | Sort-Object)) {
+        if($coreOwners[$cpuK].Count -gt 1) { [void]$collList.Add(('CPU '+$cpuK+': '+($coreOwners[$cpuK] -join ' + '))) }
+    }
+    $s.HealthCollisions = $collList.ToArray()
+
+    if($hasMtNative) {
+        try {
+            $mtSup = [ExovanceMouseThrottleNative]::IsOsSupported()
+            $mtSt = [ExovanceMouseThrottleNative]::ReadState()
+            $s.MouseThrottle = if(-not $mtSup) { 'Не поддерживается ОС (нужна Win11 22H2 KB5028185+)' }
+                               elseif($mtSt.Exists -and $mtSt.IsValid) { ($mtSt.PresetLabel+' (DWORD='+$mtSt.DurationMs+')') }
+                               elseif($mtSt.Exists) { ('Некорректное значение ('+$mtSt.StatusText+')') }
+                               else { 'Off (Windows default)' }
+        } catch { }
+    }
+    if($hasPciNative -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $rk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\kernel', $false)
+            if($null -ne $rk) {
+                try {
+                    $rcBytes = $rk.GetValue('ReservedCpuSets', $null)
+                    if($rcBytes -is [byte[]] -and $rcBytes.Length -gt 0) {
+                        $pad = [byte[]]::new(8)
+                        [Array]::Copy($rcBytes, $pad, [Math]::Min(8, $rcBytes.Length))
+                        $rcMask = [BitConverter]::ToUInt64($pad, 0)
+                        $rcHex = '0x' + $rcMask.ToString('X')
+                        $s.ReservedCpuSets = $rcHex + ' (CPUs: ' + (Convert-ExovanceLogMaskToCpuList $rcHex) + ')'
+                    } else { $s.ReservedCpuSets = '<не задано>' }
+                } finally { $rk.Dispose() }
+            }
+        } catch { }
+    }
+
     if($null -ne $s.ActiveAction) {
-        if($Phase -eq 'Before'){$s.ActiveAction.Before=$s.Devices}
-        if($Phase -eq 'After'){$s.ActiveAction.Changes=@(Compare-ExovanceLogSnapshots -Before $s.ActiveAction.Before -After $s.Devices)}
+        if($Phase -eq 'Before'){$s.ActiveAction.Before=$s.Devices;$s.ActiveAction.MouseThrottleBefore=$s.MouseThrottle}
+        if($Phase -eq 'After'){
+            $s.ActiveAction.MouseThrottleAfter=$s.MouseThrottle
+            $diffList = [Collections.Generic.List[object]]::new()
+            foreach($ch in @(Compare-ExovanceLogSnapshots -Before $s.ActiveAction.Before -After $s.Devices)){[void]$diffList.Add($ch)}
+            if((-not [string]::IsNullOrWhiteSpace($s.ActiveAction.MouseThrottleBefore)) -and (-not [string]::IsNullOrWhiteSpace($s.ActiveAction.MouseThrottleAfter)) -and ($s.ActiveAction.MouseThrottleBefore -cne $s.ActiveAction.MouseThrottleAfter)) {
+                [void]$diffList.Add([pscustomobject]@{Device='Windows Mouse Input (HKCU)';Path='HKCU:\Control Panel\Mouse';Setting='MouseThrottle';Before=$s.ActiveAction.MouseThrottleBefore;After=$s.ActiveAction.MouseThrottleAfter})
+            }
+            $s.ActiveAction.Changes=$diffList.ToArray()
+        }
     }
     if($Discovery){$s.DiscoveryComplete=$true}
     Write-ExovanceLogEvent -Code DeviceSnapshot -Stage Snapshot -Message 'Прочитаны значения реестра; это не подтверждение маршрутизации драйвером.' -Data ([ordered]@{Phase=$Phase;Devices=$s.Devices})
@@ -406,17 +517,42 @@ function Get-ExovanceLogReport {
         ('Записей уровня Ошибка: {0}; Предупреждение: {1}' -f $errors.Count,$warnings.Count),
         ('Начало: '+$Session.Started),('Обновлено: '+[DateTimeOffset]::Now.ToString('o')),
         ('Среда: '+$Session.Host),('SHA256 программы: '+$Session.AppHash),('SHA256 Core: '+$Session.CoreHash),('Ошибка сохранения журнала: '+$Session.IoError),
-        ('CPU: логических={0}; физических={1}; снимок устройств завершён={2}' -f $Session.LogicalCount,$Session.PhysicalCount,$Session.DiscoveryComplete),
-        '','ОШИБКИ И ПРЕДУПРЕЖДЕНИЯ'
+        ('CPU: логических={0}; физических={1}; снимок устройств завершён={2}' -f $Session.LogicalCount,$Session.PhysicalCount,$Session.DiscoveryComplete)
     )){$lines.Add($line)}
+    if($Session.PlatformSummary){$lines.Add('Платформа: '+$Session.PlatformSummary)}
+    if($Session.TopologySummary){$lines.Add('Топология CPU: '+$Session.TopologySummary)}
+    if($Session.MouseThrottle){$lines.Add('Mouse Throttle (Win11 HKCU): '+$Session.MouseThrottle)}
+    if($Session.ReservedCpuSets){$lines.Add('ReservedCpuSets: '+$Session.ReservedCpuSets)}
+    if($Session.DiscoveryComplete -or @($Session.HealthCore0).Count -gt 0 -or @($Session.HealthCollisions).Count -gt 0 -or @($Session.RebootPendingDevices).Count -gt 0) {
+        $lines.Add('');$lines.Add('БЫСТРАЯ ДИАГНОСТИКА ЗДОРОВЬЯ (CORE 0 / КОЛЛИЗИИ / LIVE IRQ / REBOOT)')
+        $lines.Add('  Core 0 (BSP) закреплены: ' + $(if(@($Session.HealthCore0).Count -gt 0){($Session.HealthCore0 -join ', ')}else{'чисто (0 устройств)'}))
+        $lines.Add('  Коллизии ядер (2+ устройства на одном CPU): ' + $(if(@($Session.HealthCollisions).Count -gt 0){($Session.HealthCollisions -join ' | ')}else{'нет (0)'}))
+        $lines.Add('  Аппаратный MSI поддерживается, но выключен в реестре: ' + $(if(@($Session.HealthMsiOffCapable).Count -gt 0){($Session.HealthMsiOffCapable -join ', ')}else{'нет (0)'}))
+        $lines.Add('  Требуется перезагрузка (реестр=MSI, живой IRQ=Line): ' + $(if(@($Session.RebootPendingDevices).Count -gt 0){($Session.RebootPendingDevices -join ', ')}else{'нет (0)'}))
+    }
+    $lines.Add('');$lines.Add('ОШИБКИ И ПРЕДУПРЕЖДЕНИЯ')
     if($errors.Count+$warnings.Count -eq 0){$lines.Add('Нет зарегистрированных записей этих уровней.')}
-    foreach($event in @($Session.Events|Where-Object {$_.Level -ne 'Info'})){$lines.Add(('[{0}] {1} | {2} | {3}' -f $event.Level,$event.Time,$event.Code,$event.Message));if($event.DevicePath){$lines.Add('  '+$event.DevicePath)}}
+    foreach($event in @($Session.Events|Where-Object {$_.Level -ne 'Info'})){
+        $extraErr = ''
+        if($null -ne $event.Data -and $event.Data -is [System.Collections.IDictionary]) {
+            $ecParts = @()
+            if($event.Data.Contains('ErrorCode') -and $event.Data['ErrorCode']){$ecParts += ('Code='+$event.Data['ErrorCode'])}
+            if($event.Data.Contains('ExceptionType') -and $event.Data['ExceptionType']){$ecParts += ('Type='+$event.Data['ExceptionType'])}
+            if($ecParts.Count -gt 0){$extraErr = ' [' + ($ecParts -join '; ') + ']'}
+        }
+        $lines.Add(('[{0}] {1} | {2} | {3}{4}' -f $event.Level,$event.Time,$event.Code,$event.Message,$extraErr))
+        if($event.DevicePath){$lines.Add('  '+$event.DevicePath)}
+    }
     $lines.Add('');$lines.Add('ДЕЙСТВИЯ ЭТОГО СЕАНСА')
     if($Session.Actions.Count -eq 0){$lines.Add('Apply / Auto / Alternate / Backup / Reset не запускались.')}
-    foreach($action in $Session.Actions){$lines.Add(('{0} | {1} | успешных запросов: {2} | {3}' -f $action.Name,$action.Outcome,$action.Writes,$action.Message))}
+    foreach($action in $Session.Actions){
+        $durPart = if($action.PSObject.Properties['DurationMs'] -and [int]$action.DurationMs -gt 0){' | длительность: '+$action.DurationMs+' мс'}else{''}
+        $diffPart = ' | отличий до/после: ' + @($action.Changes).Count
+        $lines.Add(('{0} | {1} | успешных запросов: {2}{3}{4} | {5}' -f $action.Name,$action.Outcome,$action.Writes,$diffPart,$durPart,$action.Message))
+    }
     if($Session.Actions.Count -gt 0) {
         $latestAction=$Session.Actions[$Session.Actions.Count-1]
-        $lines.Add('');$lines.Add('ИЗМЕНЕНИЯ ПОСЛЕДНЕГО ДЕЙСТВИЯ — по прочитанным значениям реестра')
+        $lines.Add('');$lines.Add('ИЗМЕНЕНИЯ ПОСЛЕДНЕГО ДЕЙСТВИЯ — по прочитанным значениям реестра/WMI')
         if($latestAction.Changes.Count -eq 0){$lines.Add('Различий в охваченных читаемых параметрах не зафиксировано. Это не доказательство отсутствия других изменений.')}
         foreach($change in $latestAction.Changes){$lines.Add(('{0} | {1}: {2} -> {3}' -f $change.Device,$change.Setting,$change.Before,$change.After))}
     }
@@ -425,6 +561,13 @@ function Get-ExovanceLogReport {
         $access=if($device.Writable){'доступен для настройки'}else{'ТОЛЬКО ПРОСМОТР — новые аппаратные записи запрещены'}
         $lines.Add(('{0} [{1}/{2}] — {3}' -f $device.Name,$device.Category,$device.Role,$access))
         $lines.Add(('  IRQ mask={0}; логические CPU={1}; policy={2}; priority={3}; MSI={4}; MessageNumberLimit={5}' -f $device.Mask,$device.CPUs,$device.Policy,$device.Priority,$device.MSI,$device.Limit))
+        $extParts = @()
+        if($device.PSObject.Properties['HardwareMSI'] -and $device.HardwareMSI){$extParts += ('HW-MSI='+$device.HardwareMSI)}
+        if($device.PSObject.Properties['LiveIrq'] -and $device.LiveIrq){$extParts += ('LiveIRQ='+$device.LiveIrq)}
+        if($device.PSObject.Properties['RebootRequired'] -and $device.RebootRequired){$extParts += '[ТРЕБУЕТСЯ ПЕРЕЗАГРУЗКА: реестр=MSI, живой IRQ=Line]'}
+        if($device.PSObject.Properties['PowerSaving'] -and $device.PowerSaving){$extParts += ('PowerSaving='+$device.PowerSaving)}
+        if($extParts.Count -gt 0){$lines.Add('  ' + ($extParts -join '; '))}
+        if($device.PSObject.Properties['UsbInfo'] -and $device.UsbInfo){$lines.Add('  USB: ' + $device.UsbInfo)}
         if($device.RSS){$lines.Add('  '+$device.RSS)}
         $lines.Add('  '+$device.Path)
         if($device.Category -eq 'Network'){$lines.Add('  RSS class path: '+$device.ClassPath)}
@@ -518,7 +661,8 @@ function Compare-ExovanceLogSnapshots {
     foreach($row in $After) {
         $old=$lookup[([string]$row.Path+'|'+[string]$row.Category+'|'+[string]$row.Name)]
         if($null -eq $old -or $old.ReadError -or $row.ReadError){continue}
-        foreach($field in @('Mask','Policy','Priority','MSI','Limit','RSS')) {
+        foreach($field in @('Mask','Policy','Priority','MSI','Limit','RSS','PowerSaving')) {
+            if($field -eq 'PowerSaving' -and ([string]::IsNullOrWhiteSpace([string]$old.$field) -or [string]::IsNullOrWhiteSpace([string]$row.$field))){continue}
             if([string]$old.$field -cne [string]$row.$field){[pscustomobject]@{Device=$row.Name;Path=$row.Path;Setting=$field;Before=[string]$old.$field;After=[string]$row.$field}}
         }
     }

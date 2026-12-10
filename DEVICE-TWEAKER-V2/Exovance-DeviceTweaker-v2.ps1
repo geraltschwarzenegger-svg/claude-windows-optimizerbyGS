@@ -24407,7 +24407,12 @@ public static class DeviceTweakerDiscovery
     private static Dictionary<string, string> BuildUsbControllerOriginMap(DeviceDiscoveryModel model, List<UsbControllerAssociationRecord> pairs, Dictionary<string, UsbControllerBuild> controllerMap, List<string> logs)
     {
         Dictionary<string, string> originMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> cpuUsbDevIds = new HashSet<string>(new string[] { "5782", "5785", "5787", "57A5", "1138", "1135", "0B27", "15E9", "15EC", "15F0", "15B5", "15B6", "15B7", "15B8", "15C1", "15D4", "15DB", "149C", "148C", "1639", "15E0", "15E1" }, StringComparer.OrdinalIgnoreCase);
+        HashSet<string> cpuUsbDevIds = new HashSet<string>(new string[] {
+            // AMD Ryzen / Threadripper / EPYC CPU-Direct xHCI
+            "5782", "5785", "5787", "57A5", "1138", "1135", "0B27", "15E9", "15EC", "15F0", "15B5", "15B6", "15B7", "15B8", "15C1", "15D4", "15DB", "149C", "148C", "1639", "15E0", "15E1",
+            // Intel 10th-14th Gen & Core Ultra (Ice/Tiger/Alder/Raptor/Meteor/Arrow/Lunar Lake) CPU-Direct USB4/TB xHCI
+            "8A13", "9A13", "9A17", "461E", "461F", "A71E", "A71F", "7EC0", "7EC1", "777D", "777E", "AE35", "641E", "641F"
+        }, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string> ctrlKeyToInstId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (pairs != null)
         {
@@ -32533,7 +32538,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_device_tweaker_v2_20261210_v24_1_verified'
+    $cacheKey = 'exovance_device_tweaker_v2_20261210_v24_2_pro'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -41497,7 +41502,7 @@ function Set-DeviceAffinity($registryPath, $affinityHex) {
         Set-ExovanceRegistryValue -RegistryPath $path -Name 'AssignmentSetOverride' -Value $bytes -Kind Binary
         Set-ExovanceRegistryValue -RegistryPath $path -Name 'DevicePolicy' -Value 4 -Kind DWord
         try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'AssignmentSetOverride / DevicePolicy=4' -Value ('0x'+$mask.ToString('X')) } catch { }; return $true
-    } catch { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DeviceAffinity' ('IRQ affinity: ' + $_.Exception.Message); return $false }
+    } catch { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Set-DeviceAffinity' -ErrorCode ('0x' + $_.Exception.HResult.ToString('X8')) -ExceptionType $_.Exception.GetType().Name ('IRQ affinity: ' + $_.Exception.Message); return $false }
 }
 
 function Clear-DeviceAffinity($registryPath) {
@@ -41506,7 +41511,7 @@ function Clear-DeviceAffinity($registryPath) {
         Set-ExovanceRegistryState -RegistryPath $path -State ([pscustomobject]@{Name='AssignmentSetOverride'; Present=$false})
         Set-ExovanceRegistryValue -RegistryPath $path -Name 'DevicePolicy' -Value 0 -Kind DWord
         try { Write-ExovanceSettingAccepted -DevicePath $registryPath -Setting 'AssignmentSetOverride удалён / DevicePolicy=0' -Value $null } catch { }; return $true
-    } catch { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Clear-DeviceAffinity' ('IRQ affinity reset: ' + $_.Exception.Message); return $false }
+    } catch { Add-ExovanceWriteFailure -DevicePath $registryPath -Setting 'Clear-DeviceAffinity' -ErrorCode ('0x' + $_.Exception.HResult.ToString('X8')) -ExceptionType $_.Exception.GetType().Name ('IRQ affinity reset: ' + $_.Exception.Message); return $false }
 }
 
 function Get-HIDDevicesWithUSBControllers {
@@ -42309,7 +42314,7 @@ function Get-USBControllers {
     }
 
     $cpuUsbDevIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($did in @('5782','5785','5787','57A5','1138','1135','0B27','15E9','15EC','15F0','15B5','15B6','15C1','15D4','15DB')) {
+    foreach ($did in @('5782','5785','5787','57A5','1138','1135','0B27','15E9','15EC','15F0','15B5','15B6','15B7','15B8','15C1','15D4','15DB','149C','148C','1639','15E0','15E1','8A13','9A13','9A17','461E','461F','A71E','A71F','7EC0','7EC1','777D','777E','AE35','641E','641F')) {
         [void]$cpuUsbDevIds.Add($did)
     }
     $ctrlKeyToInstId = @{}
@@ -52182,6 +52187,16 @@ $btnAutoOpt.Add_Click({
                 if ($skipPair) { continue }
                 $combinedRating = [int]$u1.Rating + [int]$u2.Rating
                 [void]$adjacentPairs.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = $combinedRating })
+            }
+            # Fallback for interleaved P+E topologies (e.g. Intel Core Ultra Arrow Lake or BIOS-disabled cores) where P-core IDs are non-contiguous
+            if ($adjacentPairs.Count -eq 0 -and $sortedUnits.Count -ge 2) {
+                $nonC0Sorted = @($sortedUnits | Where-Object { -not (@($_.Cores) -contains 0) })
+                $pairPool = if ($nonC0Sorted.Count -ge 2) { $nonC0Sorted } else { $sortedUnits }
+                for ($i = 0; $i -lt $pairPool.Count - 1; $i++) {
+                    $u1 = $pairPool[$i]
+                    $u2 = $pairPool[$i + 1]
+                    [void]$adjacentPairs.Add(@{ Unit1 = $u1; Unit2 = $u2; CombinedRating = ([int]$u1.Rating + [int]$u2.Rating) })
+                }
             }
 
             $gpuPlan = $null
@@ -68782,6 +68797,16 @@ $form.Add_Shown({
         Write-FunctionTimings
         Start-DeviceTweakerAsyncLogWriter
         Invoke-DeviceTweakerDeferredMechanicalDiscoveryAuditLog
+        try {
+            $platSnap = Get-ExovancePlatformSnapshot
+            $cpuProfileTxt = Get-ExovanceCpuProfileSummary
+            $platTxt = if ($platSnap) {
+                $winTag = if ([int]$platSnap.WindowsBuildNumber -ge 22000) { 'Win11' } else { 'Win10' }
+                "$($platSnap.PlatformRoleLabel) | $winTag $($platSnap.WindowsDisplayVersion) (build $($platSnap.WindowsBuildNumber).$($platSnap.WindowsUbr)) | PowerPlan=$($platSnap.ActivePowerSchemeName) | IdleDisableAC=$($platSnap.ProcessorIdleDisableAc) | UsbSusAC=$($platSnap.UsbSelectiveSuspendAc) | GameMode=$($platSnap.GameModeEnabled) | HAGS=$($platSnap.HagsEnabled) | VBS/HVCI=$($platSnap.VbsEnabled)"
+            } else { '' }
+            $topoTxt = "$cpuProfileTxt | Vendor=$(if (Test-IsIntelCpu) {'Intel'} elseif (Test-IsAmdCpu) {'AMD'} else {'Other'}) | Hybrid=$([bool]$script:isHeteroCpu) | DualCCD=$([bool]$script:IsDualCCDCpu) | CPPC=$([bool]$script:cppcEnabled)"
+            Set-ExovanceLogEnvironmentContext -PlatformSummary $platTxt -TopologySummary $topoTxt
+        } catch { }
         Update-ExovanceDeviceLogSnapshot -Devices $deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Discovery
 
         try {

@@ -233,4 +233,31 @@ Test-Case 'application routes discovery to the session and exposes a Logs link' 
     Assert-True ($source.Contains('DescriptorPollingRate') -and -not $source.Contains('matched physical adapter')) 'Misleading discovery wording remains.'
     Assert-True ($source.Contains('Start-ExovanceLoggedAction -Name $Name') -and $source.Contains('Complete-ExovanceLoggedAction -State')) 'Action boundaries missing.'
 }
+Test-Case 'environment context, health diagnostics (Core 0 & collisions), error codes, and PowerSaving diff appear in report' {
+    Test-LogFixture {param($dir)
+        Initialize-ExovanceLogSession $dir
+        Set-ExovanceLogEnvironmentContext -PlatformSummary 'Desktop | Win11 24H2 | PowerPlan=Balanced' -TopologySummary 'Intel Core i7 | Hybrid=True | DualCCD=False | CPPC=False'
+        function Get-ExovanceRegistryState {
+            param($RegistryPath,$Name)
+            if($Name -eq 'DevicePolicy'){return [pscustomobject]@{Name=$Name;Present=$true;Kind='DWord';Value=4}}
+            if($Name -eq 'AssignmentSetOverride'){return [pscustomobject]@{Name=$Name;Present=$true;Kind='Binary';Value=([byte[]]@(5,0,0,0,0,0,0,0))}}
+            return [pscustomobject]@{Name=$Name;Present=$false;Kind=$null;Value=$null}
+        }
+        $devs=@(
+            [pscustomobject]@{DisplayName='GPU A';Category='PCI';Role='GPU';RegistryPath='HKLM:\FAKE-GPU'},
+            [pscustomobject]@{DisplayName='USB Mouse';Category='USB';Roles=@('Mouse');RegistryPath='HKLM:\FAKE-USB'}
+        )
+        Update-ExovanceDeviceLogSnapshot $devs 16 8 -Discovery
+        Add-ExovanceWriteFailure -DevicePath 'HKLM:\FAKE-USB' -Setting 'PowerSaving' -ErrorCode '0x80070005' -ExceptionType 'UnauthorizedAccessException' -Message 'Access denied writing WMI'
+        $rep = Get-ExovanceLogReport
+        Assert-True ($rep.Contains('Desktop | Win11 24H2') -and $rep.Contains('Intel Core i7')) 'Platform/Topology context missing from report.'
+        Assert-True ($rep.Contains('Core 0 (BSP) закреплены: GPU A, USB Mouse')) 'Core 0 health detection missing.'
+        Assert-True ($rep.Contains('CPU 0: GPU A + USB Mouse') -and $rep.Contains('CPU 2: GPU A + USB Mouse')) 'Collision health detection missing.'
+        Assert-True ($rep.Contains('[Code=0x80070005; Type=UnauthorizedAccessException]')) 'Structured error code/type missing from report.'
+        $beforeRow = @([pscustomobject]@{Name='USB Mouse';Category='USB';Path='HKLM:\FAKE-USB';ReadError='';Mask='0x4';Policy='4';Priority='3';MSI='1';Limit='<не задано>';RSS='';PowerSaving='Enabled'})
+        $afterRow  = @([pscustomobject]@{Name='USB Mouse';Category='USB';Path='HKLM:\FAKE-USB';ReadError='';Mask='0x4';Policy='4';Priority='3';MSI='1';Limit='<не задано>';RSS='';PowerSaving='Disabled'})
+        $diffs = @(Compare-ExovanceLogSnapshots -Before $beforeRow -After $afterRow)
+        Assert-True ($diffs.Count -eq 1 -and $diffs[0].Setting -eq 'PowerSaving' -and $diffs[0].Before -eq 'Enabled' -and $diffs[0].After -eq 'Disabled') 'PowerSaving diff not detected.'
+    }
+}
 Write-Host ('Device log checks: {0} passed. No real registry/hardware writes.' -f $script:Passed)
