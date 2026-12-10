@@ -2992,25 +2992,25 @@ using Microsoft.Win32.SafeHandles;
 
 public static class ExovancePalette
 {
-    public static readonly Color Background = Color.FromArgb(13, 18, 28);
-    public static readonly Color SurfaceAlt = Color.FromArgb(16, 23, 36);
-    public static readonly Color Card = Color.FromArgb(19, 27, 40);
-    public static readonly Color Raised = Color.FromArgb(27, 38, 54);
-    public static readonly Color Border = Color.FromArgb(47, 63, 82);
-    public static readonly Color Text = Color.FromArgb(234, 242, 250);
-    public static readonly Color Muted = Color.FromArgb(154, 173, 194);
-    public static readonly Color Accent = Color.FromArgb(83, 235, 195);
-    public static readonly Color Violet = Color.FromArgb(166, 150, 255);
-    public static readonly Color Info = Color.FromArgb(124, 196, 250);
-    public static readonly Color Warning = Color.FromArgb(255, 200, 113);
-    public static readonly Color Error = Color.FromArgb(255, 126, 145);
-    public static readonly Color ScrollThumb = Color.FromArgb(52, 71, 94);
-    public static readonly Color ScrollThumbHover = Color.FromArgb(77, 106, 138);
-    public static readonly Color LockedFill = Color.FromArgb(16, 22, 34);
-    public static readonly Color LockedText = Color.FromArgb(112, 130, 152);
+    public static readonly Color Background = Color.FromArgb(11, 14, 20);
+    public static readonly Color SurfaceAlt = Color.FromArgb(15, 20, 30);
+    public static readonly Color Card = Color.FromArgb(19, 24, 35);
+    public static readonly Color Raised = Color.FromArgb(27, 35, 52);
+    public static readonly Color Border = Color.FromArgb(42, 54, 79);
+    public static readonly Color Text = Color.FromArgb(241, 245, 249);
+    public static readonly Color Muted = Color.FromArgb(148, 163, 184);
+    public static readonly Color Accent = Color.FromArgb(56, 189, 248);
+    public static readonly Color Violet = Color.FromArgb(167, 139, 250);
+    public static readonly Color Info = Color.FromArgb(96, 165, 250);
+    public static readonly Color Warning = Color.FromArgb(251, 191, 36);
+    public static readonly Color Error = Color.FromArgb(251, 113, 133);
+    public static readonly Color ScrollThumb = Color.FromArgb(51, 65, 85);
+    public static readonly Color ScrollThumbHover = Color.FromArgb(71, 85, 105);
+    public static readonly Color LockedFill = Color.FromArgb(21, 27, 40);
+    public static readonly Color LockedText = Color.FromArgb(133, 150, 174);
     public static Color CpuFill(bool selected, bool hovered)
     {
-        return selected ? Color.FromArgb(23, 70, 66) : (hovered ? Raised : Card);
+        return selected ? Color.FromArgb(17, 42, 66) : (hovered ? Raised : Card);
     }
     public static Color CpuBorder(bool selected, bool hovered)
     {
@@ -3171,8 +3171,8 @@ public static class ExovanceVisuals
                 button.BackColor = ExovancePalette.Raised;
                 button.ForeColor = ExovancePalette.Text;
                 button.FlatAppearance.BorderColor = ExovancePalette.Border;
-                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(36, 56, 70);
-                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(24, 73, 68);
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(32, 46, 72);
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(20, 62, 94);
             }
         }
         foreach (Control child in root.Controls) { ApplyTo(child); }
@@ -3183,7 +3183,7 @@ public static class ExovanceVisuals
         if (combo == null) { return; }
         bool isEdit = (e.State & DrawItemState.ComboBoxEdit) != 0;
         bool active = !isEdit && (e.State & DrawItemState.Selected) != 0;
-        Color fill = !combo.Enabled ? ExovancePalette.LockedFill : (active ? Color.FromArgb(30, 72, 70) : ExovancePalette.Raised);
+        Color fill = !combo.Enabled ? ExovancePalette.LockedFill : (active ? Color.FromArgb(22, 54, 84) : ExovancePalette.Raised);
         using (SolidBrush brush = new SolidBrush(fill)) { e.Graphics.FillRectangle(brush, e.Bounds); }
         string text = e.Index >= 0 && e.Index < combo.Items.Count ? combo.GetItemText(combo.Items[e.Index]) : combo.Text;
         Rectangle textBounds = Rectangle.Inflate(e.Bounds, -7, 0);
@@ -3226,9 +3226,9 @@ public sealed class ExovanceActionButton : Button
         g.Clear(Parent != null ? Parent.BackColor : ExovancePalette.Background);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         bool lit = Enabled && (Primary || _hover);
-        Color fill = Primary ? ExovancePalette.Accent : (_hover ? Color.FromArgb(31, 53, 65) : ExovancePalette.Raised);
-        if (_pressed && Enabled) { fill = Color.FromArgb(42, 151, 130); }
-        if (!Enabled) { fill = _busy ? Color.FromArgb(25, 63, 61) : ExovancePalette.Card; }
+        Color fill = Primary ? ExovancePalette.Accent : (_hover ? Color.FromArgb(30, 44, 68) : ExovancePalette.Raised);
+        if (_pressed && Enabled) { fill = Color.FromArgb(28, 128, 184); }
+        if (!Enabled) { fill = _busy ? Color.FromArgb(20, 52, 82) : ExovancePalette.Card; }
         Color edge = lit || _busy ? ExovancePalette.Accent : ExovancePalette.Border;
         Rectangle rect = new Rectangle(1, 1, Math.Max(2, Width - 3), Math.Max(2, Height - 3));
         using (GraphicsPath path = ExovanceVisuals.Round(rect, 9))
@@ -6984,6 +6984,10 @@ public sealed class PciMsiCapabilityInfo
     public bool SupportsMsiX;
     public int MaxMessages;
     public string SummaryText;
+    public bool LiveIrqKnown;
+    public bool LiveIrqIsMessage;
+    public int LiveIrqCount;
+    public string LiveIrqModeText;
 }
 
 public static class DeviceTweakerPciMsiNative
@@ -6998,15 +7002,22 @@ public static class DeviceTweakerPciMsiNative
     private const uint CM_LOCATE_DEVNODE_NORMAL = 0x00000000;
     private const uint CM_LOCATE_DEVNODE_PHANTOM = 0x00000001;
     private const uint DEVPROP_TYPE_UINT32 = 0x00000007;
+    private const uint DEVPROP_TYPE_STRING = 0x00000012;
+    private const uint REG_RESOURCE_LIST = 8u;
 
     private static readonly Guid PciPropGuid = new Guid("3AB22E31-8264-4B4E-9AF5-A8D2D8E33E62");
+    private static readonly Guid DevicePropGuid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
     private static readonly DEVPROPKEY KeyInterruptSupport = new DEVPROPKEY { fmtid = PciPropGuid, pid = 14 };
     private static readonly DEVPROPKEY KeyInterruptMessageMax = new DEVPROPKEY { fmtid = PciPropGuid, pid = 15 };
+    private static readonly DEVPROPKEY KeyPdoName = new DEVPROPKEY { fmtid = DevicePropGuid, pid = 16 };
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PciMsiCapabilityInfo> Cache =
         new System.Collections.Concurrent.ConcurrentDictionary<string, PciMsiCapabilityInfo>(StringComparer.OrdinalIgnoreCase);
 
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     private static extern int CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll")]
+    private static extern int CM_Get_DevNode_Status(out uint pulStatus, out uint pulProblemNumber, uint dnDevInst, uint ulFlags);
 
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     private static extern int CM_Get_DevNode_PropertyW(
@@ -7016,6 +7027,106 @@ public static class DeviceTweakerPciMsiNative
         byte[] propertyBuffer,
         ref uint propertyBufferSize,
         uint ulFlags);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegOpenKeyExW(IntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out SafeRegistryHandle phkResult);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueExW(SafeRegistryHandle hKey, string lpValueName, IntPtr lpReserved, out uint lpType, byte[] lpData, ref uint lpcbData);
+
+    public static bool TryParseCmResourceListInterrupts(byte[] data, out bool anyMessage, out bool anyLine, out int totalIrqs)
+    {
+        anyMessage = false;
+        anyLine = false;
+        totalIrqs = 0;
+        if (data == null || data.Length < 4) { return false; }
+        uint fullCount = BitConverter.ToUInt32(data, 0);
+        if (fullCount == 0u || fullCount > 64u) { return false; }
+        int offset = 4;
+        for (uint f = 0u; f < fullCount; f++)
+        {
+            if (data.Length - offset < 16) { return false; }
+            uint partialCount = BitConverter.ToUInt32(data, offset + 12);
+            offset += 16;
+            if (partialCount > (uint)((data.Length - offset) / 20)) { return false; }
+            uint extraDeviceData = 0u;
+            for (uint p = 0u; p < partialCount; p++, offset += 20)
+            {
+                byte resType = data[offset];
+                if (resType == 2) // CmResourceTypeInterrupt
+                {
+                    ushort flags = BitConverter.ToUInt16(data, offset + 2);
+                    bool isMsg = (flags & 0x0002) != 0; // CM_RESOURCE_INTERRUPT_MESSAGE
+                    if (isMsg) { anyMessage = true; } else { anyLine = true; }
+                    totalIrqs++;
+                }
+                else if (resType == 5) // CmResourceTypeDeviceSpecific
+                {
+                    extraDeviceData = BitConverter.ToUInt32(data, offset + 4);
+                }
+            }
+            if (extraDeviceData > (uint)(data.Length - offset)) { return false; }
+            offset += (int)extraDeviceData;
+        }
+        return totalIrqs > 0;
+    }
+
+    private static void ProbeLiveIrqFromPnpResourceMap(uint devInst, PciMsiCapabilityInfo info)
+    {
+        try
+        {
+            uint status = 0u, problem = 0u;
+            if (CM_Get_DevNode_Status(out status, out problem, devInst, 0u) != 0) { return; }
+            if ((status & 8u) == 0u || problem != 0u) { return; } // not started
+
+            uint propType = 0u;
+            uint pdoSize = 0u;
+            DEVPROPKEY kPdo = KeyPdoName;
+            CM_Get_DevNode_PropertyW(devInst, ref kPdo, out propType, null, ref pdoSize, 0u);
+            if (pdoSize < 4u || pdoSize > 1024u) { return; }
+            byte[] pdoBuf = new byte[pdoSize];
+            if (CM_Get_DevNode_PropertyW(devInst, ref kPdo, out propType, pdoBuf, ref pdoSize, 0u) != 0 || propType != DEVPROP_TYPE_STRING) { return; }
+            string pdo = Encoding.Unicode.GetString(pdoBuf).TrimEnd('\0').Trim();
+            if (String.IsNullOrWhiteSpace(pdo) || !pdo.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase)) { return; }
+
+            SafeRegistryHandle hMap;
+            IntPtr hklm = new IntPtr(unchecked((int)0x80000002));
+            if (RegOpenKeyExW(hklm, @"HARDWARE\RESOURCEMAP\PnP Manager\PnpManager", 0u, 0x20119u, out hMap) != 0 || hMap == null || hMap.IsInvalid) { return; }
+            using (hMap)
+            {
+                string[] suffixes = new string[] { ".Translated", ".Raw" };
+                for (int s = 0; s < suffixes.Length; s++)
+                {
+                    uint regType = 0u;
+                    uint dataSize = 0u;
+                    string valName = pdo + suffixes[s];
+                    if (RegQueryValueExW(hMap, valName, IntPtr.Zero, out regType, null, ref dataSize) != 0) { continue; }
+                    if (regType != REG_RESOURCE_LIST || dataSize < 4u || dataSize > 524288u) { continue; }
+                    byte[] rawData = new byte[dataSize];
+                    if (RegQueryValueExW(hMap, valName, IntPtr.Zero, out regType, rawData, ref dataSize) != 0 || regType != REG_RESOURCE_LIST) { continue; }
+                    bool anyMsg, anyLine;
+                    int irqCount;
+                    if (TryParseCmResourceListInterrupts(rawData, out anyMsg, out anyLine, out irqCount))
+                    {
+                        info.LiveIrqKnown = true;
+                        info.LiveIrqIsMessage = anyMsg;
+                        info.LiveIrqCount = irqCount;
+                        if (anyMsg)
+                        {
+                            string mode = info.SupportsMsiX ? "MSI-X" : (info.SupportsMsi ? "MSI" : "MSI/MSI-X");
+                            info.LiveIrqModeText = "LIVE: " + mode + " (" + irqCount.ToString() + ")";
+                        }
+                        else
+                        {
+                            info.LiveIrqModeText = "LIVE: Line (" + irqCount.ToString() + ")";
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        catch { }
+    }
 
     public static string ExtractInstanceId(string pnpOrRegistryPath)
     {
@@ -7083,11 +7194,34 @@ public static class DeviceTweakerPciMsiNative
                 info.MaxMessages = (int)Math.Min(2048u, BitConverter.ToUInt32(buf, 0));
             }
 
+            ProbeLiveIrqFromPnpResourceMap(devInst, info);
+
             if (info.Known)
             {
-                if (info.SupportsMsiX) { info.SummaryText = info.MaxMessages > 0 ? ("MSI-X (" + info.MaxMessages + ")") : "MSI-X"; }
-                else if (info.SupportsMsi) { info.SummaryText = info.MaxMessages > 0 ? ("MSI (" + info.MaxMessages + ")") : "MSI"; }
-                else if (info.SupportsLine) { info.SummaryText = "INTx ONLY"; }
+                if (info.LiveIrqKnown)
+                {
+                    if (info.LiveIrqIsMessage)
+                    {
+                        string mode = info.SupportsMsiX ? "MSI-X" : "MSI";
+                        info.SummaryText = info.MaxMessages > 0
+                            ? (mode + " LIVE (" + info.LiveIrqCount + "/" + info.MaxMessages + ")")
+                            : (mode + " LIVE (" + info.LiveIrqCount + ")");
+                    }
+                    else if (info.SupportsMsi || info.SupportsMsiX)
+                    {
+                        info.SummaryText = "LINE LIVE (MSI Cap)";
+                    }
+                    else
+                    {
+                        info.SummaryText = "INTx LIVE";
+                    }
+                }
+                else
+                {
+                    if (info.SupportsMsiX) { info.SummaryText = info.MaxMessages > 0 ? ("MSI-X (" + info.MaxMessages + ")") : "MSI-X"; }
+                    else if (info.SupportsMsi) { info.SummaryText = info.MaxMessages > 0 ? ("MSI (" + info.MaxMessages + ")") : "MSI"; }
+                    else if (info.SupportsLine) { info.SummaryText = "INTx ONLY"; }
+                }
             }
         }
         catch { }
@@ -14228,7 +14362,8 @@ public static class DeviceEditorBuilder
         if (row.MsiCapKnown && !String.IsNullOrEmpty(row.MsiCapSummary))
         {
             secondaryText = row.MsiCapSummary;
-            secondaryColor = row.MsiCapSupported ? ExovancePalette.Accent : ExovancePalette.Warning;
+            bool isLineWarning = row.MsiCapSummary.IndexOf("LINE LIVE", StringComparison.OrdinalIgnoreCase) >= 0;
+            secondaryColor = (row.MsiCapSupported && !isLineWarning) ? ExovancePalette.Accent : ExovancePalette.Warning;
         }
     }
 
@@ -16757,7 +16892,9 @@ public sealed class CpuAffinityGrid : Control
     public byte[] BuildCheckedBytes(int logicalCount)
     {
         int count = logicalCount < 1 ? 1 : logicalCount;
-        byte[] bytes = new byte[Math.Max(8, (count + 7) / 8)];
+        int rawLen = Math.Max(8, (count + 7) / 8);
+        int alignedLen = ((rawLen + 7) / 8) * 8;
+        byte[] bytes = new byte[alignedLen];
         int max = Math.Min(count, _checked == null ? 0 : _checked.Length);
         for (int i = 0; i < max; i++)
         {
@@ -19009,7 +19146,9 @@ public static class ReservedCpuSetsUiNative
         }
 
         int count = NormalizeLogicalCount(logicalCount);
-        byte[] bytes = new byte[Math.Max(8, (count + 7) / 8)];
+        int rawLen = Math.Max(8, (count + 7) / 8);
+        int alignedLen = ((rawLen + 7) / 8) * 8;
+        byte[] bytes = new byte[alignedLen];
         foreach (object cell in EnumerateObjects(cells))
         {
             int core = GetCellCoreIndex(cell);
@@ -19031,7 +19170,9 @@ public static class ReservedCpuSetsUiNative
     public static byte[] BuildReservedCpuSetsBytesFromCores(object cores, int logicalCount)
     {
         int count = NormalizeLogicalCount(logicalCount);
-        byte[] bytes = new byte[Math.Max(8, (count + 7) / 8)];
+        int rawLen = Math.Max(8, (count + 7) / 8);
+        int alignedLen = ((rawLen + 7) / 8) * 8;
+        byte[] bytes = new byte[alignedLen];
         foreach (object coreObj in EnumerateObjects(cores))
         {
             int core;
@@ -23975,7 +24116,7 @@ public static class DeviceTweakerDiscovery
     private static Dictionary<string, string> BuildUsbControllerOriginMap(DeviceDiscoveryModel model, List<UsbControllerAssociationRecord> pairs, Dictionary<string, UsbControllerBuild> controllerMap, List<string> logs)
     {
         Dictionary<string, string> originMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> cpuUsbDevIds = new HashSet<string>(new string[] { "5782", "5785", "5787", "57A5", "1138", "1135", "0B27", "15E9", "15EC", "15F0", "15B5", "15B6", "15C1", "15D4", "15DB" }, StringComparer.OrdinalIgnoreCase);
+        HashSet<string> cpuUsbDevIds = new HashSet<string>(new string[] { "5782", "5785", "5787", "57A5", "1138", "1135", "0B27", "15E9", "15EC", "15F0", "15B5", "15B6", "15B7", "15B8", "15C1", "15D4", "15DB", "149C", "148C", "1639", "15E0", "15E1" }, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string> ctrlKeyToInstId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (pairs != null)
         {
@@ -29049,6 +29190,11 @@ public sealed class HeaderSurface : Control
             using (GraphicsPath path = ExovanceVisuals.Round(box, 14))
             using (SolidBrush fill = new SolidBrush(ExovancePalette.Card))
             using (Pen pen = new Pen(ExovancePalette.Border)) { e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(pen, path); }
+            Rectangle accentBar = new Rectangle(34, 13, Math.Max(40, Width - 70), 3);
+            using (LinearGradientBrush grad = new LinearGradientBrush(accentBar, ExovancePalette.Accent, ExovancePalette.Violet, 0f))
+            {
+                e.Graphics.FillRectangle(grad, accentBar);
+            }
             using (Pen mark = new Pen(ExovancePalette.Accent, 4f)) {
                 mark.StartCap = LineCap.Round; mark.EndCap = LineCap.Round;
                 e.Graphics.DrawLine(mark, 43, 38, 59, 38);
@@ -29565,7 +29711,7 @@ public static class DeviceTweakerFormFactory
     public static Color[] CreateColorCache()
     {
         return new[] { ExovancePalette.Background, ExovancePalette.Text, ExovancePalette.Accent,
-            ExovancePalette.Text, ExovancePalette.Violet, Color.FromArgb(153, 255, 225),
+            ExovancePalette.Text, ExovancePalette.Violet, Color.FromArgb(125, 211, 252),
             ExovancePalette.Muted, ExovancePalette.Muted, ExovancePalette.Card,
             ExovancePalette.Border, ExovancePalette.Raised, ExovancePalette.Violet, ExovancePalette.Error };
     }
@@ -29581,12 +29727,12 @@ public static class DeviceTweakerFormFactory
             int maxWidth = Math.Max(640, workArea.Width - 24);
             int maxHeight = Math.Max(480, workArea.Height - 24);
             width = Math.Max(1, Math.Min(width, maxWidth));
-            form.Size = new Size(width, Math.Min(1000, maxHeight));
+            form.Size = new Size(width, Math.Min(1040, maxHeight));
             form.MaximumSize = new Size(maxWidth, maxHeight);
         }
         catch
         {
-            form.Size = new Size(width, 1000);
+            form.Size = new Size(width, 1040);
         }
         form.BackColor = ExovancePalette.Background;
         form.StartPosition = FormStartPosition.CenterScreen;
@@ -31801,7 +31947,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_device_tweaker_v2_20261209_usbcards'
+    $cacheKey = 'exovance_device_tweaker_v2_20261210_v23_obsidian'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -44490,7 +44636,7 @@ function Add-SmtSetOverlays {
     $TargetPanel.Add_Paint($paintHandler)
 }
 
-$cppcFormWidth = 1180
+$cppcFormWidth = 1240
 $__dtMainShell = [DeviceTweakerFormFactory]::CreateMainShell($cppcFormWidth, $script:fontCache11, $script:colBlack)
 $form = $__dtMainShell.Form
 $panel = $__dtMainShell.Panel
@@ -45133,7 +45279,7 @@ foreach ($_buttonText in $_buttonTexts) {
 }
 $_buttonMeasuredMinFormWidth = $_buttonMinTotalWidth + 110
 $_statusMinFormWidth = [Math]::Max([Math]::Max($_legacyStatusMinFormWidth, $_statusMeasuredMinFormWidth), $_buttonMeasuredMinFormWidth)
-$script:affFormWidth = [Math]::Max(1180, [Math]::Max($script:affGroupBoxWidth + 45, $_statusMinFormWidth))
+$script:affFormWidth = [Math]::Max(1240, [Math]::Max($script:affGroupBoxWidth + 45, $_statusMinFormWidth))
 function Limit-DeviceTweakerFormWidthToWorkingArea {
     param([Parameter(Mandatory=$true)][int]$Width, [System.Windows.Forms.Form]$Form)
     try {
@@ -48848,13 +48994,31 @@ function Get-ExovanceAutoAuditReport {
         & $addFinding 'OK' 'CPU / IRQ' 'No interrupt affinity collisions detected across pinned devices.' 'Clean per-core isolation.'
     }
 
-    # 4. MSI-Capable Off Check
+    # 4. MSI-Capable Off Check + Live Active IRQ Mode Check (HVCI-safe PnP ResourceMap)
     $msiOffDevs = if ($HealthSnapshot -and $HealthSnapshot.MsiOffCapable) { @($HealthSnapshot.MsiOffCapable) } else { @() }
     if ($msiOffDevs.Count -gt 0) {
         & $addFinding 'WARN' 'PCIe / MSI' ("$($msiOffDevs.Count) hardware MSI-capable device(s) have MSI disabled: " + (($msiOffDevs | Select-Object -First 3) -join ', ')) 'Enable MSI Mode on supported GPU, USB xHCI, NVMe, and NIC controllers to eliminate legacy IRQ sharing.'
     } else {
         & $addFinding 'OK' 'PCIe / MSI' 'All detected MSI-capable devices have MSI Mode enabled.' 'No action needed.'
     }
+    try {
+        if ('DeviceTweakerPciMsiNative' -as [type]) {
+            $liveLineDevs = [System.Collections.Generic.List[string]]::new()
+            foreach ($d in $allDevs) {
+                $rp = if ($d.PSObject.Properties['ConfigPath'] -and -not [string]::IsNullOrWhiteSpace([string]$d.ConfigPath)) { [string]$d.ConfigPath }
+                      elseif ($d.PSObject.Properties['RegistryPath']) { [string]$d.RegistryPath } else { '' }
+                if ([string]::IsNullOrWhiteSpace($rp)) { continue }
+                $mi = [DeviceTweakerPciMsiNative]::QueryByPath($rp)
+                if ($null -ne $mi -and $mi.Known -and ($mi.SupportsMsi -or $mi.SupportsMsiX) -and $mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) {
+                    $dn = if ($d.PSObject.Properties['DisplayName'] -and -not [string]::IsNullOrWhiteSpace([string]$d.DisplayName)) { [string]$d.DisplayName } else { [string]$d.Category }
+                    [void]$liveLineDevs.Add($dn)
+                }
+            }
+            if ($liveLineDevs.Count -gt 0) {
+                & $addFinding 'WARN' 'Live IRQ' ("$($liveLineDevs.Count) MSI-capable device(s) are currently running in legacy Line (INTx) mode: " + (($liveLineDevs | Select-Object -First 3) -join ', ')) 'Reboot Windows after enabling MSI Mode, or check if the device driver ignores MSISupported.'
+            }
+        }
+    } catch { }
 
     # 5. USB Topology & Physical Port Checks
     $maxMouseHz = 0.0
@@ -49265,6 +49429,64 @@ function Show-ExovanceAutoAuditDialog {
     if ($wantsRefresh) { Show-ExovanceAutoAuditDialog -Owner $Owner }
 }
 
+function Get-ExovanceSettingsPath {
+    $base = if (-not [string]::IsNullOrWhiteSpace([string]$env:LOCALAPPDATA)) { [string]$env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
+    return (Join-Path (Join-Path $base 'ExovanceDeviceTweakerV2') 'settings.json')
+}
+
+function Get-ExovanceUiLanguage {
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:ExovanceUiLang)) { return [string]$script:ExovanceUiLang }
+    $lang = 'EN'
+    try {
+        $p = Get-ExovanceSettingsPath
+        if (Test-Path -LiteralPath $p) {
+            $obj = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($obj -and ($obj.Language -eq 'RU' -or $obj.Language -eq 'EN')) { $lang = [string]$obj.Language }
+        }
+    } catch { }
+    $script:ExovanceUiLang = $lang
+    return $lang
+}
+
+function Set-ExovanceUiLanguage {
+    param([ValidateSet('EN','RU')][string]$Language)
+    $script:ExovanceUiLang = $Language
+    try {
+        $p = Get-ExovanceSettingsPath
+        $dir = Split-Path -Parent $p
+        if (-not (Test-Path -LiteralPath $dir)) { [void][System.IO.Directory]::CreateDirectory($dir) }
+        [System.IO.File]::WriteAllText($p, (@{ Language = $Language } | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+    } catch { }
+
+    $isRu = ($Language -eq 'RU')
+    try {
+        if ($btnApply)     { $btnApply.Text     = if ($isRu) { 'ПРИМЕНИТЬ' }       else { 'APPLY' } }
+        if ($btnAutoOpt)   { $btnAutoOpt.Text   = if ($isRu) { 'АВТООПТИМИЗАЦИЯ' } else { 'AUTO OPTIMIZATION' } }
+        if ($btnSecretOpt) { $btnSecretOpt.Text = if ($isRu) { 'АЛЬТЕРНАТИВА' }    else { 'ALTERNATE PLAN' } }
+        if ($btnBackup)    { $btnBackup.Text    = if ($isRu) { 'БЭКАП' }           else { 'BACKUP' } }
+        if ($btnReset)     { $btnReset.Text     = if ($isRu) { 'СБРОС' }           else { 'RESET' } }
+
+        if ($script:btnCoreMap)     { $script:btnCoreMap.Text     = if ($isRu) { 'КАРТА ЯДЕР' }   else { 'CORE MAP' } }
+        if ($script:btnUsbMap)      { $script:btnUsbMap.Text      = if ($isRu) { 'USB ПОРТЫ' }    else { 'USB MAP' } }
+        if ($script:btnPollingTest) { $script:btnPollingTest.Text = if ($isRu) { 'ТЕСТ ГЕРЦОВКИ' } else { 'POLLING TEST' } }
+        if ($script:btnAutoAudit)   { $script:btnAutoAudit.Text   = if ($isRu) { 'АВТО-АУДИТ' }   else { 'AUTO AUDIT' } }
+        if ($script:btnLangToggle)  { $script:btnLangToggle.Text  = if ($isRu) { 'ЯЗЫК: RU' }     else { 'LANG: EN' } }
+
+        if ($script:ExovanceFilterButtons) {
+            $catMap = @{ 'All' = @('All','Все'); 'GPU' = @('GPU','GPU'); 'USB' = @('USB','USB'); 'Network' = @('Network','Сеть'); 'Audio' = @('Audio','Звук'); 'Storage' = @('Storage','Диски') }
+            foreach ($k in $catMap.Keys) {
+                if ($script:ExovanceFilterButtons.ContainsKey($k) -and $script:ExovanceFilterButtons[$k]) {
+                    $script:ExovanceFilterButtons[$k].Text = if ($isRu) { $catMap[$k][1] } else { $catMap[$k][0] }
+                    $script:ExovanceFilterButtons[$k].Invalidate()
+                }
+            }
+        }
+        if ($script:deviceToolbarPanel -and -not $script:deviceToolbarPanel.IsDisposed) {
+            $script:deviceToolbarPanel.Invalidate($true)
+        }
+    } catch { }
+}
+
 function Build-ExovanceDeviceToolbar {
     param([System.Windows.Forms.Control]$Parent, [int]$Top, [int]$Width)
     $f = $script:fontCache9
@@ -49383,7 +49605,8 @@ function Build-ExovanceDeviceToolbar {
         @{ Key = 'CoreMap'; Label = 'CORE MAP';     Primary = $false },
         @{ Key = 'UsbMap';  Label = 'USB MAP';      Primary = $false },
         @{ Key = 'Polling'; Label = 'POLLING TEST'; Primary = $false },
-        @{ Key = 'Audit';   Label = 'AUTO AUDIT';   Primary = $true  }
+        @{ Key = 'Audit';   Label = 'AUTO AUDIT';   Primary = $true  },
+        @{ Key = 'Lang';    Label = 'LANG: EN';     Primary = $false }
     )
     foreach ($ts in $toolSpecs) {
         $tb = [ExovanceActionButton]::new()
@@ -49391,13 +49614,21 @@ function Build-ExovanceDeviceToolbar {
         $tb.Primary = [bool]$ts.Primary
         $tb.Font = $f
         $sz = [System.Windows.Forms.TextRenderer]::MeasureText($ts.Label, $f, $maxSz, $flags)
-        $tw = [Math]::Max(104, $sz.Width + 28)
+        $tw = if ($ts.Key -eq 'Lang') { [Math]::Max(96, $sz.Width + 24) } else { [Math]::Max(114, $sz.Width + 32) }
         $tb.SetBounds($tx, $row3Y, $tw, $btnH)
         switch ($ts.Key) {
             'CoreMap' { $tb.Add_Click({ Show-ExovanceCoreMapDialog -Owner ($this.FindForm()) }); $script:btnCoreMap = $tb }
             'UsbMap'  { $tb.Add_Click({ Show-ExovanceUsbMapDialog -Owner ($this.FindForm()) }); $script:btnUsbMap = $tb }
             'Polling' { $tb.Add_Click({ Show-ExovancePollingTestDialog -Owner ($this.FindForm()) }); $script:btnPollingTest = $tb }
             'Audit'   { $tb.Add_Click({ Show-ExovanceAutoAuditDialog -Owner ($this.FindForm()) }); $script:btnAutoAudit = $tb }
+            'Lang'    {
+                $tb.Add_Click({
+                    $cur = Get-ExovanceUiLanguage
+                    $nxt = if ($cur -eq 'RU') { 'EN' } else { 'RU' }
+                    Set-ExovanceUiLanguage -Language $nxt
+                })
+                $script:btnLangToggle = $tb
+            }
         }
         $bar.Controls.Add($tb)
         $tx += $tw + 8
@@ -49425,6 +49656,8 @@ function Build-ExovanceDeviceToolbar {
     $Parent.Controls.Add($bar)
     $script:deviceToolbarPanel = $bar
     Update-ExovanceToolbarRow1Layout
+    $savedLang = Get-ExovanceUiLanguage
+    if ($savedLang -eq 'RU') { Set-ExovanceUiLanguage -Language 'RU' }
     return $bar
 }
 

@@ -608,6 +608,30 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             Assert-True ($rf.Text -like '*Polling Rate*') 'Polling form title missing.'
         } finally { $rf.Dispose() }
     }
+    Test-Case 'Live CM_RESOURCE_LIST parser distinguishes MSI/MSI-X vs Line INTx and rejects truncated buffers' {
+        # Build synthetic CM_RESOURCE_LIST: 1 full descriptor, 1 partial interrupt descriptor (Type=2)
+        $msgBuf = [byte[]]::new(4 + 16 + 20)
+        $msgBuf[0] = 1 # FullCount = 1
+        $msgBuf[4 + 12] = 1 # PartialCount = 1
+        $msgBuf[20 + 0] = 2 # CmResourceTypeInterrupt
+        $msgBuf[20 + 2] = 2 # CM_RESOURCE_INTERRUPT_MESSAGE (0x02)
+        $anyMsg = $false; $anyLine = $false; $cnt = 0
+        $okMsg = [DeviceTweakerPciMsiNative]::TryParseCmResourceListInterrupts($msgBuf, [ref]$anyMsg, [ref]$anyLine, [ref]$cnt)
+        Assert-True ($okMsg -and $anyMsg -and (-not $anyLine) -and $cnt -eq 1) 'MSI/MSI-X CM_RESOURCE_LIST parsing failed.'
+        $lineBuf = [byte[]]$msgBuf.Clone()
+        $lineBuf[20 + 2] = 0 # Level-triggered Line INTx
+        $okLine = [DeviceTweakerPciMsiNative]::TryParseCmResourceListInterrupts($lineBuf, [ref]$anyMsg, [ref]$anyLine, [ref]$cnt)
+        Assert-True ($okLine -and (-not $anyMsg) -and $anyLine -and $cnt -eq 1) 'Line INTx CM_RESOURCE_LIST parsing failed.'
+        $badBuf = [byte[]]@(1,0,0,0, 0,0,0,0)
+        $okBad = [DeviceTweakerPciMsiNative]::TryParseCmResourceListInterrupts($badBuf, [ref]$anyMsg, [ref]$anyLine, [ref]$cnt)
+        Assert-True (-not $okBad) 'Truncated CM_RESOURCE_LIST must fail safely.'
+    }
+    Test-Case 'ReservedCpuSets byte builder enforces 8-byte alignment and short masks decode cleanly' {
+        $b16 = [ReservedCpuSetsUiNative]::BuildReservedCpuSetsBytesFromCores(@(12,13), 16)
+        Assert-True ($b16.Length -eq 8 -and ($b16.Length % 8) -eq 0) "Expected 8-byte aligned ReservedCpuSets, got $($b16.Length)."
+        $b72 = [ReservedCpuSetsUiNative]::BuildReservedCpuSetsBytesFromCores(@(64), 72)
+        Assert-True ($b72.Length -eq 16 -and ($b72.Length % 8) -eq 0) "Expected 16-byte aligned ReservedCpuSets for >64 CPUs, got $($b72.Length)."
+    }
 } else {
     Test-Case 'check mode rejects Linux before starting native UI or applying settings' {
         $engine=(Get-Process -Id $PID).Path

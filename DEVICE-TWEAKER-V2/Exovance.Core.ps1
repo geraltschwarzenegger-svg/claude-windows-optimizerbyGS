@@ -225,11 +225,11 @@ function Set-ExovanceUiFeedback {
     $script:ExovanceUiMessage = $Text
     if ($null -ne $script:ExovanceFeedbackItem) {
         $color = switch ($State) {
-            'Changed' { [System.Drawing.Color]::FromArgb(255,200,113) }
-            'Working' { [System.Drawing.Color]::FromArgb(166,150,255) }
-            'Applied' { [System.Drawing.Color]::FromArgb(83,235,195) }
-            'Error' { [System.Drawing.Color]::FromArgb(255,126,145) }
-            default { [System.Drawing.Color]::FromArgb(154,173,194) }
+            'Changed' { [System.Drawing.Color]::FromArgb(251,191,36) }
+            'Working' { [System.Drawing.Color]::FromArgb(167,139,250) }
+            'Applied' { [System.Drawing.Color]::FromArgb(56,189,248) }
+            'Error' { [System.Drawing.Color]::FromArgb(251,113,133) }
+            default { [System.Drawing.Color]::FromArgb(148,163,184) }
         }
         $script:ExovanceFeedbackItem.Text = $Text
         $script:ExovanceFeedbackItem.ForeColor = $color
