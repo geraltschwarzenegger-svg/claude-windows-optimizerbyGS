@@ -740,5 +740,20 @@ Test-Case 'Get-ExovanceAutoAuditReport is read-only and detects Core 0, E-core 8
         Assert-True ($rc1.RecommendedCores -eq 'Auto (Windows)') "Single-core CPU must recommend Auto (Windows), got $($rc1.RecommendedCores)"
     }
 }
+Test-Case 'Hybrid Intel E-core offload never unrolls ArrayList via if-assignment before Remove()' {
+    Assert-True (-not $source.Contains('$pool = if ($ringEPool.Count -gt 0)')) 'Pipeline-unrolled ArrayList bug reappeared in Auto Optimization!'
+    Assert-True ($source.Contains('[void]$ringEPool.Remove([int]$ecore)') -and $source.Contains('[void]$lpEPool.Remove([int]$ecore)')) 'Direct RingE/LpE ArrayList.Remove() calls missing.'
+    $ringTest = [System.Collections.ArrayList]::new()
+    [void]$ringTest.Add(12); [void]$ringTest.Add(13)
+    $lpTest = [System.Collections.ArrayList]::new()
+    [void]$lpTest.Add(14)
+    $picked = @()
+    foreach ($n in 1..4) {
+        if ($ringTest.Count -gt 0) { $e = [int]$ringTest[0]; [void]$ringTest.Remove($e); $picked += $e }
+        elseif ($lpTest.Count -gt 0) { $e = [int]$lpTest[0]; [void]$lpTest.Remove($e); $picked += $e }
+        else { break }
+    }
+    Assert-True (($picked -join ',') -eq '12,13,14') "Hybrid E-core pool drain mismatch: $($picked -join ',')"
+}
 Write-Host ('Exovance checks: {0} passed. No hardware settings were applied.' -f $script:Passed)
 exit 0

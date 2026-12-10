@@ -52132,14 +52132,21 @@ $btnAutoOpt.Add_Click({
                 }
 
                 foreach ($slot in $ecoreOffloadOrder) {
-                    $pool = if ($ringEPool.Count -gt 0) { $ringEPool } elseif ($lpEPool.Count -gt 0) { $lpEPool } else { $null }
-                    if ($null -eq $pool -or $pool.Count -le 0) { break }
-                    $ecore = if ($script:cppcEnabled) { Get-BestCoreByCPPC @($pool) } else { [int]$pool[0] }
-                    if ($null -eq $ecore) { break }
-                    $plan[$slot.Device] = @([int]$ecore)
-                    [void]$pool.Remove([int]$ecore)
-                    $tierName = if ([object]::ReferenceEquals($pool, $ringEPool)) { 'RingE' } else { 'LpE' }
-                    AutoLog "[Plan][$tierName] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
+                    if ($ringEPool.Count -gt 0) {
+                        $ecore = if ($script:cppcEnabled) { Get-BestCoreByCPPC @($ringEPool) } else { [int]$ringEPool[0] }
+                        if ($null -eq $ecore) { break }
+                        $plan[$slot.Device] = @([int]$ecore)
+                        [void]$ringEPool.Remove([int]$ecore)
+                        AutoLog "[Plan][RingE] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
+                    } elseif ($lpEPool.Count -gt 0) {
+                        $ecore = if ($script:cppcEnabled) { Get-BestCoreByCPPC @($lpEPool) } else { [int]$lpEPool[0] }
+                        if ($null -eq $ecore) { break }
+                        $plan[$slot.Device] = @([int]$ecore)
+                        [void]$lpEPool.Remove([int]$ecore)
+                        AutoLog "[Plan][LpE] $($slot.Role) '$($slot.Device.DisplayName)' -> E-core $ecore" 'DarkGray'
+                    } else {
+                        break
+                    }
                 }
             }
 
@@ -52191,7 +52198,7 @@ $btnAutoOpt.Add_Click({
             # Fallback for interleaved P+E topologies (e.g. Intel Core Ultra Arrow Lake or BIOS-disabled cores) where P-core IDs are non-contiguous
             if ($adjacentPairs.Count -eq 0 -and $sortedUnits.Count -ge 2) {
                 $nonC0Sorted = @($sortedUnits | Where-Object { -not (@($_.Cores) -contains 0) })
-                $pairPool = if ($nonC0Sorted.Count -ge 2) { $nonC0Sorted } else { $sortedUnits }
+                $pairPool = @(if ($nonC0Sorted.Count -ge 2) { $nonC0Sorted } else { $sortedUnits })
                 for ($i = 0; $i -lt $pairPool.Count - 1; $i++) {
                     $u1 = $pairPool[$i]
                     $u2 = $pairPool[$i + 1]
@@ -52240,7 +52247,7 @@ $btnAutoOpt.Add_Click({
             # Hard Core 0 avoidance: prefer all non-Core-0 physical units first; keep Core 0 only as absolute last resort for Audio/Other
             $nonCore0Remaining = @($remainingUnits | Where-Object { -not (@($_.Cores) -contains 0) })
             $core0Remaining    = @($remainingUnits | Where-Object { (@($_.Cores) -contains 0) })
-            $workingRemaining  = if ($nonCore0Remaining.Count -gt 0) { $nonCore0Remaining } else { $remainingUnits }
+            $workingRemaining  = @(if ($nonCore0Remaining.Count -gt 0) { $nonCore0Remaining } else { $remainingUnits })
 
             $audioDevicesToPlan = [System.Collections.ArrayList]::new()
             foreach ($slot in $audioSlots) { [void]$audioDevicesToPlan.Add($slot) }
