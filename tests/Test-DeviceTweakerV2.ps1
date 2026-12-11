@@ -755,5 +755,20 @@ Test-Case 'Hybrid Intel E-core offload never unrolls ArrayList via if-assignment
     }
     Assert-True (($picked -join ',') -eq '12,13,14') "Hybrid E-core pool drain mismatch: $($picked -join ',')"
 }
+Test-Case 'Reset to Windows defaults uses valid Remove-DeviceTweakerRegistryValue and dual-GPU separates secondary iGPU' {
+    Assert-True (-not $source.Contains('Remove-ExovanceRegistryValue')) 'Non-existent Remove-ExovanceRegistryValue call remains in script!'
+    foreach ($fnName in @('Test-ExovanceIntegratedGpu','Test-ExovanceSecondaryIntegratedGpu','Get-ExovanceRecommendedPriority')) {
+        $fnAst = $app.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
+        Assert-True ($null -ne $fnAst) "Missing function $fnName"
+        . ([scriptblock]::Create($fnAst.Extent.Text))
+    }
+    $rtx  = [pscustomobject]@{ Category = 'PCI'; Role = 'GPU'; DisplayName = 'GPU - NVIDIA GeForce RTX 4050 Laptop GPU' }
+    $igpu = [pscustomobject]@{ Category = 'PCI'; Role = 'GPU'; DisplayName = 'GPU - Intel(R) UHD Graphics' }
+    Assert-True (-not (Test-ExovanceSecondaryIntegratedGpu -Device $rtx -AllGpus @($rtx, $igpu))) 'Discrete RTX wrongly classified as secondary iGPU.'
+    Assert-True (Test-ExovanceSecondaryIntegratedGpu -Device $igpu -AllGpus @($rtx, $igpu)) 'Intel UHD alongside RTX must be classified as secondary iGPU.'
+    Assert-True (-not (Test-ExovanceSecondaryIntegratedGpu -Device $igpu -AllGpus @($igpu))) 'Sole iGPU on single-GPU system must stay primary.'
+    Assert-True ((Get-ExovanceRecommendedPriority -Device $rtx -AllGpus @($rtx, $igpu)) -eq 3) 'Discrete GPU priority should be High (3).'
+    Assert-True ((Get-ExovanceRecommendedPriority -Device $igpu -AllGpus @($rtx, $igpu)) -eq 2) 'Secondary iGPU priority should be Normal (2).'
+}
 Write-Host ('Exovance checks: {0} passed. No hardware settings were applied.' -f $script:Passed)
 exit 0

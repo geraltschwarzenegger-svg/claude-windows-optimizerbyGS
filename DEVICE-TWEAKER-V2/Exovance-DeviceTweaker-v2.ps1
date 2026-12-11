@@ -39695,10 +39695,35 @@ function Test-ExovanceProtectedPciAudio {
     return $false
 }
 
-function Get-ExovanceRecommendedPriority {
+function Test-ExovanceIntegratedGpu {
     param($Device)
+    if ($null -eq $Device -or $Device.Category -ne 'PCI' -or $Device.Role -ne 'GPU') { return $false }
+    $dn = if ($Device.PSObject.Properties['DisplayName']) { [string]$Device.DisplayName } else { '' }
+    if ($dn -match '(?i)\b(RTX|GTX|Radeon\s+RX|Radeon\s+Pro|Quadro|Tesla|Titan|Intel.*Arc)\b') { return $false }
+    if ($dn -match '(?i)\b(UHD\s+Graphics|HD\s+Graphics|Iris|Intel\(R\)\s+Graphics|Radeon\(TM\)\s+Graphics|Vega\s+\d+\s+Graphics|Microsoft\s+Basic)\b') { return $true }
+    return $false
+}
+
+function Test-ExovanceSecondaryIntegratedGpu {
+    param($Device, [object[]]$AllGpus = @())
+    if ($null -eq $Device -or @($AllGpus).Count -le 1) { return $false }
+    if (-not (Test-ExovanceIntegratedGpu -Device $Device)) { return $false }
+    foreach ($g in @($AllGpus)) {
+        if ($null -ne $g -and (-not [object]::ReferenceEquals($g, $Device)) -and (-not (Test-ExovanceIntegratedGpu -Device $g))) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-ExovanceRecommendedPriority {
+    param($Device, [object[]]$AllGpus = @())
     if ($null -eq $Device) { return 2 }
-    if ($Device.Category -eq 'PCI' -and $Device.Role -eq 'GPU') { return 3 }
+    if ($Device.Category -eq 'PCI' -and $Device.Role -eq 'GPU') {
+        $gpuPool = if (@($AllGpus).Count -gt 0) { @($AllGpus) } elseif ($null -ne $deviceList) { @($deviceList | Where-Object { $null -ne $_ -and $_.Category -eq 'PCI' -and $_.Role -eq 'GPU' }) } else { @() }
+        if ($gpuPool.Count -gt 1 -and (Get-Command Test-ExovanceSecondaryIntegratedGpu -ErrorAction SilentlyContinue) -and (Test-ExovanceSecondaryIntegratedGpu -Device $Device -AllGpus $gpuPool)) { return 2 }
+        return 3
+    }
     if ($Device.Category -eq 'USB') {
         $roles = Get-AutoOptRoles $Device
         if (($roles -contains 'Mouse') -or ($roles -contains 'Controller')) { return 3 }
@@ -46251,7 +46276,7 @@ function Invoke-ExovanceResetToWindowsDefaults {
         Remove-DeviceTweakerRegistryValue -RegistryPath $msiPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePriority' | Out-Null
         if ($isNdisDev -and -not [string]::IsNullOrWhiteSpace([string]$dev.RegistryPath)) {
             foreach ($rk in $rssDefaultResetKeys) {
-                Remove-ExovanceRegistryValue -RegistryPath $dev.RegistryPath -Name $rk | Out-Null
+                Remove-DeviceTweakerRegistryValue -RegistryPath $dev.RegistryPath -ValueName $rk | Out-Null
             }
         }
     }
@@ -52407,7 +52432,10 @@ $btnAutoOpt.Add_Click({
                 $autoPreviewChanges = [System.Collections.Generic.List[object]]::new()
                 $autoPreviewWarnings = [System.Collections.Generic.List[string]]::new()
                 foreach ($gpu in @($gpus)) {
-                    $afterText = if ($gpuCoreAssignment.Count -ge 2) {
+                    $isSecIgpu = Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)
+                    $afterText = if ($isSecIgpu) {
+                        'MachineDefault (secondary iGPU - avoids discrete GPU collision), MSI=On (preserve limit), Pri=Normal'
+                    } elseif ($gpuCoreAssignment.Count -ge 2) {
                         "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI=On (preserve limit), Pri=High"
                     } else { 'No adjacent GPU pair found (unchanged)' }
                     $autoPreviewChanges.Add([pscustomobject]@{
@@ -52446,7 +52474,11 @@ $btnAutoOpt.Add_Click({
             }
 
             foreach ($gpu in $gpus) {
-                if ($gpuCoreAssignment.Count -ge 2) {
+                if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)) {
+                    AutoLog "[Exec][GPU] Secondary iGPU '$($gpu.DisplayName)' -> MachineDefault (avoids collision with discrete GPU)" 'DarkGray'
+                    [void](Clear-DeviceAffinity $gpu.RegistryPath)
+                    $assignedMap[$gpu] = @()
+                } elseif ($gpuCoreAssignment.Count -ge 2) {
                     $assignedMap[$gpu] = $gpuCoreAssignment
                     $maskInt = [uint64]0
                     foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
@@ -53654,7 +53686,10 @@ $btnSecretOpt.Add_Click({
                 $secPreviewChanges = [System.Collections.Generic.List[object]]::new()
                 $secPreviewWarnings = [System.Collections.Generic.List[string]]::new()
                 foreach ($gpu in @($gpus)) {
-                    $afterText = if ($gpuCoreAssignment.Count -ge 2) {
+                    $isSecIgpu = Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)
+                    $afterText = if ($isSecIgpu) {
+                        'MachineDefault (secondary iGPU - avoids discrete GPU collision), MSI=On (preserve limit), Pri=Normal'
+                    } elseif ($gpuCoreAssignment.Count -ge 2) {
                         "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI=On (preserve limit), Pri=High"
                     } else { 'No adjacent GPU pair found (cleared to Default)' }
                     $secPreviewChanges.Add([pscustomobject]@{
@@ -53747,6 +53782,11 @@ $btnSecretOpt.Add_Click({
             if (@($gpus).Count -gt 0) {
                 if ($gpuCoreAssignment.Count -ge 2) {
                     foreach ($gpu in @($gpus)) {
+                        if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)) {
+                            $assignedMap[$gpu] = @()
+                            [void](Clear-DeviceAffinity $gpu.RegistryPath)
+                            continue
+                        }
                         $assignedMap[$gpu] = $gpuCoreAssignment
                         $maskInt = [uint64]0
                         foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
