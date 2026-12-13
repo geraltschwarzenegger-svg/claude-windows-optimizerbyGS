@@ -33,6 +33,27 @@ function Get-ExovanceWritableDevices {
     }
 }
 
+# Only explicit, supported adapter/mode pairs enter either automatic plan.
+function Get-ExovanceAutoNetworkMode {
+    param($Device, [string]$Mode = 'KEEP')
+    if (-not (Test-ExovanceNetworkWritable $Device)) { return 'KEEP' }
+    if ($Device.Role -eq 'NDIS' -and $Mode -in @('RSS','IRQ','BOTH')) { return $Mode }
+    if ($Device.Role -eq 'NetAdapterCx' -and $Mode -in @('IRQ','BOTH')) { return 'IRQ' }
+    return 'KEEP'
+}
+
+function Get-ExovanceAutoPlanDevices {
+    param([System.Collections.IEnumerable]$Devices, [string]$Mode = 'KEEP')
+    foreach ($device in $Devices) {
+        if ($null -eq $device) { continue }
+        if ($device.Category -ne 'Network' -or (Get-ExovanceAutoNetworkMode $device $Mode) -ne 'KEEP') {
+            $device
+        } else {
+            Write-ExovanceLogEvent -Code NetworkKept -Stage Plan -DevicePath ([string]$device.ConfigPath) -Message ("$($device.DisplayName) — сетевые настройки сохранены без изменений ($Mode)")
+        }
+    }
+}
+
 function Resolve-ExovanceNdisMode {
     param([string]$DialogResult, [string]$SelectedMode)
     if ($DialogResult -eq 'OK' -and @('KEEP','RSS','IRQ','BOTH') -contains $SelectedMode) { return $SelectedMode.ToUpperInvariant() }

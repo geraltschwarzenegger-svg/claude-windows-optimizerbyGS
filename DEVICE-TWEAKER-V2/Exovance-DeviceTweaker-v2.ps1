@@ -1709,7 +1709,7 @@ function Enter-DeviceTweakerUiAction {
     $script:deviceTweakerBusy = $true
     $script:deviceTweakerBusyOwner = $Name
     Start-ExovanceLoggedAction -Name $Name
-    if($script:ExovanceLogSession){try{Update-ExovanceDeviceLogSnapshot -Devices $deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Phase Before}catch{Write-ExovanceLogEvent -Level Warning -Code SnapshotUnavailable -Stage Snapshot -Message ('Снимок до действия недоступен: '+$_.Exception.Message)}}
+    if($script:ExovanceLogSession){try{Update-ExovanceDeviceLogSnapshot -Devices $script:deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Phase Before}catch{Write-ExovanceLogEvent -Level Warning -Code SnapshotUnavailable -Stage Snapshot -Message ('Снимок до действия недоступен: '+$_.Exception.Message)}}
     $script:ExovanceEditorsWereEnabled = $null
     if ($null -ne $script:scrollInnerPanel) {
         $script:ExovanceEditorsWereEnabled = $script:scrollInnerPanel.Enabled
@@ -1798,7 +1798,7 @@ function Exit-DeviceTweakerUiAction {
         if ($null -ne $script:scrollInnerPanel -and $null -ne $script:ExovanceEditorsWereEnabled) { $script:scrollInnerPanel.Enabled = [bool]$script:ExovanceEditorsWereEnabled }
         if ($script:ExovanceUiState -eq 'Working') { Set-ExovanceUiFeedback -State Ready -Text 'Ready - no new changes applied' }
         if ($script:ExovanceLogSession -and $script:ExovanceLogSession.ActiveAction) {
-            try { Update-ExovanceDeviceLogSnapshot -Devices $deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Phase After } catch { Write-ExovanceLogEvent -Level Warning -Code SnapshotUnavailable -Stage Snapshot -Message ('Снимок после действия недоступен: '+$_.Exception.Message) }
+            try { Update-ExovanceDeviceLogSnapshot -Devices $script:deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Phase After } catch { Write-ExovanceLogEvent -Level Warning -Code SnapshotUnavailable -Stage Snapshot -Message ('Снимок после действия недоступен: '+$_.Exception.Message) }
             Complete-ExovanceLoggedAction -State $script:ExovanceUiState -Text $script:ExovanceUiMessage
         }
         $script:deviceTweakerBusy = $false
@@ -37975,8 +37975,8 @@ $script:SwitchRealHyperThreadStatus = $false
 $script:forceNDIS         = $false
 $script:forceNetAdapterCx = $false
 $script:CLINdisAffinityMode = $null
-$script:autoNdisAffinityMode = 'RSS'
-$script:secretNdisAffinityMode = 'RSS'
+$script:autoNdisAffinityMode = 'KEEP'
+$script:secretNdisAffinityMode = 'KEEP'
 
 $script:cachedCmdLineFlagValues = [System.Collections.Generic.Dictionary[string,bool]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $_rawCmdArgs = @([Environment]::GetCommandLineArgs())
@@ -38171,9 +38171,9 @@ if ($AutoOptimize -or $SecretOptimize) {
     if ($NicMsi -ieq 'yes')  { $script:CLINicMsi = $true }
 
     $cliNdisModeFlags = [System.Collections.Generic.List[string]]::new()
-    $cliModeRssRequested  = $PSBoundParameters.ContainsKey('rss')  -or (Test-DebugFlagArg 'rss')
-    $cliModeIrqRequested  = $PSBoundParameters.ContainsKey('irq')  -or (Test-DebugFlagArg 'irq')
-    $cliModeBothRequested = $PSBoundParameters.ContainsKey('both') -or (Test-DebugFlagArg 'both')
+    $cliModeRssRequested  = Resolve-ExovanceBoolFlag 'rss' ([bool]$rss) $false $PSBoundParameters
+    $cliModeIrqRequested  = Resolve-ExovanceBoolFlag 'irq' ([bool]$irq) $false $PSBoundParameters
+    $cliModeBothRequested = Resolve-ExovanceBoolFlag 'both' ([bool]$both) $false $PSBoundParameters
     if ($cliModeRssRequested)  { [void]$cliNdisModeFlags.Add('RSS') }
     if ($cliModeIrqRequested)  { [void]$cliNdisModeFlags.Add('IRQ') }
     if ($cliModeBothRequested) { [void]$cliNdisModeFlags.Add('BOTH') }
@@ -39554,14 +39554,14 @@ function Invoke-ExovanceSafeMsiAndPriority {
     param(
         $Device,
         [bool]$ApplyNdisMsi = $false,
-        [string]$NdisMode = 'RSS',
+        [string]$NdisMode = 'KEEP',
         [int[]]$AssignedCores = @()
     )
     if ($null -eq $Device) { return }
     $msiPath = if ($Device.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $Device } else { $Device.RegistryPath }
 
     if ($Device.Category -eq 'Network') {
-        if (-not (Test-ExovanceNetworkWritable $Device)) { return }
+        if ((Get-ExovanceAutoNetworkMode $Device $NdisMode) -eq 'KEEP') { return }
         if ($AssignedCores.Count -eq 0) { return }
         if ($ApplyNdisMsi -and (Test-ExovanceDeviceMsiCapable -Device $Device)) {
             if (Set-DeviceMSI $msiPath 1 "" -PreserveMessageLimit) { [void](Set-DevicePriority $msiPath 2) }
@@ -49788,7 +49788,7 @@ function Register-ExovanceTooltips {
             if ($c.ContainsKey('NumQueues') -and $c.NumQueues) { $tt.SetToolTip($c.NumQueues, 'NDIS Receive Side Scaling (RSS) hardware queue count (*NumRssQueues).') }
             if ($c.ContainsKey('NdisIrqToggle') -and $c.NdisIrqToggle) { $tt.SetToolTip($c.NdisIrqToggle, 'Switch between NDIS RSS base processor assignment and raw PCI IRQ Affinity Policy.') }
             if ($c.ContainsKey('CpuGrid') -and $c.CpuGrid) { $tt.SetToolTip($c.CpuGrid, 'Click or press Space to select logical CPUs. Press APPLY to write changes. Amber corner dot indicates ReservedCpuSet.') }
-            if ($c.ContainsKey('PowerSavingToggle') -and $c.PowerSavingToggle) { $tt.SetToolTip($c.PowerSavingToggle, 'Device Manager Power Management (MSPower_DeviceEnable). Disable on Desktop USB/NIC to prevent device sleep wake latency; press APPLY to save.') }
+            if ($c.ContainsKey('PowerSavingToggle') -and $c.PowerSavingToggle) { $tt.SetToolTip($c.PowerSavingToggle, 'Windows device power management (MSPower_DeviceEnable). This switch does not report Ethernet EEE, Green Ethernet or the current power state.') }
             if ($c.ContainsKey('MouseThrottleToggle') -and $c.MouseThrottleToggle) {
                 $tt.SetToolTip($c.MouseThrottleToggle, 'Windows 11 RawMouseThrottleDuration (HKCU). Limits raw mouse rate ONLY for background apps (Discord/browser/overlays) while keeping full 2K-8K Hz in the active game (CS2/Valorant). Press APPLY to save.')
                 if (-not [bool]$c._MouseThrottleLiveSyncWired) {
@@ -50683,6 +50683,7 @@ function Show-NdisAffinityModeDialog {
         [string]$Title,
         [string]$Prompt,
         [string]$InitialMode = 'KEEP',
+        [switch]$IrqOnly,
         [System.Windows.Forms.IWin32Window]$Owner = $null
     )
     $dialog = [System.Windows.Forms.Form]::new()
@@ -50703,20 +50704,27 @@ function Show-NdisAffinityModeDialog {
         $label.SetBounds(26, 22, 678, 52)
         $dialog.Controls.Add($label)
         $description = [System.Windows.Forms.Label]::new()
-        $description.Text = "Keep current: skip NDIS. RSS: one queue, keeps existing IRQ policy.`nIRQ Policy: pins raw PCI hardware interrupts via Affinity Policy.`nBoth: applies both RSS and IRQ Policy (driver-dependent)."
+        $description.Text = "Keep current skips all network settings, including MSI and priority.`nRSS requests one queue on NDIS only. IRQ Policy sets CPU affinity.`nBoth applies IRQ to all eligible NICs and RSS to NDIS only."
+        if ($IrqOnly) {
+            $description.Text = "Keep current skips all network settings, including MSI and priority.`nIRQ Policy assigns NetAdapterCx interrupts to a CPU. RSS stays unchanged."
+        }
         $description.ForeColor = [ExovancePalette]::Text
         $description.Font = $script:fontCache10
         $description.SetBounds(26, 82, 678, 92)
         $dialog.Controls.Add($description)
         $modes = @('KEEP','RSS','IRQ','BOTH')
         $captions = @('Keep current','RSS (1 queue)','IRQ Policy','Both (1 queue)')
+        if ($IrqOnly) {
+            $modes = @('KEEP','IRQ')
+            $captions = @('Keep current','IRQ Policy')
+        }
         for ($index = 0; $index -lt $modes.Count; $index++) {
             $button = [ExovanceActionButton]::new()
             $button.Text = $captions[$index]
             $button.Tag = $modes[$index]
             $button.Primary = ($modes[$index] -eq $InitialMode)
             $button.Font = $script:fontCache10
-            $button.SetBounds((26 + $index * 171), 192, 164, 48)
+            $button.SetBounds((26 + $index * (684 / $modes.Count)), 192, ((684 / $modes.Count) - 7), 48)
             $button.Add_Click({
                 $f = $this.FindForm()
                 $f.Tag = [string]$this.Tag
@@ -50764,32 +50772,32 @@ $btnAutoOpt.Add_Click({
         # Keep the complete list for backup/restore; writes use verified physical adapters only.
         $deviceList = @(Get-ExovanceWritableDevices -Devices $deviceList)
 
+        $showNdis = Test-ShouldShowNdisAffinityModeDialog $deviceList
+        $hasCx = @($deviceList | Where-Object { $_.Category -eq 'Network' -and $_.Role -eq 'NetAdapterCx' }).Count -gt 0
         $applyNdisMsi = $false
-        $ndisMsiResult = Show-DarkMessageBox `
-            -Message "Do you want to configure MSI settings for your network adapter?" `
-            -Title   "Auto-Optimization" `
-            -Buttons YesNoCancel `
-            -Icon    Question
-        if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
-        if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Yes) {
-            $applyNdisMsi = $true
+        if ($showNdis -or $hasCx -or ($script:CLIMode -and $script:CLINdisAffinityMode)) {
+            $ndisMsiResult = Show-DarkMessageBox `
+                -Message "Configure MSI and Normal priority on network adapters included in the plan? Keep current in the next step skips all network changes." `
+                -Title   "Auto-Optimization" `
+                -Buttons YesNoCancel `
+                -Icon    Question
+            if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
+            $applyNdisMsi = $ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Yes
         }
 
         $script:autoNdisAffinityMode = if ($script:CLIMode -and $script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'KEEP' }
-        if (Test-ShouldShowNdisAffinityModeDialog $deviceList) {
-            $ownerForm = $this.FindForm()
-            $script:autoNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Auto-Optimization - NDIS Affinity Mode' -Prompt 'How should affinity be set for the NDIS network adapter?' -InitialMode $script:autoNdisAffinityMode -Owner $ownerForm
+        if (-not $script:CLIMode -and ($showNdis -or $hasCx)) {
+            $script:autoNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Auto-Optimization - Network affinity' -Prompt 'How should this plan handle physical network adapters?' -InitialMode 'KEEP' -IrqOnly:(-not $showNdis) -Owner ($this.FindForm())
             if ([string]::IsNullOrWhiteSpace($script:autoNdisAffinityMode)) {
                 Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
                 return
             }
-        } elseif ($script:CLIMode -and $script:CLINdisAffinityMode) {
-            Write-Host "[CLI] Auto-Optimization NDIS affinity mode: $($script:autoNdisAffinityMode)" -ForegroundColor DarkGray
+        } elseif ($script:CLIMode) {
+            Write-Host "[CLI] Auto-Optimization network affinity mode: $($script:autoNdisAffinityMode)" -ForegroundColor DarkGray
         }
 
-        if ($script:autoNdisAffinityMode -eq 'KEEP') {
-            $deviceList = @($deviceList | Where-Object { $_.Category -ne 'Network' -or $_.Role -ne 'NDIS' })
-        } elseif ($script:autoNdisAffinityMode -in @('RSS','BOTH')) {
+        $deviceList = @(Get-ExovanceAutoPlanDevices -Devices $deviceList -Mode $script:autoNdisAffinityMode)
+        if ($script:autoNdisAffinityMode -in @('RSS','BOTH')) {
             foreach ($nic in $deviceList) {
                 if ($nic.Category -eq 'Network' -and $nic.Role -eq 'NDIS') { Assert-ExovanceRssProfile $nic.RegistryPath }
             }
@@ -51321,7 +51329,7 @@ $btnAutoOpt.Add_Click({
                     $targetDesc = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
                         "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI if supported (keep limit), Pri=High"
                     } elseif ($dev.Category -eq 'Network') {
-                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($($script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
+                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($(Get-ExovanceAutoNetworkMode $dev $script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
                         "CCD$($ccdSelection.DeviceCCD) audio core (MSI/Pri untouched for stability)"
                     } else {
@@ -51831,7 +51839,7 @@ $btnAutoOpt.Add_Click({
                     $cText = if ($cs.Count -gt 0) { "CPU $($cs -join ',')" } else { '(none)' }
                     $tierTag = if ($cs.Count -gt 0 -and ($eCoreIndices -contains [int]$cs[0])) { ' [E-core]' } else { ' [P-core]' }
                     $extra = if ($d.Category -eq 'Network') {
-                        " ($($script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
+                        " ($(Get-ExovanceAutoNetworkMode $d $script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $d) {
                         ' (MSI/Pri untouched for stability)'
                     } else {
@@ -52270,32 +52278,32 @@ $btnSecretOpt.Add_Click({
         # Keep the complete list for backup/restore; writes use verified physical adapters only.
         $deviceList = @(Get-ExovanceWritableDevices -Devices $deviceList)
 
+        $showNdis = Test-ShouldShowNdisAffinityModeDialog $deviceList
+        $hasCx = @($deviceList | Where-Object { $_.Category -eq 'Network' -and $_.Role -eq 'NetAdapterCx' }).Count -gt 0
         $applyNdisMsi = $false
-        $ndisMsiResult = Show-DarkMessageBox `
-            -Message "Do you want to configure MSI settings for your network adapter?" `
-            -Title   "Alternate Plan" `
-            -Buttons YesNoCancel `
-            -Icon    Question
-        if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
-        if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Yes) {
-            $applyNdisMsi = $true
+        if ($showNdis -or $hasCx -or ($script:CLIMode -and $script:CLINdisAffinityMode)) {
+            $ndisMsiResult = Show-DarkMessageBox `
+                -Message "Configure MSI and Normal priority on network adapters included in the plan? Keep current in the next step skips all network changes." `
+                -Title   "Alternate Plan" `
+                -Buttons YesNoCancel `
+                -Icon    Question
+            if ($ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Cancel) { return }
+            $applyNdisMsi = $ndisMsiResult -eq [System.Windows.Forms.DialogResult]::Yes
         }
 
         $script:secretNdisAffinityMode = if ($script:CLIMode -and $script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'KEEP' }
-        if (Test-ShouldShowNdisAffinityModeDialog $deviceList) {
-            $ownerForm = $this.FindForm()
-            $script:secretNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Alternate Plan - NDIS Affinity Mode' -Prompt 'How should affinity be set for the NDIS network adapter?' -InitialMode $script:secretNdisAffinityMode -Owner $ownerForm
+        if (-not $script:CLIMode -and ($showNdis -or $hasCx)) {
+            $script:secretNdisAffinityMode = Show-NdisAffinityModeDialog -Title 'Alternate Plan - Network affinity' -Prompt 'How should this plan handle physical network adapters?' -InitialMode 'KEEP' -IrqOnly:(-not $showNdis) -Owner ($this.FindForm())
             if ([string]::IsNullOrWhiteSpace($script:secretNdisAffinityMode)) {
                 Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
                 return
             }
-        } elseif ($script:CLIMode -and $script:CLINdisAffinityMode) {
-            Write-Host "[CLI] Alternate Plan NDIS affinity mode: $($script:secretNdisAffinityMode)" -ForegroundColor DarkGray
+        } elseif ($script:CLIMode) {
+            Write-Host "[CLI] Alternate Plan network affinity mode: $($script:secretNdisAffinityMode)" -ForegroundColor DarkGray
         }
 
-        if ($script:secretNdisAffinityMode -eq 'KEEP') {
-            $deviceList = @($deviceList | Where-Object { $_.Category -ne 'Network' -or $_.Role -ne 'NDIS' })
-        } elseif ($script:secretNdisAffinityMode -in @('RSS','BOTH')) {
+        $deviceList = @(Get-ExovanceAutoPlanDevices -Devices $deviceList -Mode $script:secretNdisAffinityMode)
+        if ($script:secretNdisAffinityMode -in @('RSS','BOTH')) {
             foreach ($nic in $deviceList) {
                 if ($nic.Category -eq 'Network' -and $nic.Role -eq 'NDIS') { Assert-ExovanceRssProfile $nic.RegistryPath }
             }
@@ -52846,7 +52854,7 @@ $btnSecretOpt.Add_Click({
                     $afterStr = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
                         "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI if supported (keep limit), Pri=High"
                     } elseif ($dev.Category -eq 'Network') {
-                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($($script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
+                        "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($(Get-ExovanceAutoNetworkMode $dev $script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
                         "CCD$($ccdSelection.DeviceCCD) audio core (MSI/Pri untouched for stability)"
                     } else {
@@ -53093,7 +53101,7 @@ $btnSecretOpt.Add_Click({
                     $cText = if ($cs.Count -gt 0) { "CPU $($cs -join ',')" } else { '(none)' }
                     $tierTag = if ($cs.Count -gt 0 -and ($eCoreIndices -contains [int]$cs[0])) { ' [E-core]' } else { ' [P-core]' }
                     $extra = if ($d.Category -eq 'Network') {
-                        " ($($script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
+                        " ($(Get-ExovanceAutoNetworkMode $d $script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $d) {
                         ' (MSI/Pri untouched for stability)'
                     } else {

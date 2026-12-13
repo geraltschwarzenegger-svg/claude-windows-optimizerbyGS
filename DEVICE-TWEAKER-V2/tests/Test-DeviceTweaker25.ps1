@@ -161,6 +161,46 @@ Test-Case 'validated backups keep history and bind to exact device instance befo
         Assert-Throws {Assert-ExovanceBackup $loaded}
     } finally { Remove-Item -Recurse -Force -LiteralPath $dir }
 }
+Test-Case 'Auto and Alternate keep both driver families and skip virtual NICs in mixed plans' {
+    $cx=[pscustomobject]@{Category='Network';Role='NetAdapterCx';PNPID='PCI\VEN_10EC&DEV_8168\1'}
+    $ndis=[pscustomobject]@{Category='Network';Role='NDIS';PNPID='PCI\VEN_1234&DEV_5678\1'}
+    $vpn=[pscustomobject]@{Category='Network';Role='NDIS';PNPID='SWD\WINTUN\1'}
+    $unknown=[pscustomobject]@{Category='Network';Role='Other';PNPID='PCI\VEN_1234&DEV_5678\2'}
+    $gpu=[pscustomobject]@{Category='PCI';Role='GPU'}
+    $devices=@($gpu,$cx,$ndis,$vpn,$unknown)
+    foreach ($mode in @('KEEP','', 'unknown','RSS','IRQ','BOTH')) {
+        $targets=@(Get-ExovanceAutoPlanDevices -Devices $devices -Mode $mode)
+        $expected=switch ($mode) { 'RSS' {'GPU,NDIS'} 'IRQ' {'GPU,NetAdapterCx,NDIS'} 'BOTH' {'GPU,NetAdapterCx,NDIS'} default {'GPU'} }
+        Assert-True (($targets.Role -join ',') -eq $expected) "Unexpected devices for '$mode'."
+    }
+    Assert-True ((Get-ExovanceAutoNetworkMode $cx BOTH) -eq 'IRQ') 'NetAdapterCx advertised RSS.'
+    Assert-True (@(Get-ExovanceAutoPlanDevices @($cx,$vpn)).Count -eq 0) 'Default plan included a NIC.'
+    foreach ($modeName in @('autoNdisAffinityMode','secretNdisAffinityMode')) {
+        Assert-True ($source.Contains('Get-ExovanceAutoPlanDevices -Devices $deviceList -Mode $script:'+$modeName)) "Missing plan filter for $modeName."
+    }
+}
+Test-Case 'After snapshot includes read-only adapters even inside a filtered plan' {
+    $fn=$app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Exit-DeviceTweakerUiAction'},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    function Get-PhysicalCoreCount {8}
+    function Update-ExovanceDeviceLogSnapshot {param($Devices,$LogicalCount,$PhysicalCount,$Phase) $script:Captured=$Phase+' '+($Devices.Role -join ',')}
+    function Complete-ExovanceLoggedAction {param($State,$Text)}
+    $script:ExovanceLogSession=@{ActiveAction=$true}
+    $script:deviceList=@([pscustomobject]@{Role='GPU'},[pscustomobject]@{Role='NetAdapterCx'},[pscustomobject]@{Role='VPN'})
+    try {
+        $script:Captured=''
+        & { $deviceList=@($script:deviceList[0]); Exit-DeviceTweakerUiAction }
+        Assert-True ($script:Captured -eq 'After GPU,NetAdapterCx,VPN') 'Filtered plan leaked into snapshot.'
+    } finally { $script:ExovanceLogSession=$null; $script:deviceList=$null }
+}
+Test-Case 'MachineDefault removes the old CPU 4 mask without changing MSI or priority' {
+    Test-RegistryFixture {
+        Set-ExovanceAffinityPolicy 'FAKE' 4 ([BitConverter]::GetBytes([uint64]16))
+        Assert-True ($script:Values.ContainsKey('AssignmentSetOverride')) 'Fixture mask missing.'
+        Set-ExovanceAffinityPolicy 'FAKE' 0
+        Assert-True ($script:Values.Count -eq 1 -and $script:Values.DevicePolicy.Value -eq 0) 'MachineDefault left a mask or wrote another setting.'
+    }
+}
 Test-Case 'RSS keep mode skips writes and RSS failure cannot trigger late IRQ cleanup' {
     Assert-True ((Resolve-ExovanceNdisMode OK KEEP) -eq 'KEEP') 'No driver-default choice.'
     $fn = $app.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ExovanceSafeMsiAndPriority'},$true)
@@ -171,6 +211,13 @@ Test-Case 'RSS keep mode skips writes and RSS failure cannot trigger late IRQ cl
     function Set-DeviceMSI {throw 'Late MSI write'}
     $nic=[pscustomobject]@{Category='Network';Role='NDIS';PNPID='PCI\VEN_1234&DEV_5678\1';RegistryPath='FAKE-CLASS'}
     Invoke-ExovanceSafeMsiAndPriority -Device $nic -NdisMode RSS -AssignedCores @(2)
+    function Test-ExovanceDeviceMsiCapable { return $true }
+    function Set-DevicePriority {throw 'Late priority write'}
+    Invoke-ExovanceSafeMsiAndPriority -Device $nic -NdisMode KEEP -ApplyNdisMsi $true -AssignedCores @(2)
+    $nic.Role='NetAdapterCx'
+    foreach ($mode in @('KEEP','RSS')) {
+        Invoke-ExovanceSafeMsiAndPriority -Device $nic -NdisMode $mode -ApplyNdisMsi $true -AssignedCores @(4)
+    }
 }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     $native=[regex]::Match($source,'(?s)public sealed class PciMsiCapabilityInfo.*?(?=public sealed class DeviceRow)')
