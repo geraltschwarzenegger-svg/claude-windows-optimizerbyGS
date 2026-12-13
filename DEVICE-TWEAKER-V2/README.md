@@ -1,5 +1,7 @@
 # Exovance Device Tweaker 2.5
 
+![DEVICE-TWEAKER-V2](DEVICE-TWEAKER-V2.svg)
+
 ## Что такое Exovance Device Tweaker?
 
 Утилита для **Windows 10 / 11 x64** показывает топологию процессора и подключённых устройств. Она помогает проверить и настроить три группы параметров.
