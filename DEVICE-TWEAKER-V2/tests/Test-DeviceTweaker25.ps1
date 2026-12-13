@@ -19,7 +19,7 @@ $t=$null; $e=$null
 $app = [Management.Automation.Language.Parser]::ParseFile((Join-Path $folder 'Exovance-DeviceTweaker-v2.ps1'),[ref]$t,[ref]$e)
 Assert-True ($e.Count -eq 0) ('App syntax: '+($e -join '; '))
 $source=$app.Extent.Text
-foreach ($name in @('Set-DeviceAffinity','Clear-DeviceAffinity','Set-DeviceMSI','Update-ExovanceLiveIrq','Get-NetworkAdapterMSIRegistryPath','Convert-DeviceTweakerAffinityMaskToUInt64')) {
+foreach ($name in @('Set-DeviceAffinity','Clear-DeviceAffinity','Set-DeviceMSI','Update-ExovanceLiveIrq','Get-ExovanceDeviceHealthSnapshot','Get-NetworkAdapterMSIRegistryPath','Convert-DeviceTweakerAffinityMaskToUInt64')) {
     $f=@($app.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true))
     Assert-True ($f.Count -eq 1) ('Missing function: '+$name)
     . ([scriptblock]::Create($f[0].Extent.Text))
@@ -201,6 +201,19 @@ Test-Case 'IRQ refresh drops a stale reading while preserving pending edits' {
     Update-ExovanceLiveIrq
     Assert-True ($ui.MsiCapSummary -eq 'IRQ ?' -and $ui.MSICombo.SelectedItem -eq 'Enabled') 'Stale label or lost edit.'
     Assert-True ($null -ne $first -and -not [object]::ReferenceEquals($ui.LiveIrq,$first)) 'Negative IRQ probe was cached.'
+}
+Test-Case 'health separates unknown data from verified line allocations' {
+    $dev=[pscustomobject]@{DisplayName='GPU';Category='PCI'}
+    $script:deviceList=@($dev)
+    $deviceControls=@{}
+    $deviceControls[$dev]=@{MsiCapKnown=$true;MsiCapSupported=$true;LiveIrq=@{LiveIrqKnown=$false;LiveIrqIsMessage=$false}}
+    try {
+        $health=Get-ExovanceDeviceHealthSnapshot
+        Assert-True ($health.UnknownIrq -eq 1 -and $health.MsiOffCapable.Count -eq 0) 'Unknown became INTx.'
+        $deviceControls[$dev].LiveIrq.LiveIrqKnown=$true
+        $health=Get-ExovanceDeviceHealthSnapshot
+        Assert-True ($health.UnknownIrq -eq 0 -and $health.MsiOffCapable.Count -eq 1) 'INTx missing.'
+    } finally { $script:deviceList=$null }
 }
 Test-Case 'limit-only MSI changes preserve absence and paired writes recover after failure' {
     Test-RegistryFixture {

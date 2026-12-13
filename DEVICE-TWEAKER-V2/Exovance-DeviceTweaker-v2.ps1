@@ -38194,7 +38194,7 @@ if ($AutoOptimize -or $SecretOptimize) {
     Write-Host '  ================================================================' -ForegroundColor DarkCyan
     Write-Host '    DEVICE TWEAKER - CLI MODE' -ForegroundColor Cyan
     $modeLabel = if ($AutoOptimize) { 'AutoOptimize' } else { 'SecretOptimize' }
-    $cliNdisModeLabel = if ($script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'RSS (default)' }
+    $cliNdisModeLabel = if ($script:CLINdisAffinityMode) { $script:CLINdisAffinityMode } else { 'KEEP (default)' }
     Write-Host "    Mode: $modeLabel  |  Backup: $Backup  |  NicMsi: $NicMsi  |  NdisMode: $cliNdisModeLabel" -ForegroundColor Cyan
     Write-Host '  ================================================================' -ForegroundColor DarkCyan
     Write-Host ''
@@ -43866,7 +43866,11 @@ function Update-ExovanceLiveIrq {
             $ui.IRQValueLabel.ForeColor = if ($cap.LiveIrqKnown) { [ExovancePalette]::Info } else { [ExovancePalette]::Muted }
         }
     }
-    if ($script:scrollInnerPanel) { $script:scrollInnerPanel.Invalidate() }
+    if ($script:scrollInnerPanel) {
+        if ($script:ExovanceActiveFilterQuery) { Apply-ExovanceDeviceFilter }
+        else { Update-ExovanceHealthSummary }
+        $script:scrollInnerPanel.Invalidate()
+    }
 }
 
 function Refresh-DeviceUI {
@@ -48357,6 +48361,7 @@ function Get-ExovanceDeviceHealthSnapshot {
 
     $core0Devices = [System.Collections.Generic.List[string]]::new()
     $msiOffCapable = [System.Collections.Generic.List[string]]::new()
+    $unknownIrq = 0
     $pinnedDevices = 0
 
     $allDevs = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) }
@@ -48405,7 +48410,9 @@ function Get-ExovanceDeviceHealthSnapshot {
 
         $msiKnown = ($ctrls.ContainsKey('MsiCapKnown') -and [bool]$ctrls['MsiCapKnown'])
         $msiCapable = ($ctrls.ContainsKey('MsiCapSupported') -and [bool]$ctrls['MsiCapSupported'])
-        if ($msiKnown -and $msiCapable -and $ctrls.LiveIrq -and $ctrls.LiveIrq.LiveIrqKnown -and (-not $ctrls.LiveIrq.LiveIrqIsMessage)) {
+        if (-not $ctrls.LiveIrq -or -not $ctrls.LiveIrq.LiveIrqKnown) {
+            $unknownIrq++
+        } elseif ($msiKnown -and $msiCapable -and (-not $ctrls.LiveIrq.LiveIrqIsMessage)) {
             $msiOffCapable.Add($devName)
         }
     }
@@ -48420,6 +48427,7 @@ function Get-ExovanceDeviceHealthSnapshot {
         Core0Devices   = $core0Devices
         CollisionCores = $collisionCores
         MsiOffCapable  = $msiOffCapable
+        UnknownIrq     = $unknownIrq
         PinnedDevices  = $pinnedDevices
         TotalDevices   = $allDevs.Count
     }
@@ -48495,7 +48503,7 @@ function Update-ExovanceHealthSummary {
         $script:lblHealthCollisions.Text = if ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
         $script:lblHealthCollisions.ForeColor = if ($col -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Warning }
 
-        $script:lblHealthMsi.Text = if ($msiOff -eq 0) { 'MSI: OK' } else { "MSI Off: $msiOff" }
+        $script:lblHealthMsi.Text = "INTx: $msiOff  IRQ ?: $($snap.UnknownIrq)"
         $script:lblHealthMsi.ForeColor = if ($msiOff -eq 0) { [ExovancePalette]::Muted } else { [ExovancePalette]::Warning }
 
         if ($null -ne $script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) {
@@ -49044,6 +49052,9 @@ function Get-ExovanceAutoAuditReport {
         & $addFinding 'WARN' 'PCIe / MSI' ("INTx observed on MSI-capable devices: " + (($msiOffDevs | Select-Object -First 3) -join ', ')) 'Check the device driver before changing MSI. A shared IRQ alone does not establish a performance problem.'
     } else {
         & $addFinding 'INFO' 'PCIe / MSI' 'No confirmed INTx conflict in the current snapshot.' 'Unknown IRQ modes are excluded. Copy the report for device details.'
+    }
+    if ($HealthSnapshot.UnknownIrq -gt 0) {
+        & $addFinding 'INFO' 'Live IRQ' ("No current IRQ data for $($HealthSnapshot.UnknownIrq) device(s).") 'Check COPY REPORT for details. REFRESH IRQ reads the allocations again.'
     }
     # Multiple HID interfaces may belong to one physical device.
     foreach ($role in @('Mouse','Keyboard')) {
@@ -49613,7 +49624,7 @@ function Build-ExovanceDeviceToolbar {
     $bar.Controls.Add($script:lblHealthCollisions)
 
     $script:lblHealthMsi = [System.Windows.Forms.Label]::new()
-    $script:lblHealthMsi.Text = 'MSI: OK'
+    $script:lblHealthMsi.Text = 'IRQ ?'
     $script:lblHealthMsi.ForeColor = [ExovancePalette]::Muted
     $script:lblHealthMsi.BackColor = [ExovancePalette]::Card
     $script:lblHealthMsi.Font = $f

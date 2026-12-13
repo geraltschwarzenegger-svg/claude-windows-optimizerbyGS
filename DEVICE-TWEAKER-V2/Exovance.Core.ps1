@@ -539,8 +539,8 @@ function Get-ExovanceLogReport {
         $lines.Add('');$lines.Add('БЫСТРАЯ ДИАГНОСТИКА ЗДОРОВЬЯ (CORE 0 / КОЛЛИЗИИ / LIVE IRQ / REBOOT)')
         $lines.Add('  Core 0 (BSP) закреплены: ' + $(if(@($Session.HealthCore0).Count -gt 0){($Session.HealthCore0 -join ', ')}else{'чисто (0 устройств)'}))
         $lines.Add('  Коллизии ядер (2+ устройства на одном CPU): ' + $(if(@($Session.HealthCollisions).Count -gt 0){($Session.HealthCollisions -join ' | ')}else{'нет (0)'}))
-        $lines.Add('  Аппаратный MSI поддерживается, но выключен в реестре: ' + $(if(@($Session.HealthMsiOffCapable).Count -gt 0){($Session.HealthMsiOffCapable -join ', ')}else{'нет (0)'}))
-        $lines.Add('  Требуется перезагрузка (реестр=MSI, живой IRQ=Line): ' + $(if(@($Session.RebootPendingDevices).Count -gt 0){($Session.RebootPendingDevices -join ', ')}else{'нет (0)'}))
+        $lines.Add('  INTx у устройств с поддержкой MSI по данным PnP: ' + $(if(@($Session.HealthMsiOffCapable).Count -gt 0){($Session.HealthMsiOffCapable -join ', ')}else{'нет (0)'}))
+        $lines.Add('  Проверьте после перезагрузки (MSI разрешён, PnP показывает INTx): ' + $(if(@($Session.RebootPendingDevices).Count -gt 0){($Session.RebootPendingDevices -join ', ')}else{'нет (0)'}))
     }
     $lines.Add('');$lines.Add('ОШИБКИ И ПРЕДУПРЕЖДЕНИЯ')
     if($errors.Count+$warnings.Count -eq 0){$lines.Add('Нет зарегистрированных записей этих уровней.')}
