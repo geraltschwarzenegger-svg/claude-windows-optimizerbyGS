@@ -81,6 +81,7 @@ JSON-откат касается сохранённых значений рее�
 
 - **Rust и сборка EXE.** Интерфейс, нативные модули, тесты и инструкция по сборке. [EXOVANCE-RUST](EXOVANCE-RUST/) · [Проверки GitHub Actions](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/actions)
 - **Командная версия.** CMD v2 и исходная версия LLC доступны для запуска и сравнения. [CMD v2](Low-Latency-Corp-Menu_v2.cmd) · [Оригинал](Low-Latency-Corp-Menu_SPI_24H2_VisualizationFix.cmd) · [Техническое сравнение](docs/COMPARISON.md)
+- **Device Tweaker 2.5.** Отдельная утилита для диагностики устройств, USB-топологии и аппаратных прерываний. [Обложка, запуск и руководство](DEVICE-TWEAKER-V2/README.md)
 - **Настройки и происхождение компонентов.** Подробности сетевых твиков и русской справки, сведения о Device Tweaker и NVPI-R. [Сетевые твики CMD](docs/NETWORK-TWEAKS.md) · [Справка CMD](docs/RUSSIAN-MENU-HELP.md) · [Авторы Device Tweaker](DEVICE-TWEAKER-V2/CREDITS.md) · [NVPI-R](Resources/NVIDIA-PROFILE-INSPECTOR/README.md)
 - **Совместимость и ошибки.** Сборка и проверки в CI охватывают запуск и изолированные сценарии. Работа с конкретным драйвером и результат на реальном ПК зависят от конфигурации. [Аудит Windows 11 26H2](docs/WINDOWS-26H2-RESEARCH.md) · [Сообщить об ошибке](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/issues)
 
