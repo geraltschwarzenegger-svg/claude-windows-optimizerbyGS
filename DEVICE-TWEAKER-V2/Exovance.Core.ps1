@@ -193,18 +193,31 @@ function Assert-ExovanceRssSnapshot {
     param([string]$RegistryPath, [object[]]$Snapshot)
     $expected = @(Get-ExovanceRssKeywords)
     $names = @($Snapshot | ForEach-Object { [string]$_.Name })
-    if ($names.Count -ne $expected.Count -or @($names | Select-Object -Unique).Count -ne $expected.Count) { throw 'Incomplete RSS snapshot; nothing was restored.' }
+    if ($names.Count -ne $expected.Count -or @($expected | Where-Object { $names -notcontains $_ }).Count -ne 0) { throw 'Incomplete RSS snapshot; nothing was restored.' }
     # Validate all entries before writing any value from an imported backup.
     foreach ($state in $Snapshot) {
         if ($expected -notcontains [string]$state.Name -or $state.Present -isnot [bool]) { throw 'Invalid RSS snapshot entry.' }
+        if ($state.Name -isnot [string]) { throw 'Invalid RSS name.' }
+        if ($state.Present -and $state.Kind -isnot [string]) { throw 'Invalid RSS registry type.' }
         if ($state.Present -and @('String','DWord') -notcontains [string]$state.Kind) { throw 'Unsupported RSS snapshot registry type.' }
-        if ($state.Present -and $state.Kind -eq 'DWord') { $null = [int]$state.Value }
+        if ($state.Present) {
+            if ($null -eq $state.Value) { throw 'Missing RSS snapshot value.' }
+            if ($state.Kind -eq 'String' -and $state.Value -isnot [string]) { throw 'Invalid RSS string.' }
+            if ($state.Kind -eq 'DWord') {
+                if ($state.Value -isnot [int] -and $state.Value -isnot [long]) { throw 'Invalid RSS DWORD.' }
+                $null = [int]$state.Value
+            }
+        }
     }
 }
 
 function Restore-ExovanceRssSnapshot {
-    param([string]$RegistryPath, [object[]]$Snapshot)
+    param([string]$RegistryPath, [object[]]$Snapshot, [Collections.Generic.List[object]]$Plan)
     Assert-ExovanceRssSnapshot -RegistryPath $RegistryPath -Snapshot $Snapshot
+    if ($null -ne $Plan) {
+        foreach ($state in $Snapshot) { $Plan.Add([pscustomobject]@{Path=$RegistryPath;State=$state}) }
+        return
+    }
     try {
         Set-ExovanceRegistryGroup -Path $RegistryPath -Changes $Snapshot
     } catch { Add-ExovanceWriteFailure ('RSS restore: ' + $_.Exception.Message); throw }
@@ -450,6 +463,7 @@ function Update-ExovanceDeviceLogSnapshot {
                 if($null -ne $mi) {
                     if($mi.Known -and -not [string]::IsNullOrWhiteSpace([string]$mi.SummaryText)) { $row.HardwareMSI = [string]$mi.HardwareText }
                     if($mi.LiveIrqKnown -and -not [string]::IsNullOrWhiteSpace([string]$mi.LiveIrqModeText)) { $row.LiveIrq = [string]$mi.LiveIrqModeText + " / " + $mi.ResourceSource }
+                    if(-not $mi.LiveIrqKnown -and $mi.ResourceSource) { $row.LiveIrq = 'IRQ ? / ' + $mi.ResourceSource }
                     if($mi.Known -and ($mi.SupportsMsi -or $mi.SupportsMsiX)) {
                         if($mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) { [void]$msiOffCapList.Add($row.Name) }
                         if($row.MSI -eq '1' -and $mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) {
@@ -800,15 +814,21 @@ function Assert-ExovanceBackup {
     if ($Data.Devices -isnot [array] -or $Data.Devices.Count -eq 0 -or -not $Data.PSObject.Properties['ReservedCpuSets']) {
         throw 'Missing devices or ReservedCpuSets field.'
     }
+    if ($Data.MouseThrottle -is [array]) { throw 'Invalid mouse throttle.' }
     if ($null -ne $Data.ReservedCpuSets) {
+        if ($Data.ReservedCpuSets -isnot [string]) { throw 'Invalid ReservedCpuSets field.' }
         $raw = [Convert]::FromBase64String($Data.ReservedCpuSets)
         if ($raw.Length -ne 8) { throw 'Expected a single x64 CPU group mask.' }
+        Assert-ExovanceAffinityMask -Mask ([BitConverter]::ToUInt64($raw,0)) -LogicalCount $script:cachedLogicalCount
     }
     if ($Data.PSObject.Properties['MouseThrottle'] -and $null -ne $Data.MouseThrottle -and
         [string]$Data.MouseThrottle -notmatch '^(?:[1-9]|1[0-9]|20)$') { throw 'Invalid mouse throttle.' }
     foreach ($row in $Data.Devices) {
         foreach ($field in @('Category','IRQ affinity mask','IRQ device policy','IRQ priority','MSIEnabled','MessageLimit')) {
             if (-not $row.PSObject.Properties[$field]) { throw "Missing field $field" }
+        }
+        foreach ($field in @('IRQ affinity mask','IRQ device policy','IRQ priority','MSIEnabled','MessageLimit')) {
+            if ($row.$field -is [array]) { throw "Expected a scalar value in $field" }
         }
         if ($row.Category -eq 'Network') {
             if (-not $row.ConfigPath) { throw 'Network instance path missing.' }
@@ -896,20 +916,128 @@ function Set-ExovanceAffinityPolicy {
     )
 }
 
-# Called only with an enumerated device path after Get-ExovanceRestoreTargets.
+# Comparisons include registry type and absence. Never coerce a missing value to 0.
+function Test-ExovanceStateEqual {
+    param($Left,$Right)
+    if ($null -eq $Left -or $null -eq $Right -or $Left.Present -ne $Right.Present) { return $false }
+    if (-not $Left.Present) { return $true }
+    if ($Left.Kind -ne $Right.Kind -or $null -eq $Left.Value -or $null -eq $Right.Value) { return $false }
+    switch ($Left.Kind) {
+        Binary { return [Convert]::ToBase64String([byte[]]$Left.Value) -ceq [Convert]::ToBase64String([byte[]]$Right.Value) }
+        MultiString { return [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($Left.Value,$Right.Value) }
+        default { return [string]::Equals([string]$Left.Value,[string]$Right.Value,[StringComparison]::Ordinal) }
+    }
+}
+
+function Get-ExovancePlanState {
+    param($Entry)
+    $name = $Entry.State.Name
+    if ($Entry.Backend -eq 'Power') {
+        $allow = $false
+        if (-not [ExovanceDevicePowerNative]::TryGetPowerSaving($Entry.Path,[ref]$allow)) {
+            throw "Could not read power state for $($Entry.Path)."
+        }
+        return [pscustomobject]@{Name=$name;Present=$true;Kind='Boolean';Value=$allow}
+    }
+    if ($Entry.Backend -eq 'Mouse') {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Control Panel\Mouse')
+        try {
+            $value = if ($key) { $key.GetValue('RawMouseThrottleDuration',$null) }
+            if ($null -ne $value -and $key.GetValueKind('RawMouseThrottleDuration') -ne 'DWord') { throw 'Unexpected mouse throttle type.' }
+            return [pscustomobject]@{Name=$name;Present=($null -ne $value);Kind='DWord';Value=$value}
+        } finally { if ($key) { $key.Dispose() } }
+    }
+    return Get-ExovanceRegistryState $Entry.Path $name
+}
+
+function Set-ExovancePlanState {
+    param($Entry,$State)
+    $errText = $null
+    if ($Entry.Backend -eq 'Power') {
+        # The WMI setter performs Put, Get and comparison on every matching instance.
+        if (-not [ExovanceDevicePowerNative]::TrySetPowerSaving($Entry.Path,[bool]$State.Value,[ref]$errText)) { throw "Power saving: $errText" }
+    } elseif ($Entry.Backend -eq 'Mouse' -and $State.Present) {
+        # A previous driver value may be outside the editable presets. Preserve it exactly on rollback.
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Control Panel\Mouse')
+        try { $key.SetValue('RawMouseThrottleDuration',[int]$State.Value,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { if ($key) { $key.Dispose() } }
+    } elseif ($Entry.Backend -eq 'Mouse') {
+        if (-not [ExovanceMouseThrottleNative]::Apply($false,0,[ref]$errText)) { throw "Mouse throttle: $errText" }
+    } else {
+        Set-ExovanceRegistryState $Entry.Path $State
+    }
+    if (-not (Test-ExovanceStateEqual (Get-ExovancePlanState $Entry) $State)) {
+        throw "Readback mismatch for $($Entry.Path) / $($State.Name)"
+    }
+}
+
+function Invoke-ExovanceRestorePlan {
+    param([object[]]$Plan)
+    $ErrorActionPreference = 'Stop'
+    $pending = [Collections.Generic.List[object]]::new()
+    $attempted = [Collections.Generic.List[object]]::new()
+    $seen = @{}
+    if (@($Plan | Where-Object { $_.Backend -eq 'Power' }).Count) { [ExovanceDevicePowerNative]::Warmup($true) }
+    foreach ($entry in $Plan) {
+        $id = "$($entry.Backend)|$($entry.Path)|$($entry.State.Name)"
+        if (-not $entry.Path -or -not $entry.State.Name -or $seen.ContainsKey($id)) { throw "Invalid or duplicate restore target $id" }
+        $seen[$id] = $true
+        $old = Get-ExovancePlanState $entry
+        if ($null -ne $entry.Original -and -not (Test-ExovanceStateEqual $old $entry.Original)) {
+            throw "Setting changed since preview. Open the plan again. $id"
+        }
+        if (Test-ExovanceStateEqual $old $entry.State) { continue }
+        if ($old.Present -and ($null -eq $old.Value -or $old.Kind -notin @('Binary','DWord','QWord','String','ExpandString','MultiString','Boolean'))) {
+            throw "Cannot preserve original value for $id"
+        }
+        $pending.Add([pscustomobject]@{Target=$entry;Previous=$old})
+    }
+    try {
+        foreach ($item in $pending) {
+            $target = $item.Target
+            if (-not (Test-ExovanceStateEqual (Get-ExovancePlanState $target) $item.Previous)) {
+                throw "Concurrent change to $($target.State.Name) at $($target.Path)"
+            }
+            $attempted.Add($item)
+            Set-ExovancePlanState $target $target.State
+        }
+    } catch {
+        $cause = $_.Exception.Message
+        $failures = [Collections.Generic.List[string]]::new()
+        for ($i=$attempted.Count-1; $i -ge 0; $i--) {
+            $item = $attempted[$i]
+            try {
+                # A writer can fail after modifying the target. Include that target too.
+                Set-ExovancePlanState $item.Target $item.Previous
+            } catch { $failures.Add("$($item.Target.Path) / $($item.Previous.Name): $($_.Exception.Message)") }
+        }
+        if ($failures.Count) { throw "$cause / Rollback incomplete: $($failures -join ' | ')" }
+        throw "$cause / Rollback verified for $($attempted.Count) attempted settings."
+    } finally {
+        if ($script:StartupModel -and @($Plan | Where-Object { $_.State.Name -eq 'ReservedCpuSets' }).Count) {
+            $script:StartupModel.ReservedCpuSetsSnapshotLoaded = $false
+        }
+    }
+}
+
 function Restore-ExovanceInterruptSettings {
-    param([string]$Path, $Row)
+    param([string]$Path, $Row, [Collections.Generic.List[object]]$Plan)
     $interrupt = $Path.TrimEnd('\') + '\Device Parameters\Interrupt Management'
     $bytes = if ($null -ne $Row.'IRQ affinity mask') {
         ,([BitConverter]::GetBytes([Convert]::ToUInt64($Row.'IRQ affinity mask',16)))
     }
-    Set-ExovanceRegistryGroup "$interrupt\Affinity Policy" @(
+    $standalone = $null -eq $Plan
+    if ($standalone) { $Plan = [Collections.Generic.List[object]]::new() }
+    $affinity = "$interrupt\Affinity Policy"
+    $msi = "$interrupt\MessageSignaledInterruptProperties"
+    foreach ($state in @(
         [pscustomobject]@{Name='AssignmentSetOverride';Present=($null -ne $bytes);Kind='Binary';Value=$bytes}
         [pscustomobject]@{Name='DevicePolicy';Present=($null -ne $Row.'IRQ device policy');Kind='DWord';Value=$Row.'IRQ device policy'}
         [pscustomobject]@{Name='DevicePriority';Present=($null -ne $Row.'IRQ priority');Kind='DWord';Value=$Row.'IRQ priority'}
-    )
-    Set-ExovanceRegistryGroup "$interrupt\MessageSignaledInterruptProperties" @(
+    )) { $Plan.Add([pscustomobject]@{Path=$affinity;State=$state}) }
+    foreach ($state in @(
         [pscustomobject]@{Name='MSISupported';Present=($null -ne $Row.MSIEnabled);Kind='DWord';Value=$Row.MSIEnabled}
         [pscustomobject]@{Name='MessageNumberLimit';Present=($null -ne $Row.MessageLimit);Kind='DWord';Value=$Row.MessageLimit}
-    )
+    )) { $Plan.Add([pscustomobject]@{Path=$msi;State=$state}) }
+    if ($standalone) { Invoke-ExovanceRestorePlan -Plan $Plan.ToArray() }
 }

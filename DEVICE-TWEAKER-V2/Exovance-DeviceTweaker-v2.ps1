@@ -7286,7 +7286,7 @@ public static class DeviceTweakerPciMsiNative
                     {
                         anyMessage = true;
                         int messages = raw ? BitConverter.ToUInt16(data, offset + 6) : 1;
-                        if (messages < 1 || messages > 16 || (messages & (messages - 1)) != 0) { return false; }
+                        if (messages < 1 || messages > 32 || (messages & (messages - 1)) != 0) { return false; }
                         totalIrqs += messages;
                     }
                     else { anyLine = true; totalIrqs++; }
@@ -7300,16 +7300,28 @@ public static class DeviceTweakerPciMsiNative
             if (extraDeviceData > (uint)(data.Length - offset)) { return false; }
             offset += (int)extraDeviceData;
         }
-        return totalIrqs > 0 && totalIrqs <= 2048 && !(anyMessage && anyLine);
+        return offset == data.Length && totalIrqs > 0 && totalIrqs <= 2048 && !(anyMessage && anyLine);
     }
 
     // Describe Windows allocations. This does not read the MSI-X enable bit.
     public static bool DescribeResources(byte[] data, bool raw, PciMsiCapabilityInfo info)
     {
+        ClearReading(info, "Invalid PnP resources");
         bool message, line;
         int count, descriptors;
         if (!ParseResources(data, raw, out message, out line, out count, out descriptors)) { return false; }
         if (descriptors > 1 && message && count != descriptors) { return false; }
+        if (info.Known)
+        {
+            // A single translated message has no Raw.MessageCount. Its mode can
+            // only be narrowed using unambiguous hardware capabilities.
+            bool conflict = (info.SupportMask & ~7u) != 0 ||
+                (line && !info.SupportsLine) ||
+                (message && !info.SupportsMsi && !info.SupportsMsiX) ||
+                (message && descriptors > 1 && !info.SupportsMsiX) ||
+                (message && descriptors == 1 && count > 1 && !info.SupportsMsi);
+            if (conflict) { return ClearReading(info, "PnP / hardware conflict"); }
+        }
         string mode = "INTx";
         bool exactCount = true;
         if (message)
@@ -7327,6 +7339,56 @@ public static class DeviceTweakerPciMsiNative
         info.ResourceSource = raw ? "PnP Raw" : "PnP Translated";
         info.LiveIrqModeText = mode + " (" + (exactCount ? count.ToString() : "?") + ")";
         info.SummaryText = info.LiveIrqModeText;
+        return true;
+    }
+
+    private static bool ClearReading(PciMsiCapabilityInfo info, string reason)
+    {
+        info.LiveIrqKnown = false;
+        info.LiveIrqIsMessage = false;
+        info.LiveIrqCount = info.DescriptorCount = 0;
+        info.LiveIrqModeText = "Unknown";
+        info.SummaryText = "IRQ ?";
+        info.ResourceSource = reason;
+        return false;
+    }
+
+    // Missing lists are null. A present but malformed list must not be hidden
+    // by a valid sibling. Compare descriptor types and counts, never CPU vectors.
+    public static bool DescribeResourcePair(byte[] raw, byte[] translated, PciMsiCapabilityInfo info)
+    {
+        if (raw == null && translated == null) { return ClearReading(info, "PnP resources unavailable"); }
+        if (raw == null) { return DescribeResources(translated, false, info); }
+        if (!DescribeResources(raw, true, info)) { return false; }
+        if (translated == null) { return true; }
+        bool message, line;
+        int count, descriptors;
+        if (!ParseResources(translated, false, out message, out line, out count, out descriptors) ||
+            descriptors != info.DescriptorCount || message != info.LiveIrqIsMessage)
+        {
+            return ClearReading(info, "PnP Raw / Translated mismatch");
+        }
+        info.ResourceSource = "PnP Raw + Translated";
+        return true;
+    }
+
+    private static byte[] ReadResourceList(SafeRegistryHandle key, string name)
+    {
+        uint type, size = 0;
+        int status = RegQueryValueExW(key, name, IntPtr.Zero, out type, null, ref size);
+        if (status == 2) { return null; } // ERROR_FILE_NOT_FOUND
+        if (status != 0 || type != REG_RESOURCE_LIST || size < 4 || size > 524288) { return new byte[0]; }
+        byte[] bytes = new byte[size];
+        if (RegQueryValueExW(key, name, IntPtr.Zero, out type, bytes, ref size) != 0 ||
+            type != REG_RESOURCE_LIST || size != bytes.Length) { return new byte[0]; }
+        return bytes;
+    }
+
+    private static bool SameResourceList(byte[] first, byte[] second)
+    {
+        if (first == null || second == null) { return first == second; }
+        if (first.Length != second.Length) { return false; }
+        for (int i = 0; i < first.Length; i++) { if (first[i] != second[i]) { return false; } }
         return true;
     }
 
@@ -7354,18 +7416,19 @@ public static class DeviceTweakerPciMsiNative
             if (RegOpenKeyExW(hklm, @"HARDWARE\RESOURCEMAP\PnP Manager\PnpManager", 0u, 0x20119u, out hMap) != 0 || hMap == null || hMap.IsInvalid) { return; }
             using (hMap)
             {
-                string[] suffixes = new string[] { ".Raw", ".Translated" };
-                for (int s = 0; s < suffixes.Length; s++)
+                byte[] raw = ReadResourceList(hMap, pdo + ".Raw");
+                byte[] translated = ReadResourceList(hMap, pdo + ".Translated");
+                // Rebalance/hotplug can replace either value between the reads.
+                if (!SameResourceList(raw, ReadResourceList(hMap, pdo + ".Raw")) ||
+                    !SameResourceList(translated, ReadResourceList(hMap, pdo + ".Translated")) ||
+                    CM_Get_DevNode_Status(out status, out problem, devInst, 0u) != 0 ||
+                    (status & 8u) == 0u || problem != 0u)
                 {
-                    uint regType = 0u;
-                    uint dataSize = 0u;
-                    string valName = pdo + suffixes[s];
-                    if (RegQueryValueExW(hMap, valName, IntPtr.Zero, out regType, null, ref dataSize) != 0) { continue; }
-                    if (regType != REG_RESOURCE_LIST || dataSize < 4u || dataSize > 524288u) { continue; }
-                    byte[] rawData = new byte[dataSize];
-                    if (RegQueryValueExW(hMap, valName, IntPtr.Zero, out regType, rawData, ref dataSize) != 0 || regType != REG_RESOURCE_LIST) { continue; }
-                    if (dataSize == rawData.Length && DescribeResources(rawData, s == 0, info)) { return; }
+                    info.Started = false;
+                    ClearReading(info, "Device or IRQ resources changed during read");
+                    return;
                 }
+                DescribeResourcePair(raw, translated, info);
             }
         }
         catch { }
@@ -14661,6 +14724,10 @@ public static class DeviceEditorBuilder
             row != null ? (row.UsbHeaderTitle ?? String.Empty) : String.Empty,
             row != null ? (row.UsbEndpointUsageLabel ?? String.Empty) : String.Empty,
             row != null ? (row.PNPID ?? String.Empty) : String.Empty,
+            row != null ? row.RegistryPath : null,
+            row != null ? row.ConfigPath : null,
+            row != null ? row.RegistryPathDisplay : null,
+            row != null ? row.ConfigPathDisplay : null,
             row != null ? (row.Category ?? String.Empty) : String.Empty,
             row != null ? (row.Role ?? String.Empty) : String.Empty,
             row != null ? (row.MsiCapSummary ?? String.Empty) : String.Empty
@@ -31765,11 +31832,11 @@ public sealed class ExovanceRawInputPollingForm : Form
         string targetName = String.IsNullOrWhiteSpace(devLabel) ? (_mouseMode ? "Mouse" : "Keyboard") : devLabel;
         if (_peakHz <= 0.0)
         {
-            _lblCompare.Text = String.Format("USB Descriptor ({0}): {1:0} Hz  |  Waiting for live input...", targetName, expected);
+            _lblCompare.Text = String.Format("USB candidate ({0}): {1:0} Hz  |  Source unverified", targetName, expected);
             _lblCompare.ForeColor = ExovancePalette.Info;
             return;
         }
-        _lblCompare.Text = String.Format("USB descriptor reference ({0}): {1:0} Hz  |  Peak events: {2:0} Hz", targetName, expected, _peakHz);
+        _lblCompare.Text = String.Format("USB candidate ({0}): {1:0} Hz  |  Source unverified  |  Peak: {2:0} Hz", targetName, expected, _peakHz);
         _lblCompare.ForeColor = ExovancePalette.Info;
     }
 
@@ -32575,7 +32642,7 @@ public static class ExovanceDevicePowerNative
                         bool en = false;
                         object val = mo["Enable"];
                         if (val is bool) { en = (bool)val; }
-                        else { Boolean.TryParse(Convert.ToString(val), out en); }
+                        else if (!Boolean.TryParse(Convert.ToString(val), out en)) { continue; }
                         map[norm.ToUpperInvariant()] = en;
                     }
                 }
@@ -32634,16 +32701,16 @@ public static class ExovanceDevicePowerNative
             snap = _powerEnableCache;
         }
         if (snap == null || snap.Count == 0) { return false; }
-        if (snap.TryGetValue(target, out allowTurnOff)) { return true; }
+        bool found = false;
         foreach (KeyValuePair<string, bool> kv in snap)
         {
-            if (MatchesWmiInstance(kv.Key, target))
-            {
-                allowTurnOff = kv.Value;
-                return true;
-            }
+            if (!MatchesWmiInstance(kv.Key, target)) { continue; }
+            // One toggle cannot represent or restore contradictory WMI instances.
+            if (found && kv.Value != allowTurnOff) { return false; }
+            allowTurnOff = kv.Value;
+            found = true;
         }
-        return false;
+        return found;
     }
 
     public static bool TrySetPowerSaving(string pnpOrRegistryPath, bool allowTurnOff, out string error)
@@ -32670,7 +32737,7 @@ public static class ExovanceDevicePowerNative
                         bool actual = false;
                         object val = mo["Enable"];
                         if (val is bool) { actual = (bool)val; }
-                        else { Boolean.TryParse(Convert.ToString(val), out actual); }
+                        else if (!Boolean.TryParse(Convert.ToString(val), out actual)) { error = "Missing WMI power readback"; return false; }
                         if (actual != allowTurnOff)
                         {
                             error = "WMI readback mismatch (requested=" + allowTurnOff.ToString() + ", actual=" + actual.ToString() + ")";
@@ -39800,6 +39867,53 @@ function Get-ExovanceRecommendedPriority {
     return 2
 }
 
+# Freeze each GPU action before confirmation. No fallback allocation or implicit
+# affinity reset may run between displaying a plan and committing it.
+function New-ExovanceGpuActions {
+    param([object[]]$Gpus, [int[]]$CommonPair = @(), [hashtable]$ReservedPairs = $null)
+    $actions = @{}
+    foreach ($gpu in $Gpus) {
+        if ($null -eq $gpu) { continue }
+        $cores = @()
+        $mode = 'Keep'
+        $text = 'No eligible GPU pair. Keep affinity, MSI and priority'
+        if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus $Gpus) {
+            $mode = 'Default'
+            $text = 'Secondary iGPU. MachineDefault affinity, keep MSI and priority'
+        } else {
+            $pair = $CommonPair
+            if ($null -ne $ReservedPairs) {
+                $pair = @()
+                if ($ReservedPairs.ContainsKey($gpu)) { $pair = $ReservedPairs[$gpu].Cores }
+            }
+            if ($pair.Count -eq 2 -and $pair[0] -ne $pair[1] -and $pair -notcontains 0) {
+                $cores = [int[]]$pair
+                $mode = 'Assign'
+                $pri = if ((Get-ExovanceRecommendedPriority -Device $gpu -AllGpus $Gpus) -eq 3) { 'High' } else { 'Normal' }
+                $text = "CPU $($cores -join ',') (P-cores), MSI if supported (keep limit), Pri=$pri"
+            }
+        }
+        $actions[$gpu] = [pscustomobject]@{ Mode = $mode; Cores = $cores; After = $text }
+    }
+    return $actions
+}
+
+function Invoke-ExovanceGpuAction {
+    param($Device, $Action, [hashtable]$AssignedMap)
+    $AssignedMap[$Device] = @()
+    switch ($Action.Mode) {
+        'Keep' { return }
+        'Default' { [void](Clear-DeviceAffinity $Device.RegistryPath) }
+        'Assign' {
+            $mask = ConvertTo-ExovanceAffinityMask -Processors $Action.Cores
+            if (Set-DeviceAffinity $Device.RegistryPath ('0x{0:X16}' -f $mask)) {
+                $AssignedMap[$Device] = $Action.Cores
+            }
+        }
+        default { throw 'Missing or invalid GPU action.' }
+    }
+}
+
 function Invoke-ExovanceSafeMsiAndPriority {
     param(
         $Device,
@@ -39807,12 +39921,12 @@ function Invoke-ExovanceSafeMsiAndPriority {
         [string]$NdisMode = 'KEEP',
         [int[]]$AssignedCores = @()
     )
-    if ($null -eq $Device) { return }
+    # No CPU assignment includes skipped devices and affinity-only iGPU resets.
+    if ($null -eq $Device -or $null -eq $AssignedCores -or $AssignedCores.Count -eq 0) { return }
     $msiPath = if ($Device.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $Device } else { $Device.RegistryPath }
 
     if ($Device.Category -eq 'Network') {
         if ((Get-ExovanceAutoNetworkMode $Device $NdisMode) -eq 'KEEP') { return }
-        if ($AssignedCores.Count -eq 0) { return }
         if ($ApplyNdisMsi -and (Test-ExovanceDeviceMsiCapable -Device $Device)) {
             if (Set-DeviceMSI $msiPath 1 "" -PreserveMessageLimit) { [void](Set-DevicePriority $msiPath 2) }
         }
@@ -44123,11 +44237,31 @@ function Update-ExovanceLiveIrq {
     }
 }
 
+function Sync-ExovanceNdisViews {
+    param($Device, $Controls)
+    $irqPath = if ($Device.ConfigPath) { $Device.ConfigPath } else { $Device.RegistryPath }
+    $irq = Get-CurrentAffinity $irqPath $false
+    $policy = Get-CurrentDevicePolicy $irqPath
+    $base = Get-CurrentAffinity $Device.RegistryPath $true -PreserveAbsence
+    $queues = [Math]::Max(1, [int](Get-CurrentNumRssQueues $Device.RegistryPath))
+    $Controls.InitialValue = if ($null -ne $base) { [string]$base } else { '' }
+    if ($Controls.NativeState) {
+        $Controls.NativeState.NdisIrqAffinity = [string]$irq
+        $Controls.NativeState.InitialValue = $Controls.InitialValue
+        $Controls.NativeState.InitialNumQueues = $queues
+    }
+    if ($Controls.PolicyCombo) {
+        $Controls.PolicyCombo.SelectedIndex = if ($policy -ge 0 -and $policy -lt $Controls.PolicyCombo.Items.Count) { $policy } else { 0 }
+    }
+    return [pscustomobject]@{Affinity=$irq;Policy=$policy;Base=$base;Queues=$queues}
+}
+
 function Refresh-DeviceUI {
     Update-ExovanceLiveIrq
     foreach ($device in $deviceList) {
         $ctrls = $deviceControls[$device]
         if ($null -eq $ctrls) { continue }
+        if ($device.Category -eq 'Network' -and -not (Test-ExovanceNetworkWritable $device)) { continue }
 
         $ndisIrqMode = $false
         if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
@@ -44149,19 +44283,9 @@ function Refresh-DeviceUI {
             $affinityPath = $device.RegistryPath
         }
 
-        if ($device.Category -eq "Network" -and $device.Role -eq "NDIS" -and $ndisIrqMode) {
-            $newVal = Get-CurrentAffinity $affinityPath $false
-            $rssBaseVal = Get-CurrentAffinity $device.RegistryPath $true -PreserveAbsence
-            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
-                try { $ctrls.NativeState.NdisIrqAffinity = [string]$newVal } catch { }
-                try { $ctrls.NativeState.InitialValue = if ($null -ne $rssBaseVal) { [string]$rssBaseVal } else { '' } } catch { }
-            }
-        } elseif ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
-            $newVal = Get-CurrentAffinity $affinityPath $true -PreserveAbsence
-            $ctrls.InitialValue = if ($null -ne $newVal) { [string]$newVal } else { '' }
-            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
-                try { $ctrls.NativeState.InitialValue = $ctrls.InitialValue } catch { }
-            }
+        if ($device.Category -eq "Network" -and $device.Role -eq "NDIS") {
+            $views = Sync-ExovanceNdisViews $device $ctrls
+            $newVal = if ($ndisIrqMode) { $views.Affinity } else { $views.Base }
         } else {
             $newVal = Get-CurrentAffinity $affinityPath $false
             $ctrls.InitialValue = $newVal
@@ -44175,17 +44299,7 @@ function Refresh-DeviceUI {
             if (-not [string]::IsNullOrWhiteSpace([string]$newVal)) {
                 try { $selectedBase = [Convert]::ToInt32([string]$newVal, 16) } catch { $selectedBase = -1 }
             }
-            $numQueues = 1
-            try {
-                $readQ = Get-CurrentNumRssQueues $affinityPath
-                if ($null -ne $readQ) { $numQueues = [int]$readQ }
-            } catch { $numQueues = 1 }
-
-            if ($numQueues -lt 1) { $numQueues = 1 }
-            if ($ctrls.ContainsKey('NativeState') -and $null -ne $ctrls.NativeState) {
-                try { $ctrls.NativeState.InitialNumQueues = [int]$numQueues } catch { }
-            }
-
+            $numQueues = $views.Queues
             $logicalCount = $script:cachedLogicalCount
 
             $selectedSet = [System.Collections.ArrayList]::new()
@@ -44246,11 +44360,7 @@ function Refresh-DeviceUI {
             if ($ctrls.ContainsKey('PolicyCombo') -and $ctrls.PolicyCombo -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyCombo, $true) } else { $ctrls.PolicyCombo.Visible = $true } }
             if ($ctrls.ContainsKey('PolicyLabel') -and $ctrls.PolicyLabel -ne $null) { if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.PolicyLabel, $true) } else { $ctrls.PolicyLabel.Visible = $true } }
 
-            $policyReadPath = $affinityPath
-            $policy = Get-CurrentDevicePolicy $policyReadPath
-            $ctrls.PolicyCombo.SelectedIndex = if ($policy -ge 0 -and $policy -lt $ctrls.PolicyCombo.Items.Count) { $policy } else { 0 }
-
-            $enableAffinity = ($policy -eq 4)
+            $enableAffinity = ($views.Policy -eq 4)
             foreach ($chk in $ctrls.CheckBoxes) {
                 $chk.AutoCheck = $enableAffinity
                 $chk.Enabled   = $true
@@ -44330,7 +44440,8 @@ function Get-FreeCore {
     for ($i = 1; $i -lt $logicalCount; $i++) {
         if (-not $occupied.ContainsKey($i)) { return $i }
     }
-    return (if (-not $occupied.ContainsKey(0)) { 0 } else { -1 })
+    if (-not $occupied.ContainsKey(0)) { return 0 }
+    return -1
 }
 
 function Update-ConfigFile {
@@ -44546,13 +44657,15 @@ function Restore-DeviceSettings {
     }
 
     if ([string]::IsNullOrWhiteSpace($backupFile) -or -not [System.IO.File]::Exists($backupFile)) {
+        Set-ExovanceUiFeedback -State Error -Text 'Backup file not found'
         $searchReport = Get-DeviceTweakerBackupSearchReport
-        Show-DarkMessageBox -Message "Backup file not found.`n`nFile:`n$backupFile`n`n$searchReport" -Title "Error" -Icon Error
+        [void](Show-DarkMessageBox -Message "Backup file not found.`n`nFile:`n$backupFile`n`n$searchReport" -Title "Error" -Icon Error)
         return $false
     }
 
     if (-not (Test-DeviceTweakerBackupJson -Path $backupFile)) {
-        Show-DarkMessageBox -Message "Backup file is not a valid device settings backup: $backupFile" -Title "Error" -Icon Error
+        Set-ExovanceUiFeedback -State Error -Text 'Invalid backup file'
+        [void](Show-DarkMessageBox -Message "Backup file is not a valid device settings backup: $backupFile" -Title "Error" -Icon Error)
         return $false
     }
 
@@ -44560,103 +44673,47 @@ function Restore-DeviceSettings {
         $jsonContent = Get-Content -LiteralPath $backupFile -Encoding UTF8 -Raw -ErrorAction Stop
         $backupData = ConvertFrom-DeviceTweakerBackupJson -JsonContent $jsonContent
 
-        $pad1 = 22
         $targets = @(Get-ExovanceRestoreTargets $backupData $deviceList)
         if ($targets.Count -ne $backupData.Devices.Count) { throw 'Restore target count mismatch.' }
         if ($backupData.PSObject.Properties['MouseThrottle'] -and -not [ExovanceMouseThrottleNative]::IsOsSupported()) { throw 'Mouse Throttle unavailable on this system.' }
-        $restored = 0
-
-        Write-Host ""
-        Write-Host "  ================================================================" -ForegroundColor DarkYellow
-        Write-Host "    RESTORE STARTED" -ForegroundColor Yellow
-        Write-Host "  ================================================================" -ForegroundColor DarkYellow
-        Write-Host ""
-
-        Write-Host "  RESERVED CPU SETS" -ForegroundColor White
-        Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
-
-        if ($backupData.ReservedCpuSets) {
-            $bytes = [Convert]::FromBase64String($backupData.ReservedCpuSets)
-            $rsCores = @()
-            for ($bi = 0; $bi -lt $bytes.Count; $bi++) {
-                for ($bit = 0; $bit -lt 8; $bit++) {
-                    if ($bytes[$bi] -band (1 -shl $bit)) { $rsCores += ($bi * 8 + $bit) }
-                }
-            }
-            $rsStr = if ($rsCores.Count -gt 0) { $rsCores -join ', ' } else { "(empty mask)" }
-
-            try {
-                if (-not [ReservedCpuSetsUiNative]::WriteReservedCpuSetsBytes($bytes, $script:StartupModel)) {
-                    throw "Native ReservedCpuSets registry write returned false."
-                }
-                Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "Restored from backup") -ForegroundColor Green
-                Write-Host ("  {0} : {1}" -f "Reserved Cores".PadRight($pad1), $rsStr)
-            } catch {
-                Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "FAILED") -ForegroundColor Red
-                Write-Host ("  {0} : {1}" -f "Error".PadRight($pad1), $_) -ForegroundColor Red
-                Add-ExovanceWriteFailure ("ReservedCpuSets restore failed: " + $_.Exception.Message)
-            }
-        } else {
-            try {
-                $wasCleared = [ReservedCpuSetsUiNative]::DeleteReservedCpuSetsValue($script:StartupModel)
-                if ($wasCleared) {
-                    Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "Cleared (backup had none)") -ForegroundColor Yellow
-                } else {
-                    Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "Already empty, no change")
-                }
-            } catch {
-                Write-Host ("  {0} : {1}" -f "Action".PadRight($pad1), "FAILED to clear") -ForegroundColor Red
-                Write-Host ("  {0} : {1}" -f "Error".PadRight($pad1), $_) -ForegroundColor Red
-                Add-ExovanceWriteFailure ("ReservedCpuSets clear failed: " + $_.Exception.Message)
-            }
+        # Treat the whole backup as one operation, including global settings.
+        # Paths come only from the enumerated targets, never from imported JSON.
+        $plan = [Collections.Generic.List[object]]::new()
+        $reservedBytes = if ($null -ne $backupData.ReservedCpuSets) {
+            ,([Convert]::FromBase64String($backupData.ReservedCpuSets))
         }
-        Write-Host ""
-
-        Write-Host "  DEVICE RESTORATIONS" -ForegroundColor White
-        Write-Host ("  " + ('-' * 64)) -ForegroundColor DarkGray
-
-        $devIndex = 0
-        foreach ($deviceBackup in $backupData.Devices) {
-            $devIndex++
-            $matchingDevice = $targets[$devIndex - 1]
-            $roleTag = if ($deviceBackup.Role) { " [$($deviceBackup.Category)/$($deviceBackup.Role)]" } else { " [$($deviceBackup.Category)]" }
-            $displayLabel = "$($deviceBackup.DisplayName)$roleTag"
-
+        $plan.Add([pscustomobject]@{
+            Path='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'
+            State=[pscustomobject]@{Name='ReservedCpuSets';Present=($null -ne $reservedBytes);Kind='Binary';Value=$reservedBytes}
+        })
+        for ($i=0; $i -lt $targets.Count; $i++) {
+            $matchingDevice = $targets[$i]
+            $deviceBackup = $backupData.Devices[$i]
             if ($matchingDevice.Category -eq 'Network') {
-                Restore-ExovanceRssSnapshot -RegistryPath $matchingDevice.RegistryPath -Snapshot @($deviceBackup.ExovanceRss)
+                Restore-ExovanceRssSnapshot -RegistryPath $matchingDevice.RegistryPath -Snapshot @($deviceBackup.ExovanceRss) -Plan $plan
                 $affinityPath = $matchingDevice.ConfigPath
             } else { $affinityPath = $matchingDevice.RegistryPath }
-            Write-Host ("  {0}. {1}" -f $devIndex, $displayLabel)
-            Restore-ExovanceInterruptSettings -Path $affinityPath -Row $deviceBackup
-            Write-Host ("      IRQ and MSI registry settings restored for {0}" -f $affinityPath) -ForegroundColor DarkGray
-            if ($matchingDevice.Category -eq "Network") {
-                $fmtClassPath = Format-RegistryPathForDisplay $matchingDevice.RegistryPath
-                $fmtConfigPath = if ($matchingDevice.ConfigPath) { Format-RegistryPathForDisplay $matchingDevice.ConfigPath } else { $null }
-                if ($fmtConfigPath) {
-                    Write-Host ("        {0} : {1}" -f "Class Path".PadRight($pad1 - 2), $fmtClassPath) -ForegroundColor DarkGray
-                    Write-Host ("        {0} : {1}" -f "Config Path".PadRight($pad1 - 2), $fmtConfigPath) -ForegroundColor DarkGray
-                }
-            }
+            Restore-ExovanceInterruptSettings -Path $affinityPath -Row $deviceBackup -Plan $plan
             if ($null -ne $deviceBackup.PowerSaving -and $matchingDevice.Category -in @('Network','USB')) {
-                $pwrErr = $null
-                if (-not [ExovanceDevicePowerNative]::TrySetPowerSaving($affinityPath,[bool]$deviceBackup.PowerSaving,[ref]$pwrErr)) {
-                    throw "Power Saving restore failed: $pwrErr"
-                }
+                $plan.Add([pscustomobject]@{
+                    Backend='Power';Path=$affinityPath
+                    State=[pscustomobject]@{Name='PowerSaving';Present=$true;Kind='Boolean';Value=$deviceBackup.PowerSaving}
+                })
             }
-            Assert-ExovanceWritesSucceeded
-            $restored++
         }
         if ($backupData.PSObject.Properties['MouseThrottle']) {
-            $mtErr = $null
-            $mtValue = $backupData.MouseThrottle
-            if (-not [ExovanceMouseThrottleNative]::Apply(($null -ne $mtValue),[int]$mtValue,[ref]$mtErr)) {
-                throw "Mouse throttle restore failed: $mtErr"
-            }
+            $plan.Add([pscustomobject]@{
+                Backend='Mouse';Path='HKCU:\Control Panel\Mouse'
+                State=[pscustomobject]@{Name='RawMouseThrottleDuration';Present=($null -ne $backupData.MouseThrottle);Kind='DWord';Value=$backupData.MouseThrottle}
+            })
         }
-        Sync-ExovancePowerControls
+        Assert-ExovanceWritesSucceeded
+        Invoke-ExovanceRestorePlan -Plan ($plan.ToArray())
+        $restored = $targets.Count
+        try { $null = Sync-ExovancePowerControls } catch { Write-Warning $_.Exception.Message }
         $guiRefreshOk = $false
 
-        try { Refresh-DeviceUI; $guiRefreshOk = $true } catch { }
+        try { $null = Refresh-DeviceUI; $guiRefreshOk = $true } catch { }
 
         $rsRefreshOk = $false
         try {
@@ -44689,7 +44746,7 @@ function Restore-DeviceSettings {
         return $true
     } catch {
         Set-ExovanceUiFeedback -State Error -Text 'Action incomplete - review error details'
-        Show-DarkMessageBox -Message "Failed to restore settings: $_" -Title "Error" -Icon Error
+        [void](Show-DarkMessageBox -Message "Failed to restore settings: $_" -Title "Error" -Icon Error)
         Write-Host ""
         Write-Host "  ================================================================" -ForegroundColor DarkYellow
         Write-Host "    RESTORE FAILED" -ForegroundColor Red
@@ -46002,108 +46059,85 @@ function Show-ExovanceResetChoiceDialog {
 }
 
 function Invoke-ExovanceResetToWindowsDefaults {
-    $backupChoice = Show-DarkMessageBox -Message "Do you want to create a safety backup before resetting all IRQ policies, affinity masks, custom priorities, and ReservedCpuSets to Windows defaults?" -Title "Reset to Windows Defaults" -Buttons YesNoCancel -Icon Question
-    if ($backupChoice -eq [System.Windows.Forms.DialogResult]::Cancel) { return $false }
-    if ($backupChoice -eq [System.Windows.Forms.DialogResult]::Yes) {
+    $backupChoice = Show-DarkMessageBox -Message "Create a safety backup before clearing IRQ settings, NDIS RSS bounds and queue counts, and ReservedCpuSets?" -Title "Reset to Windows Defaults" -Buttons YesNoCancel -Icon Question
+    if ([string]$backupChoice -notin @('Yes','No')) { return $false }
+    if ([string]$backupChoice -eq 'Yes') {
         try {
             $bf = Backup-DeviceSettings
-            Show-DarkMessageBox -Message "Settings backed up to:`n$bf" -Title "Backup Complete" -Icon Information
+            [void](Show-DarkMessageBox -Message "Settings backed up to:`n$bf" -Title "Backup Complete" -Icon Information)
         } catch {
             Set-ExovanceUiFeedback -State Error -Text 'Backup failed - reset cancelled'
-            Show-DarkMessageBox -Message "Backup failed: $_`n`nReset was not started." -Title "Backup Error" -Icon Error
+            [void](Show-DarkMessageBox -Message "Backup failed: $_`n`nReset was not started." -Title "Backup Error" -Icon Error)
             return $false
         }
     }
 
+    # Derive the preview and the delete plan from the same live values. Explicit
+    # zero is a stored override, whereas a missing value must never be deleted.
     $rssDefaultResetKeys = @('*RssBaseProcNumber','*NumRssQueues','*RssBaseProcGroup','*RssMaxProcNumber','*RssMaxProcGroup','*MaxRssProcessors')
-    $writableDevices = @(Get-ExovanceWritableDevices -Devices $script:deviceList)
-    $changes = [System.Collections.Generic.List[object]]::new()
-    foreach ($dev in $writableDevices) {
-        $isNdisDev = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
-        $affPath = if ($isNdisDev) {
-            if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-        } elseif ($dev.Category -eq 'Network') {
-            Get-NetworkAdapterAffinityRegistryPath $dev
-        } else {
-            $dev.RegistryPath
-        }
-        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
-        $curPol = Get-CurrentDevicePolicy $affPath
-        $curMask = Get-CurrentAffinity $affPath
-        $curPri = Get-DeviceTweakerRegistryValueState -RegistryPath $msiPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePriority'
-        $rssPresent = @()
-        if ($isNdisDev -and -not [string]::IsNullOrWhiteSpace([string]$dev.RegistryPath)) {
-            foreach ($rk in $rssDefaultResetKeys) {
-                $rst = Get-ExovanceRegistryState -RegistryPath $dev.RegistryPath -Name $rk
-                if ($rst -and $rst.Present) { $rssPresent += "$rk=$($rst.Value)" }
-            }
-        }
-        $willChange = ($curPol -ne 0) -or ($curMask -ne '0x0' -and $curMask -ne '') -or ($curPri.Present) -or ($rssPresent.Count -gt 0)
-        if ($willChange) {
-            $beforeParts = @()
-            if ($curPol -ne 0) { $beforeParts += ("Policy=" + (Get-ExovancePolicyDisplayName -Policy $curPol)) }
-            if ($curMask -ne '0x0' -and $curMask -ne '') { $beforeParts += ("Mask=$curMask") }
-            if ($curPri.Present) { $beforeParts += ("Priority=$($curPri.Value)") }
-            if ($rssPresent.Count -gt 0) { $beforeParts += ("RSS(" + ($rssPresent -join ',') + ")") }
-            $changes.Add([pscustomobject]@{
-                Device = [string]$dev.DisplayName
-                Role = if ($dev.Role) { "$($dev.Category)/$($dev.Role)" } else { [string]$dev.Category }
-                Before = ($beforeParts -join ', ')
-                After = $(if ($isNdisDev) { 'Windows Default (Policy=Default, Mask/Priority/RSS bounds cleared)' } else { 'Windows Default (Policy=Default, Mask cleared, Priority cleared)' })
-                Severity = 'Info'
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($dev in (Get-ExovanceWritableDevices -Devices $script:deviceList)) {
+        $instance = if ($dev.Category -eq 'Network') { $dev.ConfigPath } else { $dev.RegistryPath }
+        if ([string]::IsNullOrWhiteSpace($instance)) { throw "Missing device instance for $($dev.DisplayName)." }
+        $role = if ($dev.Role) { "$($dev.Category)/$($dev.Role)" } else { [string]$dev.Category }
+        $groups.Add([pscustomobject]@{
+            Device = $dev.DisplayName; Role = $role
+            Path = $instance.TrimEnd('\') + '\Device Parameters\Interrupt Management\Affinity Policy'
+            Names = @('DevicePolicy','AssignmentSetOverride','DevicePriority')
+        })
+        if ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS') {
+            if ([string]::IsNullOrWhiteSpace($dev.RegistryPath)) { throw "Missing NDIS class path for $($dev.DisplayName)." }
+            $groups.Add([pscustomobject]@{
+                Device = $dev.DisplayName; Role = 'NDIS RSS'; Path = $dev.RegistryPath; Names = $rssDefaultResetKeys
             })
         }
     }
-    $curReserved = @()
-    try {
-        $resArr = [ReservedCpuSetsUiNative]::GetReservedCoresLocal([int]$script:cachedLogicalCount, $script:StartupModel)
-        for ($i = 0; $i -lt $resArr.Length; $i++) { if ($resArr[$i]) { $curReserved += $i } }
-    } catch { }
-    if ($curReserved.Count -gt 0) {
-        $changes.Add([pscustomobject]@{
-            Device = 'System ReservedCpuSets'
-            Role = 'Kernel'
-            Before = ('Reserved: CPU ' + ($curReserved -join ','))
-            After = 'Cleared (Windows Default)'
-            Severity = 'Info'
-        })
-    }
+    $groups.Add([pscustomobject]@{
+        Device = 'System ReservedCpuSets'; Role = 'Kernel'
+        Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'; Names = @('ReservedCpuSets')
+    })
 
+    $seen = @{}
+    $changes = [System.Collections.Generic.List[object]]::new()
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in $groups) {
+        $path = Get-RelativeRegistryPath $group.Path
+        if (-not $path) { throw "Invalid reset path for $($group.Device)." }
+        $before = @()
+        foreach ($name in $group.Names) {
+            $id = "$path\$name"
+            if ($seen.ContainsKey($id)) { continue }
+            $seen[$id] = $true
+            $state = Get-ExovanceRegistryState -RegistryPath $group.Path -Name $name
+            if (-not $state.Present) { continue }
+            if ($null -eq $state.Value -or $state.Kind -notin @('DWord','QWord','String','Binary')) {
+                throw "Cannot safely reset $id."
+            }
+            $value = Format-ExovanceLogRegistryState -State $state -Affinity
+            $before += "$name=$value"
+            $entries.Add([pscustomobject]@{
+                Path = $group.Path; Original = $state
+                State = [pscustomobject]@{Name=$name; Present=$false; Kind=$null; Value=$null}
+            })
+        }
+        if ($before.Count -gt 0) {
+            $changes.Add([pscustomobject]@{
+                Device = $group.Device; Role = $group.Role; Before = ($before -join ', ')
+                After = 'Remove listed overrides'; Severity = 'Info'
+            })
+        }
+    }
     if ($changes.Count -eq 0) {
-        Show-DarkMessageBox -Message "All devices and ReservedCpuSets are already at Windows default IRQ settings. No registry writes needed." -Title "Already Default" -Icon Information
+        [void](Show-DarkMessageBox -Message "No IRQ, NDIS RSS or ReservedCpuSets overrides to clear." -Title "Already Default" -Icon Information)
         return $false
     }
 
     if (-not $script:CLIMode) {
-        $proceed = Show-ExovancePlanPreviewDialog -Title 'Reset to Windows Defaults - Plan Preview' -Summary 'Custom IRQ affinity masks, non-default IRQ policies, custom IRQ priorities, NDIS RSS bounds, and ReservedCpuSets will be cleared. Hardware MSI Mode flags are preserved.' -Changes $changes -Warnings @() -Owner $form
-        if (-not $proceed) { return $false }
+        $proceed = Show-ExovancePlanPreviewDialog -Title 'Reset to Windows Defaults - Plan Preview' -Summary 'Only listed registry values will be removed, including explicit zeros. MSI settings will be preserved.' -Changes $changes -Warnings @() -Owner $form
+        if ($proceed -isnot [bool] -or -not $proceed) { return $false }
     }
 
-    foreach ($dev in $writableDevices) {
-        $isNdisDev = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
-        $affPath = if ($isNdisDev) {
-            if ($dev.ConfigPath) { $dev.ConfigPath } else { $dev.RegistryPath }
-        } elseif ($dev.Category -eq 'Network') {
-            Get-NetworkAdapterAffinityRegistryPath $dev
-        } else {
-            $dev.RegistryPath
-        }
-        $msiPath = if ($dev.Category -eq 'Network') { Get-NetworkAdapterMSIRegistryPath $dev } else { $dev.RegistryPath }
-        Remove-DeviceTweakerRegistryValue -RegistryPath $affPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'AssignmentSetOverride' | Out-Null
-        Remove-DeviceTweakerRegistryValue -RegistryPath $affPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePolicy' | Out-Null
-        Remove-DeviceTweakerRegistryValue -RegistryPath $msiPath -SubkeySuffix 'Device Parameters\Interrupt Management\Affinity Policy' -ValueName 'DevicePriority' | Out-Null
-        if ($isNdisDev -and -not [string]::IsNullOrWhiteSpace([string]$dev.RegistryPath)) {
-            foreach ($rk in $rssDefaultResetKeys) {
-                Remove-DeviceTweakerRegistryValue -RegistryPath $dev.RegistryPath -ValueName $rk | Out-Null
-            }
-        }
-    }
-    try {
-        [void][ReservedCpuSetsUiNative]::DeleteReservedCpuSetsValue($script:StartupModel)
-    } catch {
-        Add-ExovanceWriteFailure ("Failed to clear ReservedCpuSets: " + $_.Exception.Message)
-    }
-
+    Invoke-ExovanceRestorePlan -Plan ($entries.ToArray())
     try { Refresh-DeviceUI } catch { }
     try {
         $newRes = [ReservedCpuSetsUiNative]::GetReservedCoresLocal([int]$script:cachedLogicalCount, $script:StartupModel)
@@ -46114,7 +46148,7 @@ function Invoke-ExovanceResetToWindowsDefaults {
 
     Assert-ExovanceWritesSucceeded
     Set-ExovanceUiFeedback -State Applied -Text 'Reset to Windows defaults - restart recommended'
-    Show-DarkMessageBox -Message "Custom IRQ affinity masks, policies, priorities, and ReservedCpuSets have been reset to Windows defaults.`nA system restart is recommended." -Title "Reset Complete" -Icon Information
+    [void](Show-DarkMessageBox -Message "The listed overrides have been cleared. A system restart is recommended." -Title "Reset Complete" -Icon Information)
     return $true
 }
 
@@ -46161,7 +46195,7 @@ $btnReset.Add_Click({
 
         try {
             $success = Measure-Function 'Restore-DeviceSettings' { Restore-DeviceSettings -backupFile $backupFile }
-            if ($success) {
+            if ($success -is [bool] -and $success) {
                 Show-DarkMessageBox -Message "Settings restored successfully from backup.`nA system restart may be required.`n`nBackup file:`n$backupFile" -Title "Restore Complete" -Icon Information
             }
         } catch {
@@ -48648,6 +48682,9 @@ function Get-ExovanceDeviceHealthSnapshot {
     $core0Devices = [System.Collections.Generic.List[string]]::new()
     $msiOffCapable = [System.Collections.Generic.List[string]]::new()
     $unknownIrq = 0
+    $lineIrq = 0
+    $coresByDevice = @{}
+    $excludedNetwork = 0
     $pinnedDevices = 0
 
     $allDevs = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) }
@@ -48655,6 +48692,12 @@ function Get-ExovanceDeviceHealthSnapshot {
         if ($null -eq $dev -or -not $deviceControls -or -not $deviceControls.ContainsKey($dev)) { continue }
         $ctrls = $deviceControls[$dev]
         if ($null -eq $ctrls) { continue }
+        if ($dev.Category -eq 'Network' -and -not (Test-ExovanceNetworkWritable $dev)) {
+            # A disabled RSS editor on a virtual adapter can display CPU 0.
+            # It is neither evidence of a PCI assignment nor a failed IRQ probe.
+            $excludedNetwork++
+            continue
+        }
         $devName = [string]$dev.DisplayName
         $isNdis = ($dev.Category -eq 'Network' -and $dev.Role -eq 'NDIS')
         $isIrqMode = $true
@@ -48682,6 +48725,7 @@ function Get-ExovanceDeviceHealthSnapshot {
             }
         }
 
+        $coresByDevice[$dev] = @($assigned)
         if ($assigned.Count -gt 0) {
             $pinnedDevices++
             foreach ($cpu in $assigned) {
@@ -48698,8 +48742,9 @@ function Get-ExovanceDeviceHealthSnapshot {
         $msiCapable = ($ctrls.ContainsKey('MsiCapSupported') -and [bool]$ctrls['MsiCapSupported'])
         if (-not $ctrls.LiveIrq -or -not $ctrls.LiveIrq.LiveIrqKnown) {
             $unknownIrq++
-        } elseif ($msiKnown -and $msiCapable -and (-not $ctrls.LiveIrq.LiveIrqIsMessage)) {
-            $msiOffCapable.Add($devName)
+        } elseif (-not $ctrls.LiveIrq.LiveIrqIsMessage) {
+            $lineIrq++
+            if ($msiKnown -and $msiCapable) { $msiOffCapable.Add($devName) }
         }
     }
 
@@ -48714,6 +48759,9 @@ function Get-ExovanceDeviceHealthSnapshot {
         CollisionCores = $collisionCores
         MsiOffCapable  = $msiOffCapable
         UnknownIrq     = $unknownIrq
+        LineIrq        = $lineIrq
+        ExcludedNetwork = $excludedNetwork
+        CoresByDevice = $coresByDevice
         PinnedDevices  = $pinnedDevices
         TotalDevices   = $allDevs.Count
     }
@@ -48790,7 +48838,7 @@ function Update-ExovanceHealthSummary {
         $script:lblHealthCollisions.Text = if ($ru) { "Пересечения · $col" } elseif ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
         $script:lblHealthCollisions.ForeColor = if ($col -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Warning }
 
-        $script:lblHealthMsi.Text = "INTx: $msiOff  IRQ ?: $($snap.UnknownIrq)"
+        $script:lblHealthMsi.Text = "INTx: $($snap.LineIrq)  IRQ ?: $($snap.UnknownIrq)"
         $script:lblHealthMsi.ForeColor = if ($msiOff -eq 0) { [ExovancePalette]::Muted } else { [ExovancePalette]::Warning }
 
         if ($null -ne $script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) {
@@ -49295,7 +49343,9 @@ function Get-ExovanceAutoAuditReport {
     )
 
     if ($null -eq $Devices) { $Devices = if ($null -ne $script:deviceList) { @($script:deviceList) } else { @($deviceList) } }
-    $allDevs = @($Devices | Where-Object { $null -ne $_ })
+    $allDevs = @($Devices | Where-Object {
+        $null -ne $_ -and ($_.Category -ne 'Network' -or (Test-ExovanceNetworkWritable $_))
+    })
     if ($null -eq $HealthSnapshot) { $HealthSnapshot = Get-ExovanceDeviceHealthSnapshot }
     if ($null -eq $UsbPortMap) { $UsbPortMap = @(Get-ExovanceUsbPortMap) } else { $UsbPortMap = @($UsbPortMap) }
     if ($null -eq $PlatformSnapshot) { $PlatformSnapshot = Get-ExovancePlatformSnapshot }
@@ -49382,6 +49432,9 @@ function Get-ExovanceAutoAuditReport {
     }
     if ($HealthSnapshot.UnknownIrq -gt 0) {
         & $addFinding 'INFO' 'Live IRQ' ("No current IRQ data for $($HealthSnapshot.UnknownIrq) device(s).") 'Check COPY REPORT for details. REFRESH IRQ reads the allocations again.'
+    }
+    if ($HealthSnapshot.ExcludedNetwork -gt 0) {
+        & $addFinding 'INFO' 'Live IRQ' ("Excluded read-only network adapters: " + $HealthSnapshot.ExcludedNetwork) 'Virtual, non-PCI and unverified adapters are excluded from PCI IRQ and CPU routing recommendations.'
     }
     # Multiple HID interfaces may belong to one physical device.
     foreach ($role in @('Mouse','Keyboard')) {
@@ -49487,7 +49540,7 @@ function Get-ExovanceAutoAuditReport {
 
     $core0PhysId = if ($physCoreByLogical.ContainsKey(0)) { $physCoreByLogical[0] } else { 0 }
     $eligibleP = @($PCoreIndices | Where-Object { $_ -ne 0 -and ($physCoreByLogical[$_] -ne $core0PhysId) } | Sort-Object)
-    if ($eligibleP.Count -eq 0) { $eligibleP = @($PCoreIndices | Where-Object { $_ -ne 0 } | Sort-Object) }
+
 
     $deviceCcdPool = $null
     if ($dualCcd) {
@@ -49515,7 +49568,7 @@ function Get-ExovanceAutoAuditReport {
     } else {
         $eligibleP
     }
-    if ($nonZeroP.Count -eq 0 -and $null -ne $deviceCcdPool -and $deviceCcdPool.Count -gt 0) { $nonZeroP = $deviceCcdPool }
+
     $nonZeroE = @($eCoreIndices | Where-Object { $_ -ne 0 } | Sort-Object)
     $usedPreview = @{}
     $usedPhysPreview = @{}
@@ -49544,21 +49597,16 @@ function Get-ExovanceAutoAuditReport {
                 }
             }
         }
-        foreach ($c in $pool) {
-            if (-not $usedPreview.ContainsKey($c)) {
-                $usedPreview[$c] = $true
-                return $c
-            }
-        }
-        if ($pool.Count -gt 0) { return $pool[$pool.Count - 1] }
-        if ($nonZeroP.Count -gt 0) { return $nonZeroP[$nonZeroP.Count - 1] }
+        # No unused physical unit remains. Never advertise an SMT sibling or
+        # an already allocated CPU as a dedicated core.
         return -1
     }
 
-    # Sort priority: GPU -> High-Hz USB -> Other USB -> Network -> Audio -> Storage
+    # When the pool is tight, give high-rate input one physical unit before
+    # consuming a second unit for GPU. This is a read-only suggestion.
     $sortedDevs = @($allDevs | Sort-Object {
-        if ($_.Category -eq 'GPU' -or ($_.Category -eq 'PCI' -and $_.Role -eq 'GPU')) { 0 }
-        elseif ($_.Category -eq 'USB' -and $_.PSObject.Properties['MaxPollingHz'] -and [double]$_.MaxPollingHz -ge 2000) { 1 }
+        if ($_.Category -eq 'USB' -and $_.PSObject.Properties['MaxPollingHz'] -and [double]$_.MaxPollingHz -ge 2000) { 0 }
+        elseif ($_.Category -eq 'GPU' -or ($_.Category -eq 'PCI' -and $_.Role -eq 'GPU')) { 1 }
         elseif ($_.Category -eq 'USB') { 2 }
         elseif ($_.Category -eq 'Network') { 3 }
         elseif ($_.Role -eq 'Audio' -or $_.Category -eq 'Audio') { 4 }
@@ -49570,7 +49618,10 @@ function Get-ExovanceAutoAuditReport {
         $dName = if ($d.PSObject.Properties['DisplayName'] -and -not [string]::IsNullOrWhiteSpace([string]$d.DisplayName)) { [string]$d.DisplayName } else { [string]$d.Category }
         $dRole = if ($d.PSObject.Properties['Role'] -and -not [string]::IsNullOrWhiteSpace([string]$d.Role)) { [string]$d.Role } elseif ($d.PSObject.Properties['Roles'] -and $d.Roles) { (@($d.Roles) -join '/') } else { [string]$d.Category }
         $curText = 'Auto (Windows)'
-        if ($curCoresByDev.ContainsKey($dName)) {
+        if ($HealthSnapshot.CoresByDevice -and $HealthSnapshot.CoresByDevice.ContainsKey($d)) {
+            $current = $HealthSnapshot.CoresByDevice[$d]
+            if ($current.Count) { $curText = 'CPU ' + (($current | Sort-Object) -join ', ') }
+        } elseif ($curCoresByDev.ContainsKey($dName)) {
             $curText = 'CPU ' + ((@($curCoresByDev[$dName] | Sort-Object)) -join ', ')
         }
 
@@ -49620,6 +49671,10 @@ function Get-ExovanceAutoAuditReport {
             $why = if ($nonZeroE -contains $c1) { 'Low-rate background device offloaded to E-core' } else { 'Kept off Core 0 and GPU/Mouse cores' }
         }
 
+        if ($c1 -lt 0) {
+            $recText = 'Auto (Windows)'
+            $why = 'No unused physical core available in the requested pool. Keep Windows routing.'
+        }
         [void]$recRows.Add([pscustomobject]@{
             Device           = $dName
             Role             = $dRole
@@ -51262,7 +51317,7 @@ $btnAutoOpt.Add_Click({
         $gpuPreReserved = @{}
         $occupiedCores = @()
         $weakOccupiedCores = @()
-        $gpus = $deviceList | Where-Object { $_.Category -eq 'PCI' -and $_.Role -eq 'GPU' }
+        $gpus = @($deviceList | Where-Object { $_.Category -eq 'PCI' -and $_.Role -eq 'GPU' })
         $nics = $deviceList | Where-Object { $_.Category -eq 'Network' }
         $usbs = $deviceList | Where-Object { $_.Category -eq 'USB' }
         $usbs = @(ConvertTo-DeviceTweakerFastSortedUsbDevices $usbs)
@@ -51391,63 +51446,6 @@ $btnAutoOpt.Add_Click({
             return @{
                 Cores  = @([int]$selected.Unit1.PrimaryCore, [int]$selected.Unit2.PrimaryCore)
                 SmtIds = @([int]$selected.Unit1.Id, [int]$selected.Unit2.Id)
-            }
-        }
-
-        function Assign-GPUDevice($gpu, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $smtSetsParam, $htEnabledParam, [ref]$assignedMapRef, [ref]$occupiedCoresRef) {
-            AutoLog "[AutoOpt][GPU] Picking for GPU: $($gpu.DisplayName)" 'DarkGray'
-            $gpuResult = $null
-            if ($gpuPreReserved.ContainsKey($gpu)) {
-                $gpuResult = $gpuPreReserved[$gpu]
-            } else {
-                $gpuResult = Find-GPUCores -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -htEnabledParam $htEnabledParam -usedCoresRef $usedCoresRef -usedSmtSetsRef $usedSmtSetsRef
-            }
-            if ($gpuResult) {
-                $assigned = $gpuResult.Cores
-                if (-not $gpuPreReserved.ContainsKey($gpu)) {
-                    foreach ($i in 0..($assigned.Count - 1)) {
-                        $c = $assigned[$i]
-                        $sid = if ($gpuResult.SmtIds.Count -gt $i) { $gpuResult.SmtIds[$i] } else { Get-SmtSetIdForCore -core $c -smtSets $smtSetsParam }
-                        Reserve-Core $c $usedCoresRef $usedSmtSetsRef $sid
-                    }
-                }
-                $assignedMapRef.Value[$gpu] = $assigned
-                $maskInt = [uint64]0
-                foreach ($c in $assigned) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                $formattedGpuPath = Format-RegistryPathForDisplay $gpu.RegistryPath
-                AutoLog "[AutoOpt][GPU] Setting GPU affinity: $formattedGpuPath -> cores [$($assigned -join ', ')] mask 0x$hexMask" 'DarkGray'
-                $res = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                AutoLog "[AutoOpt][GPU] Set-DeviceAffinity returned: $res" 'DarkGray'
-                $occupiedCoresRef.Value += $assigned
-            } else {
-                $assigned = @()
-                $tries = 0
-                $gpuFallbackPCores = @($pCoreIndicesParam | Where-Object { [int]$_ -ne 0 })
-                while ($assigned.Count -lt 2 -and $tries -lt 200) {
-                    $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $gpuFallbackPCores -smtSetsParam $smtSetsParam -preferBestCPPC ([bool]$script:cppcEnabled)
-                    if ($f -ne $null) {
-                        if (-not ($assigned -contains $f.Core)) {
-                            $assigned += $f.Core
-                            Reserve-Core $f.Core $usedCoresRef $usedSmtSetsRef $f.SmtId
-                        }
-                    } else { break }
-                    $tries++
-                }
-                if ($assigned.Count -eq 0) {
-                    Write-Host "[AutoOpt][GPU] WARNING - couldn't assign GPU cores" -ForegroundColor Yellow
-                    $assignedMapRef.Value[$gpu] = @()
-                } else {
-                    $assignedMapRef.Value[$gpu] = $assigned
-                    $maskInt = [uint64]0
-                    foreach ($c in $assigned) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                    $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                    $formattedGpuPath = Format-RegistryPathForDisplay $gpu.RegistryPath
-                    AutoLog "[AutoOpt][GPU] Setting GPU affinity (fallback): $formattedGpuPath -> cores [$($assigned -join ', ')] mask 0x$hexMask" 'DarkGray'
-                    $res = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                    AutoLog "[AutoOpt][GPU] Set-DeviceAffinity returned: $res" 'DarkGray'
-                    $occupiedCoresRef.Value += $assigned
-                }
             }
         }
 
@@ -51664,6 +51662,7 @@ $btnAutoOpt.Add_Click({
             if ($dualNonZeroPCores.Count -eq 0) { $dualNonZeroPCores = @($pCoreIndices) }
 
             foreach ($gpu in $gpus) {
+                if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus $gpus) { continue }
                 $pre = Find-GPUCores -pCoreIndicesParam $dualNonZeroPCores -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
                 if ($pre) {
                     $gpuPreReserved[$gpu] = $pre
@@ -51675,12 +51674,13 @@ $btnAutoOpt.Add_Click({
                 }
             }
 
+            $gpuActions = New-ExovanceGpuActions -Gpus $gpus -ReservedPairs $gpuPreReserved
             if (-not $script:CLIMode) {
                 $dualPreviewChanges = [System.Collections.Generic.List[object]]::new()
                 foreach ($dev in $deviceList) {
                     if (Test-DeviceTweakerStorageDevice $dev) { continue }
-                    $targetDesc = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
-                        "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI if supported (keep limit), Pri=High"
+                    $targetDesc = if ($gpuActions.ContainsKey($dev)) {
+                        $gpuActions[$dev].After
                     } elseif ($dev.Category -eq 'Network') {
                         "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($(Get-ExovanceAutoNetworkMode $dev $script:autoNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
@@ -51698,7 +51698,7 @@ $btnAutoOpt.Add_Click({
                     })
                 }
                 if ($dualPreviewChanges.Count -gt 0) {
-                    $okDual = Show-ExovancePlanPreviewDialog -Title 'Auto-Optimization (Dual-CCD) - Plan Preview' -Summary ("Preferred CCD$($ccdSelection.PreferredCCD) remains 100% clean and unreserved for games. All device IRQs route to CCD$($ccdSelection.DeviceCCD) avoiding Core 0.") -Changes $dualPreviewChanges -Warnings @() -Owner $form
+                    $okDual = Show-ExovancePlanPreviewDialog -Title 'Auto-Optimization (Dual-CCD) - Plan Preview' -Summary ("Target CCD$($ccdSelection.DeviceCCD). Devices without a CPU assignment keep MSI and priority.") -Changes $dualPreviewChanges -Warnings @() -Owner $form
                     if (-not $okDual) {
                         Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
                         return
@@ -51716,7 +51716,7 @@ $btnAutoOpt.Add_Click({
             foreach ($aud in $audioPCI) { [void]$dualAudioDevices.Add($aud) }
 
             foreach ($gpu in $gpus) {
-                Assign-GPUDevice $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
+                Invoke-ExovanceGpuAction -Device $gpu -Action $gpuActions[$gpu] -AssignedMap $assignedMap
             }
             foreach ($usb in $dualControllerUsb) {
                 Assign-USBDevice $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCores $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
@@ -51968,7 +51968,7 @@ $btnAutoOpt.Add_Click({
             # Fallback for interleaved P+E topologies (e.g. Intel Core Ultra Arrow Lake or BIOS-disabled cores) where P-core IDs are non-contiguous
             if ($adjacentPairs.Count -eq 0 -and $sortedUnits.Count -ge 2) {
                 $nonC0Sorted = @($sortedUnits | Where-Object { -not (@($_.Cores) -contains 0) })
-                $pairPool = @(if ($nonC0Sorted.Count -ge 2) { $nonC0Sorted } else { $sortedUnits })
+                $pairPool = $nonC0Sorted
                 for ($i = 0; $i -lt $pairPool.Count - 1; $i++) {
                     $u1 = $pairPool[$i]
                     $u2 = $pairPool[$i + 1]
@@ -52173,16 +52173,12 @@ $btnAutoOpt.Add_Click({
 
             AutoLog "[Plan] Phase 5 complete: $($plan.Count) planned assignments" 'DarkGray'
 
+            $gpuActions = New-ExovanceGpuActions -Gpus $gpus -CommonPair $gpuCoreAssignment
             if (-not $script:CLIMode) {
                 $autoPreviewChanges = [System.Collections.Generic.List[object]]::new()
                 $autoPreviewWarnings = [System.Collections.Generic.List[string]]::new()
                 foreach ($gpu in @($gpus)) {
-                    $isSecIgpu = Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)
-                    $afterText = if ($isSecIgpu) {
-                        'MachineDefault (secondary iGPU - avoids discrete GPU collision), MSI if supported (keep limit), Pri=Normal'
-                    } elseif ($gpuCoreAssignment.Count -ge 2) {
-                        "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI if supported (keep limit), Pri=High"
-                    } else { 'No adjacent GPU pair found (unchanged)' }
+                    $afterText = $gpuActions[$gpu].After
                     $autoPreviewChanges.Add([pscustomobject]@{
                         Device = [string]$gpu.DisplayName; Role = 'PCI/GPU'; Before = 'Current registry'; After = $afterText; Severity = 'Info'
                     })
@@ -52209,7 +52205,7 @@ $btnAutoOpt.Add_Click({
                     })
                 }
                 if ($autoPreviewChanges.Count -gt 0) {
-                    $summaryText = "Core 0 (BSP) is avoided for all gaming devices. High-polling (2K+ Hz) mice/controllers stay on P-cores; low-rate devices offload to Ring E-cores when available. Storage & PCI HDA Audio MSI/Priority are left untouched."
+                    $summaryText = "The plan prefers non-Core-0 P-cores for high-rate input where available. Devices without a CPU assignment, storage and PCI HDA audio keep MSI and priority."
                     $okAuto = Show-ExovancePlanPreviewDialog -Title 'Auto-Optimization - Plan Preview' -Summary $summaryText -Changes $autoPreviewChanges -Warnings @($autoPreviewWarnings | Select-Object -Unique) -Owner $form
                     if (-not $okAuto) {
                         Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
@@ -52219,27 +52215,7 @@ $btnAutoOpt.Add_Click({
             }
 
             foreach ($gpu in $gpus) {
-                if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)) {
-                    AutoLog "[Exec][GPU] Secondary iGPU '$($gpu.DisplayName)' -> MachineDefault (avoids collision with discrete GPU)" 'DarkGray'
-                    [void](Clear-DeviceAffinity $gpu.RegistryPath)
-                    $assignedMap[$gpu] = @()
-                } elseif ($gpuCoreAssignment.Count -ge 2) {
-                    $assignedMap[$gpu] = $gpuCoreAssignment
-                    $maskInt = [uint64]0
-                    foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                    $hexMask = "{0:X16}" -f $maskInt
-                    AutoLog "[Exec][GPU] cores [$($gpuCoreAssignment -join ', ')] mask 0x$hexMask" 'DarkGray'
-                    Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask) | Out-Null
-                    $occupiedCores += $gpuCoreAssignment
-                    foreach ($c in $gpuCoreAssignment) {
-                        $usedCores[[int]$c] = $true
-                        $sid = Get-SmtSetIdForCore -core $c -smtSets $smtSets
-                        if ($sid -ne $null) { $usedSmtSets[[int]$sid] = $true }
-                    }
-                } else {
-                    Write-Host "[Exec][GPU] WARNING - no GPU cores planned" -ForegroundColor Yellow
-                    $assignedMap[$gpu] = @()
-                }
+                Invoke-ExovanceGpuAction -Device $gpu -Action $gpuActions[$gpu] -AssignedMap $assignedMap
             }
 
             foreach ($kv in $plan.GetEnumerator()) {
@@ -52974,56 +52950,6 @@ $btnSecretOpt.Add_Click({
             }
         }
 
-        function Assign-GPUDeviceSecret($gpu, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $smtSetsParam, $htEnabledParam, [ref]$assignedMapRef, [ref]$occupiedCoresRef) {
-            $gpuResult = $null
-            if ($gpuPreReserved.ContainsKey($gpu)) {
-                $gpuResult = $gpuPreReserved[$gpu]
-            } else {
-                $gpuResult = Find-GPUCoresSecret -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -htEnabledParam $htEnabledParam -usedCoresRef $usedCoresRef -usedSmtSetsRef $usedSmtSetsRef
-            }
-            if ($gpuResult) {
-                $assigned = $gpuResult.Cores
-                if (-not $gpuPreReserved.ContainsKey($gpu)) {
-                    foreach ($i in 0..($assigned.Count - 1)) {
-                        $c = $assigned[$i]
-                        $sid = if ($gpuResult.SmtIds.Count -gt $i) { $gpuResult.SmtIds[$i] } else { Get-SmtSetIdForCore -core $c -smtSets $smtSetsParam }
-                        Reserve-Core $c $usedCoresRef $usedSmtSetsRef $sid
-                    }
-                }
-                $assignedMapRef.Value[$gpu] = $assigned
-                $maskInt = [uint64]0
-                foreach ($c in $assigned) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask) | Out-Null
-                $occupiedCoresRef.Value += $assigned
-            } else {
-                $assigned = @()
-                $tries = 0
-                $gpuFallbackPCores = @($pCoreIndicesParam | Where-Object { [int]$_ -ne 0 })
-                while ($assigned.Count -lt 2 -and $tries -lt 200) {
-                    $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $gpuFallbackPCores -smtSetsParam $smtSetsParam -preferBestCPPC ([bool]$script:cppcEnabled)
-                    if ($f -ne $null) {
-                        if (-not ($assigned -contains $f.Core)) {
-                            $assigned += $f.Core
-                            Reserve-Core $f.Core $usedCoresRef $usedSmtSetsRef $f.SmtId
-                        }
-                    } else { break }
-                    $tries++
-                }
-                if ($assigned.Count -eq 0) {
-                    Write-Host "[Exovance/Alternate][GPU] WARNING - couldn't assign GPU cores" -ForegroundColor Yellow
-                    $assignedMapRef.Value[$gpu] = @()
-                } else {
-                    $assignedMapRef.Value[$gpu] = $assigned
-                    $maskInt = [uint64]0
-                    foreach ($c in $assigned) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                    $hexMask = "{0:X16}" -f ([uint64]$maskInt)
-                    Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask) | Out-Null
-                    $occupiedCoresRef.Value += $assigned
-                }
-            }
-        }
-
         function Assign-NICDeviceSecret($nic, [ref]$usedCoresRef, [ref]$usedSmtSetsRef, $pCoreIndicesParam, $smtSetsParam, [ref]$assignedMapRef, [ref]$weakOccupiedCoresRef, [bool]$preferBest) {
             $f = Find-FreePCoreLocal -usedCoresRef $usedCoresRef -usedSmtRef $usedSmtSetsRef -pCoreIndicesParam $pCoreIndicesParam -smtSetsParam $smtSetsParam -preferBestCPPC $preferBest
             $shared = $false
@@ -53189,6 +53115,7 @@ $btnSecretOpt.Add_Click({
             if ($dualNonZeroPCoresSecret.Count -eq 0) { $dualNonZeroPCoresSecret = @($pCoreIndices) }
 
             foreach ($gpu in @($gpus)) {
+                if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus $gpus) { continue }
                 $pre = Find-GPUCoresSecret -pCoreIndicesParam $dualNonZeroPCoresSecret -smtSetsParam $smtSets -htEnabledParam $htEnabled -usedCoresRef ([ref]$usedCores) -usedSmtSetsRef ([ref]$usedSmtSets)
                 if ($pre) {
                     $gpuPreReserved[$gpu] = $pre
@@ -53200,12 +53127,13 @@ $btnSecretOpt.Add_Click({
                 }
             }
 
+            $gpuActions = New-ExovanceGpuActions -Gpus $gpus -ReservedPairs $gpuPreReserved
             if (-not $script:CLIMode) {
                 $secDualChanges = [System.Collections.Generic.List[object]]::new()
                 foreach ($dev in $deviceList) {
                     if (Test-DeviceTweakerStorageDevice $dev) { continue }
-                    $afterStr = if ($dev.Category -eq 'PCI' -and $dev.Role -eq 'GPU' -and $gpuPreReserved.ContainsKey($dev)) {
-                        "CCD$($ccdSelection.DeviceCCD) GPU pair [CPU $($gpuPreReserved[$dev].Cores -join ',')], MSI if supported (keep limit), Pri=High"
+                    $afterStr = if ($gpuActions.ContainsKey($dev)) {
+                        $gpuActions[$dev].After
                     } elseif ($dev.Category -eq 'Network') {
                         "CCD$($ccdSelection.DeviceCCD) non-Core-0 core ($(Get-ExovanceAutoNetworkMode $dev $script:secretNdisAffinityMode))" + $(if ($applyNdisMsi) { ', MSI if supported (keep limit), Pri=Normal' } else { '' })
                     } elseif (Test-ExovanceProtectedPciAudio -Device $dev) {
@@ -53228,7 +53156,7 @@ $btnSecretOpt.Add_Click({
                     })
                 }
                 if ($secDualChanges.Count -gt 0) {
-                    $okSecDual = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Dual-CCD) - Plan Preview' -Summary ("Preferred CCD$($ccdSelection.PreferredCCD) stays clean for games. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secDualChanges -Warnings @() -Owner $form
+                    $okSecDual = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Dual-CCD) - Plan Preview' -Summary ("Target CCD$($ccdSelection.DeviceCCD). Devices without a CPU assignment keep MSI and priority. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secDualChanges -Warnings @() -Owner $form
                     if (-not $okSecDual) {
                         Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
                         return
@@ -53253,7 +53181,7 @@ $btnSecretOpt.Add_Click({
             foreach ($aud in $audioPCI) { [void]$secretDualAudioDevices.Add($aud) }
 
             foreach ($gpu in @($gpus)) {
-                Assign-GPUDeviceSecret $gpu ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $smtSets $htEnabled ([ref]$assignedMap) ([ref]$occupiedCores)
+                Invoke-ExovanceGpuAction -Device $gpu -Action $gpuActions[$gpu] -AssignedMap $assignedMap
             }
             foreach ($usb in $secretDualControllerUsb) {
                 Assign-USBDeviceSecret $usb ([ref]$usedCores) ([ref]$usedSmtSets) $dualNonZeroPCoresSecret $eCoreIndices $smtSets ([ref]$assignedMap) ([ref]$occupiedCores) ([ref]$weakOccupiedCores) -preferBest $true
@@ -53435,16 +53363,12 @@ $btnSecretOpt.Add_Click({
                 }
             }
 
+            $gpuActions = New-ExovanceGpuActions -Gpus $gpus -CommonPair $gpuCoreAssignment
             if (-not $script:CLIMode) {
                 $secPreviewChanges = [System.Collections.Generic.List[object]]::new()
                 $secPreviewWarnings = [System.Collections.Generic.List[string]]::new()
                 foreach ($gpu in @($gpus)) {
-                    $isSecIgpu = Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)
-                    $afterText = if ($isSecIgpu) {
-                        'MachineDefault (secondary iGPU - avoids discrete GPU collision), MSI if supported (keep limit), Pri=Normal'
-                    } elseif ($gpuCoreAssignment.Count -ge 2) {
-                        "CPU $($gpuCoreAssignment -join ',') (Adjacent P-cores), MSI if supported (keep limit), Pri=High"
-                    } else { 'No adjacent GPU pair found (cleared to Default)' }
+                    $afterText = $gpuActions[$gpu].After
                     $secPreviewChanges.Add([pscustomobject]@{
                         Device = [string]$gpu.DisplayName; Role = 'PCI/GPU'; Before = 'Current registry'; After = $afterText; Severity = 'Info'
                     })
@@ -53476,7 +53400,7 @@ $btnSecretOpt.Add_Click({
                     })
                 }
                 if ($secPreviewChanges.Count -gt 0) {
-                    $okSec = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Consolidated) - Plan Preview' -Summary ("Minimal-footprint layout: GPU pair + dedicated Input core + consolidated Background/Audio core + separate NIC core, all avoiding Core 0. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secPreviewChanges -Warnings @($secPreviewWarnings | Select-Object -Unique) -Owner $form
+                    $okSec = Show-ExovancePlanPreviewDialog -Title 'Alternate Plan (Consolidated) - Plan Preview' -Summary ("Consolidated plan. Input, background and network devices may share cores. Devices without a CPU assignment keep MSI and priority. ReservedCpuSets: $($reservedCpuSetsPlan.Reason).") -Changes $secPreviewChanges -Warnings @($secPreviewWarnings | Select-Object -Unique) -Owner $form
                     if (-not $okSec) {
                         Set-ExovanceUiFeedback -State Ready -Text 'Cancelled - no automatic changes applied'
                         return
@@ -53532,34 +53456,8 @@ $btnSecretOpt.Add_Click({
                 }
             }
 
-            if (@($gpus).Count -gt 0) {
-                if ($gpuCoreAssignment.Count -ge 2) {
-                    foreach ($gpu in @($gpus)) {
-                        if (Test-ExovanceSecondaryIntegratedGpu -Device $gpu -AllGpus @($gpus)) {
-                            $assignedMap[$gpu] = @()
-                            [void](Clear-DeviceAffinity $gpu.RegistryPath)
-                            continue
-                        }
-                        $assignedMap[$gpu] = $gpuCoreAssignment
-                        $maskInt = [uint64]0
-                        foreach ($c in $gpuCoreAssignment) { $maskInt = $maskInt -bor ([uint64]1 -shl $c) }
-                        $hexMask = "{0:X16}" -f $maskInt
-                        $setGpuOk = Set-DeviceAffinity $gpu.RegistryPath ("0x" + $hexMask)
-                        if (-not $setGpuOk) { Write-Host "[Exovance/Alternate][GPU][WRITE] ERROR: Set-DeviceAffinity returned false." -ForegroundColor Red }
-                        $occupiedCores += $gpuCoreAssignment
-                        foreach ($c in $gpuCoreAssignment) {
-                            $usedCores[[int]$c] = $true
-                            $sid = Get-SmtSetIdForCore -core $c -smtSets $smtSets
-                            if ($sid -ne $null) { $usedSmtSets[[int]$sid] = $true }
-                        }
-                    }
-                } else {
-                    Write-Host "[Exovance/Alternate][GPU] WARNING - no valid adjacent GPU pair found; clearing stale GPU affinity." -ForegroundColor Yellow
-                    foreach ($gpu in @($gpus)) {
-                        $assignedMap[$gpu] = @()
-                        [void](Clear-DeviceAffinity $gpu.RegistryPath)
-                    }
-                }
+            foreach ($gpu in $gpus) {
+                Invoke-ExovanceGpuAction -Device $gpu -Action $gpuActions[$gpu] -AssignedMap $assignedMap
             }
         }
 
