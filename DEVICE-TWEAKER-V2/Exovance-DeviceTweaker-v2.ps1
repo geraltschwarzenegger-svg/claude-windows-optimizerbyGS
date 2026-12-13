@@ -1715,6 +1715,8 @@ function Enter-DeviceTweakerUiAction {
         $script:ExovanceEditorsWereEnabled = $script:scrollInnerPanel.Enabled
         $script:scrollInnerPanel.Enabled = $false
     }
+    if ($script:deviceToolbarPanel) { $script:deviceToolbarPanel.Enabled = $false }
+    if ($script:btnReadIrq) { $script:btnReadIrq.Enabled = $false }
     Set-ExovanceUiFeedback -State Working -Text ("Working - " + $Name)
 
     try {
@@ -1801,6 +1803,8 @@ function Exit-DeviceTweakerUiAction {
             try { Update-ExovanceDeviceLogSnapshot -Devices $script:deviceList -LogicalCount $script:cachedLogicalCount -PhysicalCount (Get-PhysicalCoreCount) -Phase After } catch { Write-ExovanceLogEvent -Level Warning -Code SnapshotUnavailable -Stage Snapshot -Message ('Снимок после действия недоступен: '+$_.Exception.Message) }
             Complete-ExovanceLoggedAction -State $script:ExovanceUiState -Text $script:ExovanceUiMessage
         }
+        if ($script:deviceToolbarPanel) { $script:deviceToolbarPanel.Enabled = $true }
+        if ($script:btnReadIrq) { $script:btnReadIrq.Enabled = $true }
         $script:deviceTweakerBusy = $false
         $script:deviceTweakerBusyOwner = $null
     }
@@ -2908,25 +2912,25 @@ using Microsoft.Win32.SafeHandles;
 
 public static class ExovancePalette
 {
-    public static readonly Color Background = Color.FromArgb(11, 14, 20);
-    public static readonly Color SurfaceAlt = Color.FromArgb(15, 20, 30);
-    public static readonly Color Card = Color.FromArgb(19, 24, 35);
-    public static readonly Color Raised = Color.FromArgb(27, 35, 52);
-    public static readonly Color Border = Color.FromArgb(42, 54, 79);
-    public static readonly Color Text = Color.FromArgb(241, 245, 249);
-    public static readonly Color Muted = Color.FromArgb(148, 163, 184);
-    public static readonly Color Accent = Color.FromArgb(56, 189, 248);
-    public static readonly Color Violet = Color.FromArgb(167, 139, 250);
-    public static readonly Color Info = Color.FromArgb(96, 165, 250);
-    public static readonly Color Warning = Color.FromArgb(251, 191, 36);
-    public static readonly Color Error = Color.FromArgb(251, 113, 133);
-    public static readonly Color ScrollThumb = Color.FromArgb(51, 65, 85);
-    public static readonly Color ScrollThumbHover = Color.FromArgb(71, 85, 105);
-    public static readonly Color LockedFill = Color.FromArgb(21, 27, 40);
-    public static readonly Color LockedText = Color.FromArgb(133, 150, 174);
+    public static readonly Color Background = Color.FromArgb(9, 11, 14);
+    public static readonly Color SurfaceAlt = Color.FromArgb(20, 24, 29);
+    public static readonly Color Card = Color.FromArgb(16, 19, 24);
+    public static readonly Color Raised = Color.FromArgb(26, 32, 40);
+    public static readonly Color Border = Color.FromArgb(48, 57, 67);
+    public static readonly Color Text = Color.FromArgb(240, 244, 247);
+    public static readonly Color Muted = Color.FromArgb(160, 173, 186);
+    public static readonly Color Accent = Color.FromArgb(83, 225, 192);
+    public static readonly Color Violet = Color.FromArgb(186, 166, 255);
+    public static readonly Color Info = Color.FromArgb(128, 190, 255);
+    public static readonly Color Warning = Color.FromArgb(255, 195, 106);
+    public static readonly Color Error = Color.FromArgb(255, 136, 151);
+    public static readonly Color ScrollThumb = Color.FromArgb(70, 84, 96);
+    public static readonly Color ScrollThumbHover = Color.FromArgb(117, 136, 147);
+    public static readonly Color LockedFill = Color.FromArgb(22, 26, 32);
+    public static readonly Color LockedText = Color.FromArgb(147, 160, 175);
     public static Color CpuFill(bool selected, bool hovered)
     {
-        return selected ? Color.FromArgb(17, 42, 66) : (hovered ? Raised : Card);
+        return selected ? Color.FromArgb(16, 54, 50) : (hovered ? Color.FromArgb(34, 46, 53) : SurfaceAlt);
     }
     public static Color CpuBorder(bool selected, bool hovered)
     {
@@ -2976,7 +2980,7 @@ public static class ExovanceInteractionState
 public static class ExovanceVisuals
 {
     private static readonly HashSet<Control> Styled = new HashSet<Control>();
-    private static readonly Font BadgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+    private static readonly Font BadgeFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
     public static GraphicsPath Round(Rectangle r, int radius)
     {
         GraphicsPath path = new GraphicsPath();
@@ -2996,70 +3000,40 @@ public static class ExovanceVisuals
     {
         SmoothingMode old = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Rectangle rect = new Rectangle(bounds.X + 1, bounds.Y + 9, Math.Max(2, bounds.Width - 3), Math.Max(2, bounds.Height - 11));
-        using (GraphicsPath path = Round(rect, 12))
+        Rectangle r = new Rectangle(bounds.Left + 1, bounds.Top + 1, Math.Max(2, bounds.Width - 3), Math.Max(2, bounds.Height - 3));
+        using (GraphicsPath path = Round(r, 13))
         using (SolidBrush fill = new SolidBrush(ExovancePalette.Card))
-        using (Pen border = new Pen(ExovancePalette.Border, 1f))
+        using (Pen edge = new Pen(ExovancePalette.Border))
         {
             g.FillPath(fill, path);
-            g.DrawPath(border, path);
+            g.DrawPath(edge, path);
+            g.DrawLine(edge, r.Left + 20, r.Top + 49, r.Right - 20, r.Top + 49);
         }
-        using (Pen sheen = new Pen(Color.FromArgb(24, 255, 255, 255), 1f))
-        {
-            g.DrawLine(sheen, rect.Left + 14, rect.Top + 1, rect.Right - 14, rect.Top + 1);
-        }
-        int rightReserve = 16;
-        if (!String.IsNullOrEmpty(secondaryBadgeText) || !String.IsNullOrEmpty(badgeText))
-        {
-            Font badgeFont = BadgeFont;
-            if (!String.IsNullOrEmpty(secondaryBadgeText))
-            {
-                Color c2 = secondaryBadgeColor.IsEmpty ? ExovancePalette.Muted : secondaryBadgeColor;
-                Size sz2 = HeaderSurface.MeasureTextSize(secondaryBadgeText, badgeFont);
-                int w2 = sz2.Width + 14;
-                int h2 = Math.Max(18, sz2.Height + 2);
-                Rectangle pill2 = new Rectangle(rect.Right - rightReserve - w2, bounds.Top + 1, w2, h2);
-                using (GraphicsPath pp2 = Round(pill2, 6))
-                using (SolidBrush bf2 = new SolidBrush(Color.FromArgb(30, c2.R, c2.G, c2.B)))
-                using (SolidBrush bg2 = new SolidBrush(ExovancePalette.Card))
-                using (Pen bp2 = new Pen(Color.FromArgb(140, c2.R, c2.G, c2.B)))
-                {
-                    g.FillPath(bg2, pp2);
-                    g.FillPath(bf2, pp2);
-                    g.DrawPath(bp2, pp2);
-                }
-                TextRenderer.DrawText(g, secondaryBadgeText, badgeFont, pill2, c2, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                rightReserve += w2 + 8;
-            }
-            if (!String.IsNullOrEmpty(badgeText))
-            {
-                Color c1 = badgeColor.IsEmpty ? ExovancePalette.Accent : badgeColor;
-                Size sz1 = HeaderSurface.MeasureTextSize(badgeText, badgeFont);
-                int w1 = sz1.Width + 14;
-                int h1 = Math.Max(18, sz1.Height + 2);
-                Rectangle pill1 = new Rectangle(rect.Right - rightReserve - w1, bounds.Top + 1, w1, h1);
-                using (GraphicsPath pp1 = Round(pill1, 6))
-                using (SolidBrush bf1 = new SolidBrush(Color.FromArgb(34, c1.R, c1.G, c1.B)))
-                using (SolidBrush bg1 = new SolidBrush(ExovancePalette.Card))
-                using (Pen bp1 = new Pen(Color.FromArgb(160, c1.R, c1.G, c1.B)))
-                {
-                    g.FillPath(bg1, pp1);
-                    g.FillPath(bf1, pp1);
-                    g.DrawPath(bp1, pp1);
-                }
-                TextRenderer.DrawText(g, badgeText, badgeFont, pill1, c1, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                rightReserve += w1 + 10;
-            }
-        }
+        int right = r.Right - 18;
+        right = DrawBadge(g, secondaryBadgeText, secondaryBadgeColor, right, r.Top + 12);
+        right = DrawBadge(g, badgeText, badgeColor, right, r.Top + 12);
         if (!String.IsNullOrEmpty(title))
         {
-            Size label = HeaderSurface.MeasureTextSize(title, font);
-            int maxTitleW = Math.Max(1, bounds.Width - 18 - rightReserve);
-            Rectangle labelRect = new Rectangle(bounds.Left + 14, bounds.Top, Math.Min(maxTitleW, label.Width + 14), label.Height + 2);
-            using (SolidBrush fill = new SolidBrush(ExovancePalette.Card)) { g.FillRectangle(fill, labelRect); }
-            TextRenderer.DrawText(g, title, font, labelRect, ExovancePalette.Text, TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            Rectangle text = new Rectangle(r.Left + 19, r.Top, Math.Max(1, right - r.Left - 27), 48);
+            TextRenderer.DrawText(g, title, CardTitle, text, ExovancePalette.Text,
+                TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
         g.SmoothingMode = old;
+    }
+    public static readonly Font CardTitle = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+    private static int DrawBadge(Graphics g, string text, Color color, int right, int y)
+    {
+        if (String.IsNullOrEmpty(text)) { return right; }
+        if (color.IsEmpty) { color = ExovancePalette.Muted; }
+        int width = Math.Min(104, HeaderSurface.MeasureTextSize(text, BadgeFont).Width + 18);
+        Rectangle badge = new Rectangle(right - width, y, width, 25);
+        using (GraphicsPath path = Round(badge, 6))
+        using (SolidBrush wash = new SolidBrush(Color.FromArgb(29, color))) { g.FillPath(wash, path); }
+        TextRenderer.DrawText(g, text, BadgeFont, badge, color, TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        return badge.Left - 8;
     }
     public static void ApplyTo(Control root)
     {
@@ -3075,7 +3049,7 @@ public static class ExovanceVisuals
                 combo.BackColor = ExovancePalette.Raised;
                 combo.ForeColor = ExovancePalette.Text;
                 combo.DrawMode = DrawMode.OwnerDrawFixed;
-                combo.ItemHeight = Math.Max(22, combo.Font.Height + 4);
+                combo.ItemHeight = Math.Max(24, combo.Font.Height + 6);
                 combo.DrawItem -= DrawComboItem;
                 combo.DrawItem += DrawComboItem;
                 combo.SelectionChangeCommitted += delegate { ExovanceInteractionState.MarkChanged(); };
@@ -3088,7 +3062,7 @@ public static class ExovanceVisuals
                 nud.BorderStyle = BorderStyle.FixedSingle;
             }
             TextBoxBase input = root as TextBoxBase;
-            if (input != null) { input.BackColor = ExovancePalette.Raised; input.ForeColor = ExovancePalette.Text; }
+            if (input != null && !(input.Parent is ExovanceSearchBox)) { input.BackColor = ExovancePalette.Raised; input.ForeColor = ExovancePalette.Text; }
             Button button = root as Button;
             if (button != null && !(button is ExovanceActionButton))
             {
@@ -3122,6 +3096,128 @@ public static class ExovanceVisuals
     }
 }
 
+// Windows PowerShell 5.1 hosts fixed-unit WinForms controls. Ask Windows to scale
+// GDI text on this thread only. Older Windows hosts retain their current context.
+public static class ExovanceDisplay
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [ThreadStatic] private static IntPtr previous;
+    public static void Enter()
+    {
+        if (previous != IntPtr.Zero || Environment.OSVersion.Platform != PlatformID.Win32NT) { return; }
+        try { previous = SetThreadDpiAwarenessContext(new IntPtr(-5)); }
+        catch (EntryPointNotFoundException) { }
+    }
+    public static void Leave()
+    {
+        if (previous == IntPtr.Zero) { return; }
+        SetThreadDpiAwarenessContext(previous);
+        previous = IntPtr.Zero;
+    }
+    public static void CenterWorkspace(Form window, Panel content, int width)
+    {
+        content.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        window.AutoScroll = window.ClientSize.Width < width;
+        window.MinimumSize = new Size(Math.Min(window.Width, width + window.Width - window.ClientSize.Width), window.MinimumSize.Height);
+        EventHandler resize = delegate {
+            if (window.WindowState == FormWindowState.Minimized) { return; }
+            int left = Math.Max(0, (window.ClientSize.Width - width) / 2);
+            content.SetBounds(left + window.AutoScrollPosition.X, 0, width, Math.Max(1, window.ClientSize.Height));
+        };
+        window.ClientSizeChanged += resize;
+        window.Shown += resize;
+        resize(null, EventArgs.Empty);
+    }
+}
+
+// Use the native combo list, focus, keyboard handling and accessibility events.
+// Replace only the high-contrast white arrow and outline in the closed state.
+public sealed class ExovanceComboBox : ComboBox
+{
+    public ExovanceComboBox()
+    {
+        SetStyle(ControlStyles.ResizeRedraw, true);
+    }
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg != 15 || !IsHandleCreated || IsDisposed || Width < 32 || Height < 8) { return; }
+        using (Graphics g = Graphics.FromHwnd(Handle))
+        using (SolidBrush background = new SolidBrush(Enabled ? ExovancePalette.Raised : ExovancePalette.LockedFill))
+        using (Pen edge = new Pen(Focused ? ExovancePalette.Accent : ExovancePalette.Border))
+        using (Pen arrow = new Pen(Enabled ? ExovancePalette.Text : ExovancePalette.LockedText, 1.6f))
+        {
+            int w = Math.Max(23, SystemInformation.VerticalScrollBarWidth + 4);
+            g.FillRectangle(background, Width - w, 0, w, Height);
+            g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int x = Width - w / 2 - 2, y = Height / 2;
+            g.DrawLines(arrow, new Point[] {new Point(x - 4, y - 2), new Point(x, y + 2), new Point(x + 4, y - 2)});
+        }
+    }
+}
+
+public sealed class ExovanceSearchBox : Panel
+{
+    private TextBox input;
+    private Label hint;
+    private bool russian;
+    public bool Russian
+    {
+        get { return russian; }
+        set { russian = value; UpdateHint(); }
+    }
+    private void UpdateHint()
+    {
+        if (input == null || hint == null) { return; }
+        hint.Text = russian ? "Поиск устройств    Ctrl+F" : "Find a device    Ctrl+F";
+        hint.Visible = !input.Focused && input.TextLength == 0;
+        hint.SetBounds(33, 2, Math.Max(1, Width - 38), Math.Max(1, Height - 4));
+        Invalidate();
+    }
+    public void Bind(TextBox editor, Form owner)
+    {
+        DoubleBuffered = true;
+        input = editor;
+        Controls.Add(input);
+        hint = new Label { ForeColor = ExovancePalette.Muted, BackColor = BackColor, Font = input.Font,
+            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Cursor = Cursors.IBeam };
+        Controls.Add(hint);
+        hint.BringToFront();
+        hint.Click += delegate { input.Focus(); };
+        Click += delegate { input.Focus(); };
+        Resize += delegate { UpdateHint(); };
+        input.TextChanged += delegate { UpdateHint(); };
+        input.GotFocus += delegate { UpdateHint(); };
+        input.LostFocus += delegate { UpdateHint(); };
+        owner.KeyDown += delegate(object sender, KeyEventArgs e) {
+            if (!Enabled || IsDisposed) { return; }
+            if (e.KeyData == (Keys.Control | Keys.F)) { input.Focus(); input.SelectAll(); }
+            else if (e.KeyData == Keys.Escape && input.Focused) { input.Clear(); }
+            else { return; }
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        };
+        UpdateHint();
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int y = Height / 2;
+        using (GraphicsPath shape = ExovanceVisuals.Round(new Rectangle(1, 1, Width - 3, Height - 3), 7))
+        using (Pen edge = new Pen(ContainsFocus ? ExovancePalette.Accent : ExovancePalette.Border))
+        using (Pen loupe = new Pen(ExovancePalette.Muted, 1.6f))
+        {
+            g.DrawPath(edge, shape);
+            g.DrawEllipse(loupe, 12, y - 7, 10, 10);
+            g.DrawLine(loupe, 21, y + 2, 26, y + 7);
+        }
+    }
+}
+
 public sealed class ExovanceActionButton : Button
 {
     private bool _hover;
@@ -3147,24 +3243,63 @@ public sealed class ExovanceActionButton : Button
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    public bool IsFilter { get; set; }
+    public bool IsTool { get; set; }
+    public string Glyph { get; set; }
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         Color backdrop = !CornerBackdropColor.IsEmpty ? CornerBackdropColor : (Parent != null ? Parent.BackColor : ExovancePalette.Background);
         g.Clear(backdrop);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        bool lit = Enabled && (Primary || _hover);
-        Color fill = Primary ? ExovancePalette.Accent : (_hover ? Color.FromArgb(30, 44, 68) : ExovancePalette.Raised);
-        if (_pressed && Enabled) { fill = Color.FromArgb(28, 128, 184); }
-        if (!Enabled) { fill = _busy ? Color.FromArgb(20, 52, 82) : ExovancePalette.Card; }
-        Color edge = lit || _busy ? ExovancePalette.Accent : ExovancePalette.Border;
+        bool active = Enabled && (_hover || (Focused && ShowFocusCues));
+        bool solid = Primary && !IsFilter && !IsTool && Enabled;
+        Color fill = solid ? (active ? Color.FromArgb(120, 241, 213) : ExovancePalette.Accent) :
+            (active ? Color.FromArgb(37, 49, 56) : (IsFilter || IsTool ? backdrop : ExovancePalette.Raised));
+        Color text = !Enabled ? ExovancePalette.Muted : solid ? ExovancePalette.Background :
+            (Primary || active ? ExovancePalette.Accent : Glyph == "RESET" ? ExovancePalette.Error :
+            (IsFilter || IsTool ? ExovancePalette.Muted : ExovancePalette.Text));
+        if (_pressed && Enabled) { fill = solid ? Color.FromArgb(57, 193, 165) : ExovancePalette.CpuFill(true, false); }
+        if (IsFilter && Primary) { fill = ExovancePalette.CpuFill(true, false); }
         Rectangle rect = new Rectangle(1, 1, Math.Max(2, Width - 3), Math.Max(2, Height - 3));
-        using (GraphicsPath path = ExovanceVisuals.Round(rect, 9))
+        Color edge = solid || active ? ExovancePalette.Accent : (IsFilter || IsTool ? fill : ExovancePalette.Border);
+        using (GraphicsPath path = ExovanceVisuals.Round(rect, 7))
         using (SolidBrush brush = new SolidBrush(fill))
         using (Pen pen = new Pen(edge, Focused && ShowFocusCues ? 2f : 1f)) { g.FillPath(brush, path); g.DrawPath(pen, path); }
-        Color text = Primary && Enabled ? ExovancePalette.Background : (Enabled || _busy ? ExovancePalette.Text : ExovancePalette.Muted);
-        TextRenderer.DrawText(g, _busy ? "Working..." : Text, Font, Rectangle.Inflate(ClientRectangle, -9, -3), text,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        string label = _busy ? "Working..." : Text;
+        TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        Rectangle area = Rectangle.Inflate(ClientRectangle, -5, -2);
+        int labelWidth = TextRenderer.MeasureText(label, Font, new Size(32767, 99), flags).Width;
+        if (!String.IsNullOrEmpty(Glyph) && !_busy && Width >= labelWidth + 42)
+        {
+            int x = (Width - labelWidth - 27) / 2, y = Height / 2 - 8;
+            using (Pen p = new Pen(text, 1.65f))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                if (Glyph == "APPLY") { g.DrawLines(p, new Point[] { new Point(x, y + 8), new Point(x + 6, y + 14), new Point(x + 16, y + 3) }); }
+                else if (Glyph == "BACKUP") {
+                    g.DrawArc(p, x, y, 16, 16, 190, 160);
+                    g.DrawLine(p, x, y + 8, x, y + 15); g.DrawLine(p, x + 16, y + 8, x + 16, y + 15);
+                    g.DrawLine(p, x, y + 15, x + 16, y + 15); g.DrawLine(p, x + 8, y + 6, x + 8, y + 10);
+                } else if (Glyph == "RESET") {
+                    g.DrawArc(p, x + 1, y + 1, 14, 14, 216, 293);
+                    g.DrawLines(p, new Point[] {new Point(x + 1,y), new Point(x + 1,y + 5), new Point(x + 6,y + 5)});
+                } else if (Glyph == "AUTO OPTIMIZATION") {
+                    g.DrawPolygon(p, new Point[] { new Point(x + 9,y),new Point(x + 1,y + 9),new Point(x + 7,y + 9),
+                        new Point(x + 6,y + 17),new Point(x + 15,y + 6),new Point(x + 9,y + 6)});
+                } else {
+                    for (int i = 0; i < 3; i++) {
+                        int cy = y + 2 + i * 6, cx = x + (i == 1 ? 11 : 4);
+                        g.DrawLine(p, x, cy, cx - 2, cy); g.DrawEllipse(p, cx - 2, cy - 2, 4, 4);
+                        g.DrawLine(p, cx + 2, cy, x + 16, cy);
+                    }
+                }
+            }
+            area.X += 27; area.Width -= 27;
+        }
+        TextRenderer.DrawText(g, label, Font, area, text, flags);
         if (Focused && ShowFocusCues) { ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(rect, -5, -5), text, fill); }
     }
 }
@@ -6111,6 +6246,7 @@ public sealed class DeviceEditorTextElement
 
     public DeviceEditorSurface Owner { get { return _owner; } }
     public DeviceEditorSurface Parent { get { return _owner; } }
+    public bool WrapWords { get; set; }
 
     public string Text
     {
@@ -6316,6 +6452,7 @@ public sealed class DeviceEditorTextElement
             Math.Max(1, bounds.Height - _padding.Top - _padding.Bottom));
         TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
         if (!_useMnemonic) { flags |= TextFormatFlags.NoPrefix; }
+        if (WrapWords) { flags |= TextFormatFlags.WordBreak; }
         Color textBg = _backColor.IsEmpty ? ExovancePalette.Card : _backColor;
         TextRenderer.DrawText(g, _text, Font, textBounds, ForeColor, textBg, flags);
     }
@@ -6838,6 +6975,18 @@ public sealed class DeviceTweakerMainSurface : DeviceEditorSurface
     }
 
     public List<DeviceCardSlot> CardSlots { get { return _cardSlots; } }
+    public bool Russian { get; set; }
+    private bool _emptyResults;
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (_emptyResults)
+        {
+            TextRenderer.DrawText(e.Graphics, Russian ? "Нет совпадений. Измените категорию или очистите поиск." :
+                "No matches. Change the category or clear the search.", Font, new Rectangle(10, 10, Width - 20, 66),
+                ExovancePalette.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
 
     public void RegisterCardSlot(DeviceCardSlot slot)
     {
@@ -6898,7 +7047,13 @@ public sealed class DeviceTweakerMainSurface : DeviceEditorSurface
                 }
             }
 
+            _emptyResults = (hasQuery || !allCat) && GetVisibleCardCount() == 0;
+            if (_emptyResults) { top += 88; }
             if (reservedRoot != null && !reservedRoot.IsDisposed)
+            {
+                reservedRoot.Visible = !hasQuery && allCat;
+            }
+            if (reservedRoot != null && !reservedRoot.IsDisposed && !hasQuery && allCat)
             {
                 reservedRoot.Top = top;
                 top = reservedRoot.Bottom + 10;
@@ -14317,6 +14472,50 @@ public static class DeviceEditorBuilder
         "AllCPUInMachSt"
     };
 
+    // Translate presentation only. Registry data and combo item indices stay unchanged.
+    private static readonly string[,] CardLabels = new string[,] {
+        { "IRQ Affinity Mask:", "Маска IRQ" }, { "CPU AFFINITY", "ПРИВЯЗКА К CPU" }, { "INTERRUPTS", "ПРЕРЫВАНИЯ" },
+        { "MSI Mode:", "Режим MSI" }, { "MSI Limit:", "Лимит MSI" },
+        { "IRQ Priority:", "Приоритет IRQ" }, { "IRQ Policy:", "Политика IRQ" },
+        { "RSS Queues:", "Очереди RSS" }, { "Power Saving:", "Экономия энергии" },
+        { "Mouse Throttle:", "Лимит мыши" }, { "Live IRQ", "Текущий IRQ" },
+        { "Registry", "Реестр" }, { "Class key", "Класс" }, { "Config key", "Конфигурация" }
+    };
+
+    public static string MaskCaption = "IRQ Affinity Mask:";
+    public static void SetCardLanguage(System.Collections.IDictionary maps, bool russian)
+    {
+        MaskCaption = russian ? "Маска IRQ" : "IRQ Affinity Mask:";
+        if (maps == null) { return; }
+        foreach (object value in maps.Values)
+        {
+            Hashtable map = value as Hashtable;
+            DeviceCardSlot slot = map == null ? null : map["CardSlot"] as DeviceCardSlot;
+            if (slot == null) { continue; }
+            foreach (DeviceEditorTextElement label in slot.Texts)
+            {
+                if (label.Tag != null) { continue; }
+                for (int i = 0; i < CardLabels.GetLength(0); i++)
+                {
+                    if (label.Text == CardLabels[i, 0] || label.Text == CardLabels[i, 1])
+                    {
+                        label.Text = CardLabels[i, russian ? 1 : 0];
+                        break;
+                    }
+                }
+            }
+            foreach (Control control in slot.Controls)
+            {
+                if (control is ExovanceActionButton && (control.Text == "PORTS & DEVICES" || control.Text == "Порты и устройства"))
+                {
+                    control.Text = russian ? "Порты и устройства" : "PORTS & DEVICES";
+                }
+            }
+            CheckBox mode = map["NdisIrqToggle"] as CheckBox;
+            if (mode != null) { mode.Text = russian ? "Использовать политику IRQ" : "IRQ Policy Mode"; }
+        }
+    }
+
     public static DeviceRow[] BuildDeviceRows(object source)
     {
         List<DeviceRow> rows = new List<DeviceRow>();
@@ -14586,7 +14785,7 @@ public static class DeviceEditorBuilder
                 }
                 DeviceEditorNativeUiSupport.FinalizeExtensionButtonLayout(groupBox, map);
             }
-            DeviceEditorNativeUiSupport.ReflowMsiPanelToRight(build.State, 5);
+            DeviceEditorNativeUiSupport.ReflowMsiPanelToRight(build.State, 20);
 
             ApplySmtOverlays(build.State.Grid, metrics, theme);
             DeviceTweakerUiHandlers.WireDeviceEditorState(build.State);
@@ -14608,7 +14807,7 @@ public static class DeviceEditorBuilder
             bool hasPciAspmPanel = map.ContainsKey("PciAspmPanel");
             bool hasHdaPanel = map.ContainsKey("HDAPanel");
             int bottomPad = (EqualsIgnoreCase(row.Category, "USB") || EqualsIgnoreCase(row.Category, "Network") || row.IsStorage || EqualsIgnoreCase(row.Role, "Storage") || hasPciAspmPanel || hasHdaPanel) ? 5 : 10;
-            groupBox.Height = maxBottom + bottomPad;
+            groupBox.Height = maxBottom + Math.Max(18, bottomPad);
             mainSurface.Width = Math.Max(mainSurface.Width, groupBox.Left + groupBox.Width + 20);
             groupBox.ResumeLayout(false);
 
@@ -14993,59 +15192,9 @@ public static class DeviceEditorBuilder
 
     private static void ApplySmtOverlays(CpuAffinityGrid grid, DeviceEditorLayoutMetrics metrics, DeviceEditorTheme theme)
     {
-        if (grid == null || metrics == null || !metrics.HtEnabled || metrics.SmtLogicalSets == null || metrics.SmtLogicalSets.Length == 0) { return; }
-        List<Rectangle> rects = new List<Rectangle>();
-        List<string> labels = new List<string>();
-        List<Point> points = new List<Point>();
-        CpuAffinityGridCell[] cells = grid.Cells ?? new CpuAffinityGridCell[0];
-        CpuAffinityGridAnnotation[] annotations = grid.AnnotationCells ?? new CpuAffinityGridAnnotation[0];
-        int smtPad = metrics.SmtOverlayPad > 0 ? metrics.SmtOverlayPad : 1;
-        int labelGap = metrics.SmtLabelGap > 0 ? metrics.SmtLabelGap : 3;
-        int fixedTotalWidth = metrics.SmtOverlayTotalWidth;
-        int contentWidth = metrics.SmtOverlayContentWidth;
-        Font overlayFont = theme != null && theme.Font7_5 != null ? theme.Font7_5 : grid.Font;
-        int setIndex = 0;
-        for (int s = 0; s < metrics.SmtLogicalSets.Length; s++)
+        if (grid != null && metrics != null && metrics.HtEnabled)
         {
-            int[] members = metrics.SmtLogicalSets[s];
-            if (members == null || members.Length < 2) { continue; }
-            bool allPresent = true;
-            int minChkX = Int32.MaxValue;
-            int minChkY = Int32.MaxValue;
-            int maxChkB = Int32.MinValue;
-            int maxContentR = Int32.MinValue;
-            for (int i = 0; i < members.Length; i++)
-            {
-                int idx = members[i];
-                if (idx < 0 || idx >= cells.Length || cells[idx] == null) { allPresent = false; break; }
-                CpuAffinityGridCell c = cells[idx];
-                if (c.Left < minChkX) { minChkX = c.Left; }
-                if (c.Top < minChkY) { minChkY = c.Top; }
-                if (c.Bottom > maxChkB) { maxChkB = c.Bottom; }
-                int contentRight = c.Right;
-                if (metrics.CppcEnabled && idx < annotations.Length && annotations[idx] != null)
-                {
-                    int annRight = annotations[idx].Right;
-                    if (annRight > contentRight) { contentRight = annRight; }
-                }
-                if (contentRight > maxContentR) { maxContentR = contentRight; }
-            }
-            if (!allPresent) { continue; }
-            string label = "#" + setIndex.ToString();
-            Size lblSize = TextRenderer.MeasureText(label, overlayFont);
-            int contentRightFinal = contentWidth > 0 ? minChkX + contentWidth : maxContentR;
-            int rectTop = minChkY - smtPad;
-            int totalHeight = (maxChkB - minChkY) + (smtPad * 2);
-            int totalWidth = fixedTotalWidth > 0 ? fixedTotalWidth : (contentRightFinal - minChkX) + (smtPad * 2) + labelGap + lblSize.Width;
-            rects.Add(new Rectangle(minChkX - smtPad, rectTop, totalWidth, totalHeight));
-            labels.Add(label);
-            points.Add(new Point(contentRightFinal + labelGap, rectTop + ((totalHeight - lblSize.Height) / 2)));
-            setIndex++;
-        }
-        if (rects.Count > 0)
-        {
-            grid.OverlayFont = overlayFont;
-            grid.SetSmtOverlays(rects.ToArray(), labels.ToArray(), points.ToArray());
+            grid.SetSmtGroups(metrics.SmtLogicalSets);
         }
     }
 
@@ -15077,12 +15226,12 @@ public static class DeviceEditorBuilder
 
         Panel reservedPanel = new Panel();
         reservedPanel.SuspendLayout();
-        reservedPanel.Left = 10;
-        reservedPanel.Top = 20;
+        reservedPanel.Left = 20;
+        reservedPanel.Top = 60;
         reservedPanel.Width = panelW;
         reservedPanel.Height = topPad + ((maxRows - 1) * rowH) + Math.Max(20, rowH - 6) + topPad + 2;
         reservedPanel.AutoScroll = false;
-        reservedPanel.BorderStyle = BorderStyle.FixedSingle;
+        reservedPanel.BorderStyle = BorderStyle.None;
         if (theme.Black != Color.Empty) { reservedPanel.BackColor = theme.Black; }
         root.SetPanelBounds(reservedPanel.Left, reservedPanel.Top, reservedPanel.Width, reservedPanel.Height);
 
@@ -15108,7 +15257,7 @@ public static class DeviceEditorBuilder
         if (theme.Black != Color.Empty) { grid.BackColor = theme.Black; }
         grid.TextVerticalOffset = metrics.CpuTextVerticalOffset;
         grid.SetLayoutMetrics(maxRows, neededColumns, columnW, rowH, topPad);
-        int gridW = Math.Max(Math.Max(1, reservedPanel.ClientSize.Width), 2 + (neededColumns * columnW));
+        int gridW = Math.Max(1, reservedPanel.ClientSize.Width);
         int gridH = Math.Max(1, reservedPanel.ClientSize.Height);
         grid.SetBounds(0, 0, gridW, gridH);
 
@@ -15140,11 +15289,11 @@ public static class DeviceEditorBuilder
         Color regTitleColor = theme.DimGray == Color.Empty ? ExovancePalette.Muted : theme.DimGray;
         string regKeyPath = DeviceTweakerRegistrySnapshot.ReservedCpuSetsRegistryPath;
         string regPathDisplay = FormatRegistryPathForDisplay(regKeyPath);
-        RetainedRegistryPathElement regPathLink = root.CreateRegistryPathLink("Registry Path:", regPathDisplay, regKeyPath, 10, reservedPanel.Bottom + 8, panelW, 40, regNormalFont, regHoverFont, regTitleColor, regNormalColor, regHoverColor, ExovancePalette.Card);
+        RetainedRegistryPathElement regPathLink = root.CreateRegistryPathLink("Registry Path:", regPathDisplay, regKeyPath, 20, reservedPanel.Bottom + 12, Math.Max(panelW, groupW - 40), Math.Max(48, regNormalFont.Height * 2 + 8), regNormalFont, regHoverFont, regTitleColor, regNormalColor, regHoverColor, ExovancePalette.Card);
         root.Width = Math.Max(root.Width, regPathLink.Right + 10);
         regPathLink.DoubleClick += delegate(object sender, EventArgs e) { DeviceTweakerUiHandlers.OpenRegistryPath(regKeyPath); };
 
-        RetainedButtonElement btnSet = root.CreateButton("SET RESERVED CORES", 10, regPathLink.Bottom + 8, panelW, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+        RetainedButtonElement btnSet = root.CreateButton("SET RESERVED CORES", 20, regPathLink.Bottom + 8, panelW, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
         btnSet.Cursor = Cursors.Hand;
         buttons.Add(btnSet);
 
@@ -15152,7 +15301,7 @@ public static class DeviceEditorBuilder
         int halfWidth = Math.Max(1, (int)Math.Floor((panelW - 6) / 2.0));
         if (state.IsHeteroCpu)
         {
-            RetainedButtonElement btnE = root.CreateButton("RESERVE E-CORES", 10, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+            RetainedButtonElement btnE = root.CreateButton("RESERVE E-CORES", 20, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             RetainedButtonElement btnP = root.CreateButton("RESERVE P-CORES", btnE.Right + 6, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             buttons.Add(btnE);
             buttons.Add(btnP);
@@ -15161,7 +15310,7 @@ public static class DeviceEditorBuilder
 
         if (state.IsDualCcdCpu)
         {
-            RetainedButtonElement btnCcd0 = root.CreateButton("RESERVE CCD0", 10, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
+            RetainedButtonElement btnCcd0 = root.CreateButton("RESERVE CCD0", 20, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             RetainedButtonElement btnCcd1 = root.CreateButton("RESERVE CCD1", btnCcd0.Right + 6, nextTop, halfWidth, 40, buttonFont, ExovancePalette.Raised, white, ExovancePalette.Border, orange);
             buttons.Add(btnCcd0);
             buttons.Add(btnCcd1);
@@ -15184,16 +15333,16 @@ public static class DeviceEditorBuilder
     private static int AddScrollableGroupTitleIfNeeded(DeviceEditorControl groupBox, string title, DeviceEditorTheme theme)
     {
         if (groupBox == null || String.IsNullOrWhiteSpace(title)) { return 0; }
-        Font titleFont = (theme != null && theme.Font11 != null) ? theme.Font11 : (groupBox.Font ?? Control.DefaultFont);
+        Font titleFont = ExovanceVisuals.CardTitle;
         Color fore = (theme != null && theme.LightGray != Color.Empty) ? theme.LightGray : groupBox.ForeColor;
         Color back = ExovancePalette.Card;
-        int viewWidth = Math.Max(1, groupBox.Width - 180);
+        int viewWidth = Math.Max(1, groupBox.Width - 250);
         int measured = TextRenderer.MeasureText(title, titleFont, new Size(32767, 99), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + 8;
         if (measured <= viewWidth) { return 0; }
 
         groupBox.Text = String.Empty;
         int labelH = Math.Max(22, titleFont.Height + 4);
-        DeviceEditorScrollableLabelResult titleScroll = DeviceEditorNativeUiSupport.CreateScrollableLabel(groupBox, 12, 1, viewWidth, labelH, 8, titleFont, fore, back);
+        DeviceEditorScrollableLabelResult titleScroll = DeviceEditorNativeUiSupport.CreateScrollableLabel(groupBox, 20, 12, viewWidth, labelH, 6, titleFont, fore, back);
         if (titleScroll.Container != null)
         {
             titleScroll.Container.BackColor = back;
@@ -15211,7 +15360,7 @@ public static class DeviceEditorBuilder
             titleScroll.Label.Tag = titleTag;
             DeviceEditorNativeUiSupport.SyncScrollableLabel(titleScroll.Label);
         }
-        return 10;
+        return Math.Max(0, labelH + 18 - 50);
     }
 
     public static DeviceEditorBuildResult BuildDeviceEditor(DeviceRow row, DeviceEditorTheme theme, DeviceEditorStartupState state, DeviceEditorLayoutMetrics metrics)
@@ -15241,7 +15390,11 @@ public static class DeviceEditorBuilder
         if (theme.Font11 != null) { groupBox.Font = theme.Font11; }
 
         int titleTopOffset = AddScrollableGroupTitleIfNeeded(groupBox, groupTitle, theme);
-        int bodyTopOffset = titleTopOffset + BuildUsbHeader(groupBox, row, theme);
+        int bodyTopOffset = 60 + titleTopOffset;
+        bodyTopOffset += BuildUsbHeader(groupBox, row, theme, bodyTopOffset);
+        Font detailFont = theme.Font9 ?? groupBox.Font;
+        Font fieldFont = theme.Font11 ?? groupBox.Font;
+        int sectionHeight = Math.Max(28, detailFont.Height + 9);
 
         int maxCoresPerColumn = Math.Max(1, metrics.MaxCoresPerColumn);
         int columns = Math.Max(1, metrics.Columns);
@@ -15249,8 +15402,9 @@ public static class DeviceEditorBuilder
         int rowHeight = Math.Max(1, metrics.RowHeight);
         int topPad = Math.Max(0, metrics.TopPad);
         int visibleRows = maxCoresPerColumn;
-        int affPanelLeft = 10;
-        int affPanelTop = 30 + bodyTopOffset;
+        int affPanelLeft = 20;
+        int affPanelTop = bodyTopOffset + sectionHeight;
+        Text(groupBox, "CPU AFFINITY", affPanelLeft, bodyTopOffset, detailFont, ExovancePalette.Muted, true);
         int affPanelWidth = Math.Max(1, metrics.AffPanelWidth);
         int affPanelHeight = topPad + ((visibleRows - 1) * rowHeight) + Math.Max(20, rowHeight - 6) + topPad + 2;
         DeviceEditorBorderElement affPanelBorder = groupBox.AddBorderElement(affPanelLeft, affPanelTop, affPanelWidth, affPanelHeight, ExovancePalette.Background, ExovancePalette.Border);
@@ -15271,14 +15425,14 @@ public static class DeviceEditorBuilder
         cpuGrid.PCoreColor = theme.LightGray;
         cpuGrid.ECoreColor = theme.ECoreBlue;
         cpuGrid.OrangeColor = theme.Orange;
-        cpuGrid.BackColor = theme.Black;
+        cpuGrid.BackColor = ExovancePalette.Background;
         cpuGrid.TextVerticalOffset = metrics.CpuTextVerticalOffset;
         cpuGrid.SetLayoutMetrics(maxCoresPerColumn, columns, columnWidth, rowHeight, topPad);
         cpuGrid.SetBounds(affPanelBorder.Left + 1, affPanelBorder.Top + 1, Math.Max(1, affPanelBorder.Width - 2), Math.Max(1, affPanelBorder.Height - 2));
         groupBox.Controls.Add(cpuGrid);
         CpuAffinityGridCell[] cells = cpuGrid.Cells;
 
-        DeviceEditorTextElement lblMask = Text(groupBox, "IRQ Affinity Mask: ", 10, affPanelBorder.Bottom + 15, theme.Font11, theme.LightGray, true);
+        DeviceEditorTextElement lblMask = Text(groupBox, "IRQ Affinity Mask:", 20, 0, detailFont, ExovancePalette.Muted, true);
         bool isNdis = EqualsIgnoreCase(row.Category, "Network") && EqualsIgnoreCase(row.Role, "NDIS");
         string initialValue = isNdis ? (state.InitialAffinity ?? String.Empty) : (String.IsNullOrWhiteSpace(state.InitialAffinity) ? "0x0" : state.InitialAffinity);
         int selectedBase = -1;
@@ -15291,8 +15445,7 @@ public static class DeviceEditorBuilder
         }
         else { cpuGrid.Mask = ParseHexUInt64(initialValue); }
 
-        lblMask.Text = "IRQ Affinity Mask:";
-        DeviceEditorTextElement lblMaskValue = Text(groupBox, String.Empty, lblMask.Right + 7, lblMask.Top, theme.Font11, ExovancePalette.Accent, true);
+        DeviceEditorTextElement lblMaskValue = Text(groupBox, String.Empty, 20, 0, fieldFont, ExovancePalette.Accent, true);
         if (isNdis)
         {
             if (selectedBase >= 0)
@@ -15310,26 +15463,28 @@ public static class DeviceEditorBuilder
              (row.UsbHeaderTitle != null && row.UsbHeaderTitle.IndexOf("Mouse", StringComparison.OrdinalIgnoreCase) >= 0) ||
              (row.UsbEndpointUsageLabel != null && row.UsbEndpointUsageLabel.IndexOf("(Mouse)", StringComparison.OrdinalIgnoreCase) >= 0));
 
-        int msiLabelColW = 154;
-        if (isUsbMouse)
+        int msiLabelColW = Math.Max(154, Math.Max(Measure("Mouse Throttle:", fieldFont), Measure("Экономия энергии", fieldFont)) + 16);
+        int msiMinPanelWidth = 16 + msiLabelColW + 202 + 16;
+        int msiRowStep = Math.Max(46, (theme.Font12 ?? fieldFont).Height + 23);
+        int msiPanelWidth = Math.Max(msiMinPanelWidth, Math.Max(metrics.DeviceTweakerMsiPanelWidth, 406));
+        int msiPanelLeft = groupBox.Width - msiPanelWidth - 20;
+        // Narrow screens stack the two editors. Never obscure a selectable CPU behind a field.
+        bool stacked = msiPanelLeft < affPanelBorder.Right + 16;
+        if (stacked)
         {
-            Size mtLblSz = TextRenderer.MeasureText("Mouse Throttle:", theme.Font11 ?? groupBox.Font, new Size(400, 60), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            msiLabelColW = Math.Max(154, mtLblSz.Width + 12);
+            msiPanelWidth = Math.Max(msiMinPanelWidth, groupBox.Width - 40);
+            msiPanelLeft = 20;
         }
-        int msiMinPanelWidth = 14 + msiLabelColW + 220 + 14;
-        int msiPanelWidth = Math.Max(Math.Max(406, msiMinPanelWidth), metrics.DeviceTweakerMsiPanelWidth > 0 ? metrics.DeviceTweakerMsiPanelWidth : 406);
-        int msiPanelHeight = isUsbMouse ? 330 : (showPowerSaving ? 252 : 196);
-        int msiPanelLeft = groupBox.Width - msiPanelWidth - 10;
-        int msiPanelTop = 30 + bodyTopOffset;
+        int msiPanelHeight = msiRowStep * 4 + 16;
+        int msiPanelTop = stacked ? affPanelBorder.Bottom + 20 + sectionHeight : affPanelTop;
+        Text(groupBox, "INTERRUPTS", msiPanelLeft, msiPanelTop - sectionHeight, detailFont, ExovancePalette.Muted, true);
         DeviceEditorBorderElement msiPanel = groupBox.AddBorderElement(msiPanelLeft, msiPanelTop, msiPanelWidth, msiPanelHeight, ExovancePalette.SurfaceAlt, ExovancePalette.Border);
         List<Control> msiPanelControls = new List<Control>(16);
-        int msiLabelLeft = msiPanel.Left + 14;
+        int msiLabelLeft = msiPanel.Left + 16;
         int msiInputLeft = msiLabelLeft + msiLabelColW;
-        int msiInputRightPadding = 14;
-        int msiInputWidth = Math.Max(1, Math.Min(220, msiPanel.Right - msiInputLeft - msiInputRightPadding));
-        int msiControlTop = msiPanel.Top + 10;
-        int msiRowStep = 44;
-        int msiLabelYOffset = 4;
+        int msiInputWidth = Math.Max(1, msiPanel.Right - msiInputLeft - 16);
+        int msiControlTop = msiPanel.Top + 16;
+        int msiLabelYOffset = Math.Max(4, ((theme.Font12 ?? fieldFont).Height + 10 - fieldFont.Height) / 2);
 
         DeviceEditorTextElement lblMSI = Text(groupBox, "MSI Mode:", msiLabelLeft, msiControlTop + msiLabelYOffset, theme.Font11, theme.LightGray, true);
         ComboBox cboMSI = Combo(msiInputLeft, msiControlTop, msiInputWidth, theme.Font12, theme, MsiItems);
@@ -15394,12 +15549,13 @@ public static class DeviceEditorBuilder
 
         OrangeCheckBox chkNdisIrqToggle = new OrangeCheckBox();
         chkNdisIrqToggle.Text = "IRQ Policy Mode";
-        chkNdisIrqToggle.AutoSize = true;
+        chkNdisIrqToggle.AutoSize = false;
         chkNdisIrqToggle.Left = msiPanel.Left;
         chkNdisIrqToggle.Top = msiPanel.Bottom + 4;
         if (theme.Font9 != null) { chkNdisIrqToggle.Font = theme.Font9; }
         chkNdisIrqToggle.ForeColor = theme.LightGray;
-        chkNdisIrqToggle.BackColor = theme.Black;
+        chkNdisIrqToggle.BackColor = ExovancePalette.Card;
+        chkNdisIrqToggle.Size = new Size(msiPanel.Width, Math.Max(28, detailFont.Height + 10));
         chkNdisIrqToggle.Visible = isNdis;
         chkNdisIrqToggle.Checked = false;
         chkNdisIrqToggle.FlatStyle = FlatStyle.Flat;
@@ -15512,7 +15668,7 @@ public static class DeviceEditorBuilder
             msiPanel.Height = Math.Max(msiPanelHeight, (lastPanelBottom - msiPanelTop) + 10);
             if (!isUsbMouse) { msiPanel.Height = Math.Max(242, (lastPanelBottom - msiPanelTop) + 12); }
             else { msiPanel.Height = Math.Max(296, (lastPanelBottom - msiPanelTop) + 10); }
-            chkNdisIrqToggle.Top = msiPanel.Bottom + 4;
+            chkNdisIrqToggle.Top = msiPanel.Bottom + 8;
         }
 
         groupBox.Controls.AddRange(msiPanelControls.ToArray());
@@ -15530,14 +15686,40 @@ public static class DeviceEditorBuilder
             SetCellsAutoCheck(cells, enableAffinity, true);
         }
 
-        DeviceEditorTextElement lblPNP = Text(groupBox, "PNP ID: ", 6, lblMask.Bottom + 10, theme.Font11, theme.LightGray, true);
-        DeviceEditorTextElement lblIRQ = Text(groupBox, "IRQ Count: ", 6, lblPNP.Bottom + 8, theme.Font11, theme.LightGray, true);
-        DeviceEditorTextElement lblIRQValue = Text(groupBox, "Loading...", lblIRQ.Right, lblIRQ.Top, theme.Font11, theme.LightGray, true);
-        int rightColBottom = isNdis ? (chkNdisIrqToggle.Top + Math.Max(22, chkNdisIrqToggle.PreferredSize.Height)) : msiPanel.Bottom;
-        int regPathTitleTop = Math.Max(lblIRQ.Bottom + 8, rightColBottom + 10);
-        DeviceEditorTextElement lblRegPathTitle = Text(groupBox, String.Empty, 6, regPathTitleTop, theme.Font11, theme.LightGray, true);
-        DeviceEditorTextElement lblRegPath = BuildRegistryPathBlock(groupBox, row, theme, lblRegPathTitle);
-        BuildPnpDisplay(groupBox, pnpId, lblPNP, theme);
+        // Place the readback in the space between the two editors on wide desktops.
+        // On smaller displays it becomes a row below both editors.
+        int editorBottom = Math.Max(affPanelBorder.Bottom, isNdis ? chkNdisIrqToggle.Bottom : msiPanel.Bottom);
+        int middleWidth = msiPanel.Left - affPanelBorder.Right - 48;
+        int longMaskWidth = Measure("Read only - virtual or non-PCI network adapter", fieldFont) + 8;
+        bool middle = !stacked && middleWidth >= Math.Max(236, Measure("0xFFFFFFFFFFFFFFFF", fieldFont) + 10);
+        int infoLeft = middle ? affPanelBorder.Right + 24 : 20;
+        int infoTop = middle ? bodyTopOffset : editorBottom + 18;
+        int infoWidth = middle ? middleWidth : groupBox.Width - 40;
+        int step = sectionHeight + fieldFont.Height + 18;
+        int irqLeft = middle ? infoLeft : infoLeft + Math.Max(longMaskWidth, infoWidth / 3);
+        int irqTop = middle ? infoTop + step + fieldFont.Height : infoTop;
+        bool wrapPnp = !middle && infoLeft + infoWidth - irqLeft < 490;
+        int pnpLeft = middle || wrapPnp ? infoLeft : irqLeft + 200;
+        int pnpTop = middle ? irqTop + step : (wrapPnp ? irqTop + step : infoTop);
+        lblMask.Left = infoLeft;
+        lblMask.Top = infoTop;
+        lblMaskValue.Left = infoLeft;
+        lblMaskValue.Top = infoTop + sectionHeight;
+        if (middle)
+        {
+            lblMaskValue.AutoSize = false;
+            lblMaskValue.Width = middleWidth;
+            lblMaskValue.Height = fieldFont.Height * 2 + 5;
+            lblMaskValue.WrapWords = true;
+        }
+        DeviceEditorTextElement lblIRQ = Text(groupBox, "Live IRQ", irqLeft, irqTop, detailFont, ExovancePalette.Muted, true);
+        DeviceEditorTextElement lblIRQValue = Text(groupBox, "Loading...", irqLeft, irqTop + sectionHeight, fieldFont, ExovancePalette.Info, true);
+        Text(groupBox, "PNP ID", pnpLeft, pnpTop, detailFont, ExovancePalette.Muted, true);
+        string wrappedId = String.Join(Environment.NewLine, SplitTextByWidth(pnpId, detailFont, infoLeft + infoWidth - pnpLeft - 6));
+        DeviceEditorTextElement id = Text(groupBox, wrappedId, pnpLeft, pnpTop + sectionHeight, detailFont, ExovancePalette.Text, true);
+        id.UseMnemonic = false;
+        int registryTop = Math.Max(editorBottom, id.Bottom) + 16;
+        DeviceEditorTextElement lblRegPath = BuildRegistryPathBlock(groupBox, row, theme, registryTop);
 
         DeviceEditorState editorState = new DeviceEditorState();
         editorState.Device = row.Source ?? (object)row;
@@ -15592,20 +15774,19 @@ public static class DeviceEditorBuilder
 
     public static EventHandler UsbInspectClickHandler = null;
 
-    private static int BuildUsbHeader(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme)
+    private static int BuildUsbHeader(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme, int top)
     {
         if (!EqualsIgnoreCase(row.Category, "USB") || !row.HasUsbHeaderTitle) { return 0; }
         Font f = theme.Font9 ?? groupBox.Font;
-        int top = 28;
-        int rowH = Math.Max(28, f.Height + 10);
+        int rowH = Math.Max(32, f.Height + 12);
         string btnText = "PORTS & DEVICES";
         TextFormatFlags mFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        int btnW = Math.Max(136, TextRenderer.MeasureText(btnText, f, new Size(32767, 60), mFlags).Width + 28);
-        int rightPad = 14;
+        int btnW = Math.Max(148, Math.Max(Measure("Порты и устройства", f), TextRenderer.MeasureText(btnText, f, new Size(32767, 60), mFlags).Width) + 28);
+        int rightPad = 20;
         int btnX = Math.Max(160, groupBox.Width - rightPad - btnW);
 
         string summaryText = !String.IsNullOrEmpty(row.UsbEndpointUsageLabel) ? row.UsbEndpointUsageLabel : "Connected devices: click PORTS & DEVICES to inspect";
-        int lblW = Math.Max(120, btnX - 20);
+        int lblW = Math.Max(120, btnX - 36);
         Label lbl = new Label();
         lbl.Text = summaryText;
         lbl.Font = f;
@@ -15614,7 +15795,7 @@ public static class DeviceEditorBuilder
         lbl.AutoEllipsis = true;
         lbl.UseMnemonic = false;
         lbl.TextAlign = ContentAlignment.MiddleLeft;
-        lbl.SetBounds(10, top, lblW, rowH);
+        lbl.SetBounds(20, top, lblW, rowH);
         lbl.AccessibleName = "USB connected devices summary";
         lbl.AccessibleDescription = summaryText;
         groupBox.Controls.Add(lbl);
@@ -15633,68 +15814,30 @@ public static class DeviceEditorBuilder
         groupBox.Controls.Add(btn);
         btn.BringToFront();
 
-        return Math.Max(0, (top + rowH) + 8 - 20);
+        return rowH + 14;
     }
 
-    private static DeviceEditorTextElement BuildRegistryPathBlock(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme, DeviceEditorTextElement lblRegPathTitle)
+    private static DeviceEditorTextElement AddRegistryLink(DeviceEditorControl owner, string caption, string path, string display, int top, Font font)
     {
-        if (EqualsIgnoreCase(row.Category, "Network") && row.HasConfigPath)
-        {
-            lblRegPathTitle.Text = "Registry Paths: ";
-            DeviceEditorTextElement lblClassPathLabel = Text(groupBox, "Class Path: ", 6, lblRegPathTitle.Bottom + 2, theme.Font9, theme.DimGray, true);
-            DeviceEditorTextElement lblClassPath = Text(groupBox, DisplayPath(row.RegistryPathDisplay), 6, lblClassPathLabel.Bottom + 2, theme.Font9, theme.Orange, false);
-            lblClassPath.Width = groupBox.Width - 21;
-            lblClassPath.Height = 20;
-            lblClassPath.UseMnemonic = false;
-            lblClassPath.Cursor = Cursors.Hand;
-            lblClassPath.Tag = row.RegistryPath;
-            DeviceTweakerUiHandlers.WireRegistryPathElement(lblClassPath);
-
-            DeviceEditorTextElement lblConfigPathLabel = Text(groupBox, "Config Path: ", 6, lblClassPath.Bottom + 1, theme.Font9, theme.DimGray, true);
-            DeviceEditorTextElement lblConfigPath = Text(groupBox, DisplayPath(row.ConfigPathDisplay), 6, lblConfigPathLabel.Bottom + 2, theme.Font9, theme.Orange, false);
-            lblConfigPath.Width = groupBox.Width - 21;
-            lblConfigPath.Height = 20;
-            lblConfigPath.UseMnemonic = false;
-            lblConfigPath.Cursor = Cursors.Hand;
-            lblConfigPath.Tag = row.ConfigPath;
-            DeviceTweakerUiHandlers.WireRegistryPathElement(lblConfigPath);
-            return lblConfigPath;
-        }
-        else
-        {
-            lblRegPathTitle.Text = "Registry Path: ";
-            DeviceEditorTextElement lblRegPath = Text(groupBox, DisplayPath(row.RegistryPathDisplay), 6, lblRegPathTitle.Bottom + 2, theme.Font9, theme.Orange, false);
-            lblRegPath.Width = groupBox.Width - 21;
-            lblRegPath.Height = 20;
-            lblRegPath.UseMnemonic = false;
-            lblRegPath.Cursor = Cursors.Hand;
-            lblRegPath.Tag = row.RegistryPath;
-            DeviceTweakerUiHandlers.WireRegistryPathElement(lblRegPath);
-            return lblRegPath;
-        }
+        int left = 20 + Math.Max(112, Measure("Конфигурация", font) + 16);
+        Text(owner, caption, 20, top, font, ExovancePalette.Muted, true);
+        string rendered = String.Join(Environment.NewLine, SplitTextByWidth(DisplayPath(display), font, owner.Width - left - 26));
+        DeviceEditorTextElement link = Text(owner, rendered, left, top, font, ExovancePalette.Accent, true);
+        link.UseMnemonic = false;
+        link.Cursor = Cursors.Hand;
+        link.Tag = path;
+        link.AccessibleDescription = path;
+        DeviceTweakerUiHandlers.WireRegistryPathElement(link);
+        return link;
     }
 
-    private static void BuildPnpDisplay(DeviceEditorControl groupBox, string pnpId, DeviceEditorTextElement lblPNP, DeviceEditorTheme theme)
+    private static DeviceEditorTextElement BuildRegistryPathBlock(DeviceEditorControl groupBox, DeviceRow row, DeviceEditorTheme theme, int top)
     {
-        int currentLeft = lblPNP.Right;
-        Match m = Regex.Match(Safe(pnpId), "^([^_]+)(_VEN_)([^_]+)(_DEV_)([^_]+)(.*)$");
-        if (m.Success)
-        {
-            Font font = theme.Font11;
-            int offset = -4;
-            DeviceEditorTextElement e;
-            e = Text(groupBox, m.Groups[1].Value, currentLeft, lblPNP.Top, font, theme.LightGray, true); e.UseMnemonic = false; currentLeft = e.Right + offset;
-            e = Text(groupBox, m.Groups[2].Value, currentLeft, lblPNP.Top, font, theme.LightGray, true); e.UseMnemonic = false; currentLeft = e.Right + offset;
-            e = Text(groupBox, m.Groups[3].Value, currentLeft, lblPNP.Top, font, theme.Orange, true); e.UseMnemonic = false; currentLeft = e.Right + offset;
-            e = Text(groupBox, m.Groups[4].Value, currentLeft, lblPNP.Top, font, theme.LightGray, true); e.UseMnemonic = false; currentLeft = e.Right + offset;
-            e = Text(groupBox, m.Groups[5].Value, currentLeft, lblPNP.Top, font, theme.Orange, true); e.UseMnemonic = false; currentLeft = e.Right + offset;
-            if (m.Groups[6].Length > 0) { e = Text(groupBox, m.Groups[6].Value, currentLeft, lblPNP.Top, font, theme.LightGray, true); e.UseMnemonic = false; }
-        }
-        else
-        {
-            DeviceEditorTextElement e = Text(groupBox, Safe(pnpId), currentLeft, lblPNP.Top, theme.Font11, theme.LightGray, true);
-            e.UseMnemonic = false;
-        }
+        Font font = theme.Font9 ?? groupBox.Font;
+        bool network = EqualsIgnoreCase(row.Category, "Network") && row.HasConfigPath;
+        DeviceEditorTextElement path = AddRegistryLink(groupBox, network ? "Class key" : "Registry", row.RegistryPath, row.RegistryPathDisplay, top, font);
+        if (!network) { return path; }
+        return AddRegistryLink(groupBox, "Config key", row.ConfigPath, row.ConfigPathDisplay, path.Bottom + 8, font);
     }
 
     private static DeviceEditorTextElement Text(DeviceEditorControl owner, string text, int left, int top, Font font, Color color, bool autoSize)
@@ -15711,7 +15854,7 @@ public static class DeviceEditorBuilder
 
     private static ComboBox Combo(int left, int top, int width, Font font, DeviceEditorTheme theme, object[] items)
     {
-        ComboBox combo = new ComboBox();
+        ComboBox combo = new ExovanceComboBox();
         combo.Left = left;
         combo.Top = top;
         combo.Width = width;
@@ -15721,6 +15864,7 @@ public static class DeviceEditorBuilder
         combo.FlatStyle = FlatStyle.Flat;
         combo.DrawMode = DrawMode.OwnerDrawFixed;
         if (font != null) { combo.Font = font; }
+        combo.ItemHeight = Math.Max(24, combo.Font.Height + 6);
         combo.Items.AddRange(items);
         return combo;
     }
@@ -16539,7 +16683,7 @@ public static class DeviceTweakerUiHandlers
     private static void SetMaskText(DeviceEditorState state, string text)
     {
         if (state == null) { return; }
-        if (state.MaskLabel != null) { state.MaskLabel.Text = "IRQ Affinity Mask: "; }
+        if (state.MaskLabel != null) { state.MaskLabel.Text = DeviceEditorBuilder.MaskCaption; }
         if (state.MaskValue != null) { state.MaskValue.Text = String.IsNullOrEmpty(text) ? "0x0" : text; }
     }
 
@@ -16774,7 +16918,7 @@ public sealed class CpuAffinityGridCell
     public int Left { get { return _owner.GetCpuBounds(_index).Left; } set { } }
     public int Top { get { return _owner.GetCpuBounds(_index).Top; } set { } }
     public int Width { get { return _owner.GetCpuCellWidth(_index); } set { } }
-    public int Height { get { return 20; } set { } }
+    public int Height { get { return _owner.GetCpuBounds(_index).Height; } set { } }
     public int Right { get { return Left + Width; } }
     public int Bottom { get { return Top + Height; } }
 
@@ -16821,7 +16965,7 @@ public sealed class CpuAffinityGridAnnotation
     public int Left { get { return _owner.GetAnnotationBounds(_index).Left; } set { } }
     public int Top { get { return _owner.GetAnnotationBounds(_index).Top; } set { } }
     public int Width { get { return _owner.CppcLabelWidth; } set { } }
-    public int Height { get { return 14; } set { } }
+    public int Height { get { return _owner.GetAnnotationBounds(_index).Height; } set { } }
     public int Right { get { return Left + Width; } }
     public int Bottom { get { return Top + Height; } }
 }
@@ -16840,6 +16984,8 @@ public sealed class CpuAffinityGrid : Control
     private CpuAffinityGridAnnotation[] _annotationCells;
     private int _hoverIndex;
     private int _focusIndex;
+    private string[] _smtNames = new string[0];
+    private int _smtLabelWidth;
     private Rectangle[] _smtRects;
     private string[] _smtLabels;
     private Point[] _smtLabelPoints;
@@ -16963,6 +17109,10 @@ public sealed class CpuAffinityGrid : Control
             if (count < 0) { count = 0; }
             if (_logicalCount == count && _cells != null && _cells.Length == count) { return; }
             _logicalCount = count;
+            _hoverIndex = -1;
+            _cpuLabelWidth = _indexWidth = 0;
+            _smtNames = new string[0];
+            _smtLabelWidth = 0;
             _focusIndex = Math.Max(0, Math.Min(Math.Max(0, count - 1), _focusIndex));
             _checked = new bool[count];
             _cells = new CpuAffinityGridCell[count];
@@ -17047,8 +17197,38 @@ public sealed class CpuAffinityGrid : Control
         Invalidate();
     }
 
+    // Keep sibling membership, not pixel coordinates: a column can grow or
+    // wrap and Windows need not enumerate sibling threads consecutively.
+    public void SetSmtGroups(int[][] groups)
+    {
+        _smtRects = new Rectangle[0];
+        _smtLabels = new string[0];
+        _smtLabelPoints = new Point[0];
+        _smtNames = new string[_logicalCount];
+        _smtLabelWidth = 0;
+        if (groups != null)
+        {
+            Font labelFont = OverlayFont ?? AnnotationFont ?? Font;
+            for (int i = 0; i < groups.Length; ++i)
+            {
+                int[] members = groups[i];
+                if (members == null || members.Length < 2) { continue; }
+                string label = "C" + i.ToString();
+                foreach (int index in members)
+                {
+                    if (index >= 0 && index < _logicalCount) { _smtNames[index] = label; }
+                }
+                _smtLabelWidth = Math.Max(_smtLabelWidth, TextRenderer.MeasureText(label, labelFont,
+                    new Size(32767, 32767), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
+            }
+        }
+        Invalidate();
+    }
+
     public void SetSmtOverlays(Rectangle[] rects, string[] labels, Point[] labelPoints)
     {
+        _smtNames = new string[0];
+        _smtLabelWidth = 0;
         _smtRects = rects ?? new Rectangle[0];
         _smtLabels = labels ?? new string[0];
         _smtLabelPoints = labelPoints ?? new Point[0];
@@ -17167,36 +17347,51 @@ public sealed class CpuAffinityGrid : Control
         InvalidateCpu(index);
     }
 
+    // Use the same rectangles for painting, focus, hit testing and cell
+    // proxies. Distribute leftover pixels across actual columns only.
+    private int ColumnEdge(int col)
+    {
+        int rows = Math.Max(1, MaxCoresPerColumn);
+        int count = Math.Max(1, (_logicalCount + rows - 1) / rows);
+        int width = ClientSize.Width > 0 ? ClientSize.Width : count * Math.Max(1, ColumnWidth);
+        return (int)((long)col * width / count);
+    }
+
     public int GetCpuCellWidth(int index)
     {
-        if (_checkboxWidths != null && index >= 0 && index < _checkboxWidths.Length && _checkboxWidths[index] > 0) { return _checkboxWidths[index]; }
-        return TextRenderer.MeasureText(GetCpuText(index), this.Font).Width + 17;
+        return GetCpuBounds(index).Width;
     }
 
     public Rectangle GetCpuBounds(int index)
     {
         if (index < 0) { return Rectangle.Empty; }
-        int maxRows = Math.Max(1, MaxCoresPerColumn);
-        int col = index / maxRows;
-        int row = index % maxRows;
-        int x = 2 + (col * Math.Max(1, ColumnWidth));
-        int y = TopPad + (row * Math.Max(1, RowHeight));
-        return new Rectangle(x, y, GetCpuCellWidth(index), Math.Max(20, RowHeight - 6));
+        int rows = Math.Max(1, MaxCoresPerColumn);
+        int col = index / rows;
+        int x = ColumnEdge(col);
+        int width = ColumnEdge(col + 1) - x;
+        int y = TopPad + (index % rows) * Math.Max(1, RowHeight);
+        int inset = width >= 100 ? 5 : 3;
+        int gutter = _smtLabelWidth > 0 ? _smtLabelWidth + 12 : 0;
+        int tileWidth = width - 2 * inset - gutter;
+        if (_smtRects.Length > 0 && index < _checkboxWidths.Length && _checkboxWidths[index] > 0)
+        {
+            tileWidth = Math.Min(tileWidth, _checkboxWidths[index] + (CppcEnabled ? CppcLabelWidth : 0));
+        }
+        return new Rectangle(x + inset, y, Math.Max(1, tileWidth), Math.Max(20, RowHeight - 6));
     }
 
     public Rectangle GetAnnotationBounds(int index)
     {
         Rectangle cpu = GetCpuBounds(index);
-        int offset = GetCpuCellWidth(index) - 3;
-        if (_cppcLabelOffsets != null && index >= 0 && index < _cppcLabelOffsets.Length) { offset = _cppcLabelOffsets[index]; }
-        return new Rectangle(cpu.Left + offset, cpu.Top + 3, Math.Max(1, CppcLabelWidth), Math.Max(14, cpu.Height - 4));
+        int width = Math.Max(1, Math.Min(CppcLabelWidth, cpu.Width - 1));
+        int right = cpu.Right - (cpu.Width >= 118 ? 9 : 5);
+        return new Rectangle(right - width, cpu.Top, width, cpu.Height);
     }
 
     public void InvalidateCpu(int index)
     {
         if (index < 0 || index >= _logicalCount || IsDisposed) { return; }
         Rectangle r = GetCpuBounds(index);
-        if (CppcEnabled) { r = Rectangle.Union(r, GetAnnotationBounds(index)); }
         r.Inflate(3, 3);
         Invalidate(r);
     }
@@ -17205,7 +17400,7 @@ public sealed class CpuAffinityGrid : Control
     {
         base.OnMouseMove(e);
         int idx = HitTest(e.Location);
-        Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+        Cursor = CanToggle(idx) ? Cursors.Hand : Cursors.Default;
         if (idx == _hoverIndex) { return; }
         int old = _hoverIndex;
         _hoverIndex = idx;
@@ -17226,14 +17421,17 @@ public sealed class CpuAffinityGrid : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) { return; }
         int idx = HitTest(e.Location);
-        if (idx < 0 || idx >= _logicalCount) { return; }
-        CpuAffinityGridCell cell = _cells[idx];
-        if (cell == null || !cell.Enabled || !cell.AutoCheck || !this.Enabled) { return; }
+        if (!CanToggle(idx)) { return; }
         Focus();
-        _focusIndex = idx;
+        if (idx != _focusIndex) { InvalidateCpu(_focusIndex); _focusIndex = idx; }
         bool newValue = !GetCpuChecked(idx);
         SetCpuChecked(idx, newValue, true);
         OnMaskChanged(new CpuAffinityGridMaskChangedEventArgs(idx, newValue, _mask));
+    }
+
+    private bool CanToggle(int index)
+    {
+        return Enabled && index >= 0 && index < _logicalCount && _cells[index].Enabled && _cells[index].AutoCheck;
     }
 
     protected override bool IsInputKey(Keys keyData)
@@ -17254,15 +17452,20 @@ public sealed class CpuAffinityGrid : Control
         else if (e.KeyCode == Keys.Home) { next = 0; }
         else if (e.KeyCode == Keys.End) { next = _logicalCount - 1; }
         else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
-            CpuAffinityGridCell cell = _cells[_focusIndex];
-            if (cell != null && cell.Enabled && cell.AutoCheck) {
+            if (CanToggle(_focusIndex)) {
                 SetCpuChecked(_focusIndex, !GetCpuChecked(_focusIndex), true);
                 OnMaskChanged(new CpuAffinityGridMaskChangedEventArgs(_focusIndex, GetCpuChecked(_focusIndex), _mask));
             }
         }
         else { return; }
-        _focusIndex = Math.Max(0, Math.Min(_logicalCount - 1, next));
-        e.Handled = true; e.SuppressKeyPress = true; Invalidate();
+        next = Math.Max(0, Math.Min(_logicalCount - 1, next));
+        if (next != _focusIndex)
+        {
+            InvalidateCpu(_focusIndex);
+            _focusIndex = next;
+            InvalidateCpu(next);
+        }
+        e.Handled = true; e.SuppressKeyPress = true;
     }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
@@ -17271,81 +17474,159 @@ public sealed class CpuAffinityGrid : Control
     {
         base.OnPaint(e);
         Graphics g = e.Graphics;
-        g.Clear(this.BackColor);
-        DrawSmtOverlays(g);
-        for (int i = 0; i < _logicalCount; i++)
+        SmoothingMode old = g.SmoothingMode;
+        try
         {
-            DrawCpu(g, i);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            DrawSmtOverlays(g);
+            for (int i = 0; i < _logicalCount; i++)
+            {
+                Rectangle bounds = GetCpuBounds(i);
+                if (e.ClipRectangle.IntersectsWith(Rectangle.Inflate(bounds, 2, 2))) { DrawCpu(g, i, bounds); }
+            }
         }
+        finally { g.SmoothingMode = old; }
     }
+
+    private const TextFormatFlags CellText = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix |
+        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
 
     private void DrawSmtOverlays(Graphics g)
     {
-        if (_smtRects == null || _smtRects.Length == 0) { return; }
-        Font f = _overlayFont ?? _annotationFont ?? this.Font;
-        using (Pen pen = new Pen(SmtOverlayColor, 1f))
-        using (SolidBrush brush = new SolidBrush(SmtOverlayColor))
+        if (_smtRects.Length == 0 && _smtLabelWidth == 0) { return; }
+        Font f = OverlayFont ?? AnnotationFont ?? Font;
+        using (Pen pen = new Pen(ExovancePalette.ScrollThumb, 1.25f))
         {
-            for (int i = 0; i < _smtRects.Length; i++)
+            for (int i = 0; i < _smtRects.Length && i < _smtLabels.Length && i < _smtLabelPoints.Length; i++)
             {
-                g.DrawRectangle(pen, _smtRects[i]);
-                if (_smtLabels != null && i < _smtLabels.Length && _smtLabelPoints != null && i < _smtLabelPoints.Length)
+                TextRenderer.DrawText(g, _smtLabels[i] ?? String.Empty, f, _smtLabelPoints[i], SmtOverlayColor, CellText);
+            }
+            int rows = Math.Max(1, MaxCoresPerColumn);
+            for (int i = 0; i < _smtNames.Length; ++i)
+            {
+                string name = _smtNames[i];
+                if (name == null) { continue; }
+                Rectangle top = GetCpuBounds(i);
+                while (i + 1 < _smtNames.Length && (i + 1) % rows != 0 && _smtNames[i + 1] == name) { i++; }
+                Rectangle bottom = GetCpuBounds(i);
+                int y1 = top.Top + top.Height / 2;
+                int y2 = bottom.Top + bottom.Height / 2;
+                int x = top.Right + 2;
+                if (y2 > y1)
                 {
-                    g.DrawString(_smtLabels[i] ?? String.Empty, f, brush, (float)_smtLabelPoints[i].X, (float)_smtLabelPoints[i].Y);
+                    g.DrawLines(pen, new Point[] { new Point(x, y1), new Point(x + 4, y1),
+                        new Point(x + 4, y2), new Point(x, y2) });
                 }
+                else { g.DrawLine(pen, x, y1, x + 4, y1); }
+                TextRenderer.DrawText(g, name, f, new Rectangle(x + 9, top.Top, _smtLabelWidth + 2,
+                    bottom.Bottom - top.Top), SmtOverlayColor, CellText | TextFormatFlags.HorizontalCenter);
             }
         }
     }
 
-    private void DrawCpu(Graphics g, int index)
+    private int _cpuLabelWidth;
+    private int _indexWidth;
+
+    protected override void OnFontChanged(EventArgs e)
     {
-        Rectangle bounds = GetCpuBounds(index);
+        _cpuLabelWidth = _indexWidth = 0;
+        base.OnFontChanged(e);
+    }
+
+    private void MeasureCpuLabel()
+    {
+        if (_cpuLabelWidth > 0) { return; }
+        string number = Math.Max(0, _logicalCount - 1).ToString();
+        Size space = new Size(32767, 32767);
+        _cpuLabelWidth = TextRenderer.MeasureText("CPU " + number, Font, space, CellText).Width;
+        _indexWidth = TextRenderer.MeasureText(number, Font, space, CellText).Width;
+    }
+
+    private void DrawCpu(Graphics g, int index, Rectangle bounds)
+    {
+        if (bounds.Width < 4 || bounds.Height < 4) { return; }
         CpuAffinityGridCell cell = _cells[index];
         bool selected = GetCpuChecked(index);
-        bool locked = !Enabled || cell == null || !cell.Enabled || !cell.AutoCheck;
+        bool locked = !CanToggle(index);
         bool hovered = !locked && index == _hoverIndex;
-        Color fill = selected ? ExovancePalette.CpuFill(true, hovered) : (locked ? ExovancePalette.LockedFill : ExovancePalette.CpuFill(false, hovered));
-        Color borderColor = selected ? ExovancePalette.CpuBorder(true, hovered) : (locked ? Color.FromArgb(32, 43, 58) : ExovancePalette.CpuBorder(false, hovered));
-        Rectangle tile = new Rectangle(bounds.Left, bounds.Top, Math.Max(2, bounds.Width), bounds.Height - 1);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (GraphicsPath path = ExovanceVisuals.Round(tile, 5))
+        bool focused = Focused && ShowFocusCues && index == _focusIndex;
+        Color fill = !selected && locked ? ExovancePalette.LockedFill : ExovancePalette.CpuFill(selected, hovered);
+        Color border = locked ? ExovancePalette.Border : ExovancePalette.CpuBorder(selected, hovered);
+        Color checkColor = locked ? ExovancePalette.LockedText : ExovancePalette.Accent;
+        Rectangle tile = new Rectangle(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+        using (GraphicsPath path = ExovanceVisuals.Round(tile, 6))
         using (SolidBrush brush = new SolidBrush(fill))
-        using (Pen edge = new Pen(borderColor)) { g.FillPath(brush, path); g.DrawPath(edge, path); }
-        int x = tile.Left + 4;
-        int y = tile.Top + Math.Max(4, (tile.Height - 9) / 2);
-        if (selected)
+        using (Pen edge = new Pen(focused ? ExovancePalette.Text : border, focused ? 2f : 1f))
         {
-            using (Pen check = new Pen(Enabled ? ExovancePalette.Accent : ExovancePalette.Muted, 1.7f)) {
-                check.StartCap = LineCap.Round; check.EndCap = LineCap.Round;
-                g.DrawLines(check, new PointF[] { new PointF(x, y+4), new PointF(x+3, y+7), new PointF(x+8, y+1) });
+            g.FillPath(brush, path);
+            g.DrawPath(edge, path);
+        }
+
+        string annotation = CppcEnabled ? GetAnnotationText(index) : String.Empty;
+        Rectangle rating = GetAnnotationBounds(index);
+        MeasureCpuLabel();
+        int size = Math.Min(15, Math.Max(10, tile.Height - 10));
+        int inset = tile.Width >= _cpuLabelWidth + size + 27 + (annotation.Length > 0 ? CppcLabelWidth + 6 : 0) ? 10 : 6;
+        int left = tile.Left + inset + size + (inset == 10 ? 9 : 6);
+        if (rating.Left - left < _indexWidth + 2) { annotation = String.Empty; }
+        int textRight = annotation.Length > 0 ? rating.Left - 2 : tile.Right - 4;
+        string label = GetCpuText(index);
+        // Keep the entire processor number when the CPPC and SMT gutters
+        // leave too little room for the redundant CPU prefix.
+        if (textRight - left < _cpuLabelWidth && label == "CPU " + index.ToString()) { label = index.ToString(); }
+        int x = tile.Left + inset;
+        int y = tile.Top + (tile.Height - size) / 2;
+        using (GraphicsPath box = ExovanceVisuals.Round(new Rectangle(x, y, size, size), 4))
+        {
+            if (selected)
+            {
+                using (SolidBrush mark = new SolidBrush(checkColor)) { g.FillPath(mark, box); }
+                using (Pen tick = new Pen(ExovancePalette.Background, 1.8f))
+                {
+                    tick.StartCap = tick.EndCap = LineCap.Round;
+                    tick.LineJoin = LineJoin.Round;
+                    g.DrawLines(tick, new PointF[] { new PointF(x + size * .22f, y + size * .50f),
+                        new PointF(x + size * .43f, y + size * .71f), new PointF(x + size * .79f, y + size * .31f) });
+                }
+            }
+            else
+            {
+                using (Pen outline = new Pen(locked ? ExovancePalette.ScrollThumb :
+                    (hovered ? ExovancePalette.Accent : CheckHoverBorderColor), 1.2f))
+                {
+                    g.DrawPath(outline, box);
+                    if (locked) { g.DrawLine(outline, x + 4, y + size / 2, x + size - 4, y + size / 2); }
+                }
             }
         }
-        else {
-            using (Pen box = new Pen(locked ? ExovancePalette.LockedText : ExovancePalette.Muted)) { g.DrawRectangle(box, x, y, 8, 8); }
-        }
-        bool isReservedIndicator = cell != null && cell.ForeColor.ToArgb() == ExovancePalette.Warning.ToArgb();
-        Color textColor = selected ? (Enabled ? ExovancePalette.Accent : ExovancePalette.Muted) : PCoreColor;
-        if (!selected && _isPCore != null && index < _isPCore.Length && !_isPCore[index]) { textColor = ECoreColor; }
-        if (!selected && cell != null && !cell.ForeColor.IsEmpty && (cell.ForeColor.ToArgb() == ExovancePalette.Violet.ToArgb() || cell.ForeColor.ToArgb() == ExovancePalette.Warning.ToArgb())) { textColor = cell.ForeColor; }
-        if (locked && !selected) { textColor = ExovancePalette.LockedText; }
-        TextRenderer.DrawText(g, GetCpuText(index), Font, new Rectangle(tile.Left + 17, tile.Top, Math.Max(1, tile.Width - 17), tile.Height), textColor, fill,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        if (isReservedIndicator)
+        bool reserved = cell.ForeColor.ToArgb() == ExovancePalette.Warning.ToArgb();
+        Color text = index < _isPCore.Length && !_isPCore[index] ? ECoreColor : PCoreColor;
+        if (reserved || cell.ForeColor.ToArgb() == ExovancePalette.Violet.ToArgb()) { text = cell.ForeColor; }
+        if (selected) { text = checkColor; }
+        else if (locked) { text = ExovancePalette.LockedText; }
+
+        TextRenderer.DrawText(g, label, Font,
+            new Rectangle(left, tile.Top, Math.Max(1, textRight - left), tile.Height), text, CellText);
+        if (annotation.Length > 0)
         {
-            using (SolidBrush dot = new SolidBrush(ExovancePalette.Warning)) { g.FillEllipse(dot, tile.Right - 7, tile.Top + 3, 4, 4); }
+            TextRenderer.DrawText(g, annotation, AnnotationFont ?? Font, rating, ExovancePalette.Muted,
+                CellText | TextFormatFlags.Right);
         }
-        if (Focused && ShowFocusCues && index == _focusIndex) { ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(tile, -2, -2), ExovancePalette.Text, fill); }
-        if (CppcEnabled) {
-            string annotation = GetAnnotationText(index);
-            if (!String.IsNullOrEmpty(annotation)) { TextRenderer.DrawText(g, annotation, _annotationFont ?? Font, GetAnnotationBounds(index), ExovancePalette.Muted, BackColor, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix); }
+        if (reserved)
+        {
+            using (SolidBrush dot = new SolidBrush(ExovancePalette.Warning)) { g.FillEllipse(dot, tile.Right - 8, tile.Top + 2, 5, 5); }
         }
     }
 
     private int HitTest(Point p)
     {
-        for (int i = 0; i < _logicalCount; i++)
+        if (p.Y < TopPad || p.X < 0 || p.X >= ClientSize.Width) { return -1; }
+        int rows = Math.Max(1, MaxCoresPerColumn);
+        int row = (p.Y - TopPad) / Math.Max(1, RowHeight);
+        if (row >= rows) { return -1; }
+        for (int index = row; index < _logicalCount; index += rows)
         {
-            if (GetCpuBounds(i).Contains(p)) { return i; }
+            if (GetCpuBounds(index).Contains(p)) { return index; }
         }
         return -1;
     }
@@ -29221,7 +29502,7 @@ public sealed class HeaderSurfaceItem
     public Color ForeColor
     {
         get { return _foreColor; }
-        set { _foreColor = value; _owner.Invalidate(Bounds); }
+        set { _foreColor = value; if (_isLink) { _linkColor = value; } _owner.Invalidate(Bounds); }
     }
 
     public Color LinkColor
@@ -29284,22 +29565,13 @@ public sealed class HeaderSurfaceItem
     {
         if (String.IsNullOrEmpty(_text) || Width <= 0 || Height <= 0) { return; }
         Color color = _isLink ? (_hover ? _activeLinkColor : _linkColor) : _foreColor;
-        Font drawFont = Font;
-        Font temp = null;
-        try
-        {
-            if (_isLink && (drawFont.Style & FontStyle.Underline) == 0)
-            {
-                temp = new Font(drawFont, drawFont.Style | FontStyle.Underline);
-                drawFont = temp;
-            }
-            TextRenderer.DrawText(g, _text, drawFont, Bounds, color, _owner.BackColor, TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPrefix);
-        }
-        finally
-        {
-            if (temp != null) { temp.Dispose(); }
-        }
+        Rectangle bounds = Bounds;
+        bounds.Width = Math.Min(bounds.Width, Math.Max(0, _owner.Width - bounds.Left - 8));
+        if (MaximumTextWidth > 0) { bounds.Width = Math.Min(bounds.Width, MaximumTextWidth); }
+        TextRenderer.DrawText(g, _text, Font, bounds, color, TextFormatFlags.NoPadding | TextFormatFlags.Left |
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
+    public int MaximumTextWidth { get; set; }
 
     private void RecomputeSize()
     {
@@ -29367,22 +29639,21 @@ public sealed class HeaderSurface : Control
     {
         base.OnPaint(e);
         e.Graphics.Clear(Hero ? ExovancePalette.Background : BackColor);
-        if (Hero) {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle box = new Rectangle(20, 12, Math.Max(2, Width - 42), Math.Max(2, Height - 14));
-            using (GraphicsPath path = ExovanceVisuals.Round(box, 14))
-            using (SolidBrush fill = new SolidBrush(ExovancePalette.Card))
-            using (Pen pen = new Pen(ExovancePalette.Border)) { e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(pen, path); }
-            Rectangle accentBar = new Rectangle(34, 13, Math.Max(40, Width - 70), 3);
-            using (LinearGradientBrush grad = new LinearGradientBrush(accentBar, ExovancePalette.Accent, ExovancePalette.Violet, 0f))
+        if (Hero)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int y = Height / 2 - 15;
+            using (SolidBrush mint = new SolidBrush(ExovancePalette.Accent))
+            using (Pen line = new Pen(ExovancePalette.Border))
             {
-                e.Graphics.FillRectangle(grad, accentBar);
-            }
-            using (Pen mark = new Pen(ExovancePalette.Accent, 4f)) {
-                mark.StartCap = LineCap.Round; mark.EndCap = LineCap.Round;
-                e.Graphics.DrawLine(mark, 43, 38, 59, 38);
-                e.Graphics.DrawLine(mark, 43, 47, 54, 47);
-                e.Graphics.DrawLine(mark, 43, 56, 59, 56);
+                for (int i = 0; i < 3; i++)
+                {
+                    int x = 19 - i * 3, top = y + i * 11, span = i == 1 ? 21 : 31;
+                    g.FillPolygon(mint, new Point[] { new Point(x, top), new Point(x + span, top),
+                        new Point(x + span - 4, top + 7), new Point(x - 2, top + 7) });
+                }
+                g.DrawLine(line, 10, Height - 1, Width - 24, Height - 1);
             }
         }
         for (int i = 0; i < _items.Count; i++) { _items[i].Draw(e.Graphics); }
@@ -29880,13 +30151,13 @@ public static class DeviceTweakerFormFactory
 
     public static DeviceTweakerFontCacheNative CreateFontCache(FontFamily family)
     {
-        family = new FontFamily("Segoe UI");
+        if (family == null) { family = new FontFamily("Segoe UI"); }
         return new DeviceTweakerFontCacheNative {
             Font9 = new Font(family, 11.0f), Font7_5 = new Font(family, 9.0f),
             Font9Underline = new Font(family, 9.0f, FontStyle.Underline),
-            Font10 = new Font(family, 12.0f), Font11 = new Font(family, 12.0f),
-            Font12 = new Font(family, 12.0f), Font13 = new Font(family, 13.0f),
-            Font22 = new Font(family, 13.0f), Font22Bold = new Font(family, 24.0f, FontStyle.Bold),
+            Font10 = new Font(family, 12.0f), Font11 = new Font(family, 11.5f),
+            Font12 = new Font(family, 11.5f), Font13 = new Font(family, 11.0f),
+            Font22 = new Font(family, 10.5f), Font22Bold = new Font(family, 24.0f, FontStyle.Bold),
             Font26 = new Font(family, 26.0f, FontStyle.Bold), Segoe22 = new Font("Segoe UI Symbol", 20.0f)
         };
     }
@@ -29902,7 +30173,8 @@ public static class DeviceTweakerFormFactory
     public static DeviceTweakerMainShellNative CreateMainShell(int width, Font font, Color backColor)
     {
         Form form = new Form();
-        form.Text = "EXOVANCE DEVICE TWEAKER v2.5";
+        form.AutoScaleMode = AutoScaleMode.None;
+        form.Text = "Exovance  /  Device Tweaker  2.5";
         try
         {
             Rectangle workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -29911,7 +30183,7 @@ public static class DeviceTweakerFormFactory
             int maxHeight = Math.Max(480, workArea.Height - 24);
             width = Math.Max(1, Math.Min(width, maxWidth));
             form.Size = new Size(width, Math.Min(1040, maxHeight));
-            form.MaximumSize = new Size(maxWidth, maxHeight);
+            form.MinimumSize = new Size(Math.Min(960, maxWidth), Math.Min(540, maxHeight));
         }
         catch
         {
@@ -29924,7 +30196,8 @@ public static class DeviceTweakerFormFactory
         form.Font = font;
 
         Panel panel = new Panel();
-        panel.Dock = DockStyle.Fill;
+        panel.Size = form.ClientSize;
+        panel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom;
         panel.AutoScroll = false;
         panel.BackColor = backColor;
         panel.Font = font;
@@ -29991,32 +30264,24 @@ public static class DeviceTweakerFormFactory
     {
         DeviceTweakerHeaderControlsNative c = new DeviceTweakerHeaderControlsNative();
         HeaderSurface surface = new HeaderSurface();
-        surface.BackColor = ExovancePalette.Card;
+        surface.BackColor = ExovancePalette.Background;
         surface.Hero = true;
         surface.Font = linkFont ?? Control.DefaultFont;
-        surface.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        Font wordmark = new Font("Segoe UI", 22.0f, FontStyle.Bold);
+        int w = panel != null ? Math.Max(360, panel.ClientSize.Width) : 1000;
+        Font wordmark = new Font("Segoe UI", 19f, FontStyle.Bold);
         surface.Disposed += delegate { wordmark.Dispose(); };
         c.Surface = surface;
-        c.TitlePrefix = surface.AddText("EXOVANCE", wordmark, ExovancePalette.Text, 78, 22);
-        int authorY = Math.Max(26, c.TitlePrefix.Top + Math.Max(0, (c.TitlePrefix.Height - HeaderSurface.MeasureTextSize("DEVICE TWEAKER / V2.5", linkFont).Height) / 2) + 2);
-        c.Author = surface.AddText("DEVICE TWEAKER  /  V2.5", linkFont, ExovancePalette.Muted, c.TitlePrefix.LocalRight + 22, authorY);
-        int subY = Math.Max(74, c.TitlePrefix.LocalBottom + 10);
-        c.SecretTweakPrefix = surface.AddText("A clearer view of your hardware. Precise control over every change.", linkFont, ExovancePalette.Muted, 42, subY);
-        int linksY = Math.Max(108, c.SecretTweakPrefix.LocalBottom + 10);
-        c.SecretTweakBuy = surface.AddText("", linkFont, lightGray, 42, linksY);
-        c.BeyondServicePrefix = surface.AddText("", linkFont, lightGray, 42, linksY);
-        c.Service = surface.AddLink("Help", linkFont, ExovancePalette.Accent, ExovancePalette.Text, 42, linksY);
-        int guidesX = Math.Max(104, c.Service.LocalRight + 24);
-        c.BeyondGuidesPrefix = surface.AddText("", linkFont, lightGray, guidesX, linksY);
-        c.Guides = surface.AddLink("Credits", linkFont, ExovancePalette.Muted, ExovancePalette.Text, guidesX, linksY);
-        int logsX = Math.Max(186, c.Guides.LocalRight + 24);
-        c.Gaming = surface.AddText("", linkFont, lightGray, logsX, linksY);
-        c.Logs = surface.AddLink("Logs", linkFont, ExovancePalette.Accent, ExovancePalette.Text, logsX, linksY);
-        int feedbackX = Math.Max(340, c.Logs.LocalRight + 64);
-        c.Feedback = surface.AddText("Ready - no changes applied", linkFont, ExovancePalette.Muted, feedbackX, linksY);
-        int surfaceH = Math.Max(150, Math.Max(c.Service.LocalBottom, c.Feedback.LocalBottom) + 18);
-        surface.SetBounds(0, 0, panel != null ? Math.Max(360, panel.ClientSize.Width) : 1000, surfaceH);
+        c.TitlePrefix = surface.AddText("EXOVANCE", wordmark, ExovancePalette.Text, 63, 15);
+        int linkH = HeaderSurface.MeasureTextSize("Device Tweaker", surface.Font).Height;
+        int rowY = c.TitlePrefix.LocalBottom - (c.TitlePrefix.Height + linkH) / 2;
+        c.Author = surface.AddText("Device Tweaker   /   2.5", surface.Font, ExovancePalette.Muted, c.TitlePrefix.LocalRight + 18, rowY);
+        c.Logs = surface.AddLink("Logs", surface.Font, ExovancePalette.Accent, ExovancePalette.Text, w - 158, rowY);
+        c.Guides = surface.AddLink("Credits", surface.Font, ExovancePalette.Muted, ExovancePalette.Text, c.Logs.Left - 82, rowY);
+        c.Service = surface.AddLink("Help", surface.Font, ExovancePalette.Muted, ExovancePalette.Text, c.Guides.Left - 72, rowY);
+        int feedbackX = c.Author.LocalRight + 32;
+        c.Feedback = surface.AddText("Ready", surface.Font, ExovancePalette.Muted, feedbackX, rowY);
+        c.Feedback.MaximumTextWidth = Math.Max(1, c.Service.Left - feedbackX - 18);
+        surface.SetBounds(0, 0, w, Math.Max(64, c.TitlePrefix.LocalBottom + 15));
         if (panel != null) { panel.Controls.Add(surface); }
         return c;
     }
@@ -30068,19 +30333,19 @@ public static class DeviceTweakerFormFactory
         }
 
         c.HtTitle.Left = left;
-        c.HtStatus.Left = RightOf(c.HtTitle);
+        c.HtStatus.Left = RightOf(c.HtTitle) + 7;
 
         c.Sep1.Left = RightOf(c.HtStatus) + sepGap;
         c.HeteroTitle.Left = RightOf(c.Sep1) + sepGap;
-        c.HeteroValue.Left = RightOf(c.HeteroTitle);
+        c.HeteroValue.Left = RightOf(c.HeteroTitle) + 7;
 
         c.Sep2.Left = RightOf(c.HeteroValue) + sepGap;
         c.CppcTitle.Left = RightOf(c.Sep2) + sepGap;
-        c.CppcValue.Left = RightOf(c.CppcTitle);
+        c.CppcValue.Left = RightOf(c.CppcTitle) + 7;
 
         c.Sep3.Left = RightOf(c.CppcValue) + sepGap;
         c.DualCcdTitle.Left = RightOf(c.Sep3) + sepGap;
-        c.DualCcdValue.Left = RightOf(c.DualCcdTitle);
+        c.DualCcdValue.Left = RightOf(c.DualCcdTitle) + 7;
 
         c.DualCcdPrefPrefix.Left = RightOf(c.DualCcdValue);
         c.DualCcdPrefValue.Left = RightOf(c.DualCcdPrefPrefix);
@@ -30145,6 +30410,8 @@ public static class DeviceTweakerFormFactory
         c.DualCcdPrefSuffix = surface.AddText(isDualCcdCpu ? ")" : String.Empty, statusFont, lightGray, c.DualCcdPrefValue.LocalRight, 0);
 
         FitStatusControls(c, 14, 0, maxRight, statusFont);
+        surface.Width = StatusRight(c) + 12;
+        surface.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         surface.Height = Math.Max(surface.Height, surface.VirtualBottom + 4);
         if (panel != null) { panel.Controls.Add(surface); }
         return c;
@@ -30157,7 +30424,8 @@ public static class DeviceTweakerFormFactory
         button.Text = text ?? String.Empty;
         button.AccessibleName = button.Text;
         button.Primary = text == "APPLY";
-        button.Height = 56;
+        button.Height = Math.Max(44, font.Height + 20);
+        button.Glyph = text;
         button.BackColor = ExovancePalette.Raised;
         button.ForeColor = ExovancePalette.Text;
         button.Font = font;
@@ -30195,12 +30463,11 @@ public static class DeviceTweakerFormFactory
         try
         {
             result.Header = CreateHeaderControls(panel, titleFont, linkFont, lightGray, blue, orange);
-            int statusTop = 190;
-            if (result.Header != null && result.Header.Gaming != null) { statusTop = result.Header.Surface.Bottom + 14; }
+            int statusTop = result.Header.Surface.Bottom + 8;
             result.Status = CreateStatusControls(
                 panel,
                 statusTop,
-                Math.Max(1, formWidth - 40),
+                Math.Max(1, formWidth - 280),
                 htStatus,
                 htColor,
                 isHeteroCpu,
@@ -30220,10 +30487,10 @@ public static class DeviceTweakerFormFactory
             Button btnReset = CreateActionButton(panel, "RESET", buttonFont, black, white, orange);
             Button[] actionButtons = new Button[] { btnApply, btnAuto, btnSecret, btnBackup, btnReset };
 
-            int btnMarginLeft = 20;
-            int btnMarginRight = 20;
+            int btnMarginLeft = 10;
+            int btnMarginRight = 10;
             int btnSpacing = 10;
-            int scrollBarWidth = 20;
+            int scrollBarWidth = 14;
             int totalAvailable = Math.Max(1, formWidth - btnMarginLeft - btnMarginRight - scrollBarWidth - (btnSpacing * (actionButtons.Length - 1)));
             int[] minButtonWidths = new int[actionButtons.Length];
             int totalMinButtonWidth = 0;
@@ -30236,7 +30503,7 @@ public static class DeviceTweakerFormFactory
                 string measureText = b != null ? (b.Text ?? String.Empty) : String.Empty;
                 Size textSize = TextRenderer.MeasureText(measureText, measureFont, new Size(32767, 99), buttonMeasureFlags);
                 Size ruSize = (i < ruButtonTexts.Length) ? TextRenderer.MeasureText(ruButtonTexts[i], measureFont, new Size(32767, 99), buttonMeasureFlags) : Size.Empty;
-                int minWidth = Math.Max(72, Math.Max(textSize.Width, ruSize.Width) + 34);
+                int minWidth = Math.Max(80, Math.Max(textSize.Width, ruSize.Width) + 50);
                 minButtonWidths[i] = minWidth;
                 totalMinButtonWidth += minWidth;
             }
@@ -30264,8 +30531,8 @@ public static class DeviceTweakerFormFactory
                     layoutButtonWidths[i] = Math.Max(1, minButtonWidths[i] + extraPerButton + (i < extraRemainder ? 1 : 0));
                 }
             }
-            int btnTopPos = 230;
-            if (result.Status != null && result.Status.Surface != null) { btnTopPos = result.Status.Surface.Bottom + 12; }
+            int btnTopPos = statusTop + 40;
+            if (result.Status != null && result.Status.Surface != null) { btnTopPos = Math.Max(statusTop + 32, result.Status.Surface.Bottom + 4); }
             else if (result.Status != null && result.Status.HtStatus != null) { btnTopPos = result.Status.HtStatus.Bottom + 12; }
             int maxBottom = 0;
             int currentButtonLeft = btnMarginLeft;
@@ -32479,7 +32746,7 @@ function Initialize-DeviceTweakerMergedTypes {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
     if (Test-DeviceTweakerMergedTypesAvailable) { return }
 
-    $cacheKey = 'exovance_v25_irq'
+    $cacheKey = 'exovance_v25_desktop_01'
     try {
         if (-not [string]::IsNullOrWhiteSpace([string]$script:cachedScriptPath) -and [System.IO.File]::Exists([string]$script:cachedScriptPath)) {
             $scriptFileInfo = [System.IO.FileInfo]::new([string]$script:cachedScriptPath)
@@ -38535,23 +38802,6 @@ function Get-CurrentDevicePolicy {
     return 0
 }
 
-$_sw_font = [System.Diagnostics.Stopwatch]::StartNew()
-$fontBytes = [System.Convert]::FromBase64String(
-    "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djA3UGxhaW4AAQEBO/gQAPioAfioDAD4qQL4qQP4GASMDAH7MgwD9zQMBPt4+4T6AfofBR0ARXdpDRwPKQ8cESgRwRxHXhIAjwIAAQAIAA4AFAAaACAAJgAsADIAOAA+AEQASgBRAFgAXwBmAG0AcQB1AHkAfQCBAIUAiQCNAJEAlQCZAJ0AoQClAKkArQCxALUAuQC9AMEAxQDJAM0A0QDVAN0A5QDtAPUA/QEFAQ0BFAEaASABKAEvATYBPAFEAUwBUwFaAWEBZwFuAXUBewGCAZABmwGmAbYBwQHNAdsB5gHwAfwCBQIOAhwCJQIvAjsCRAJNAlsCZQJxAnoCgwKRApoCpAKwArkCwgLQAtkC4wLvAvgDAQMPAxgDIgMuAzcDQANJA1IDXQNlA3UDggOPA6EDrgO8A8wD2QPlA+wD8wP5BAAEBwQNBBQEGAQgBCkEMAQ7BEEESARSBFsEYgRpBHAEcwSrBLtuYnNwYWNlQS5hbHQxSy5hbHQxUi5hbHQxVi5hbHQxVy5hbHQxWC5hbHQxWS5hbHQxay5hbHQxdi5hbHQxdy5hbHQxeC5hbHQxZy5zaG9ydGouc2hvcnR5LnNob3J0cC5zaG9ydHEuc2hvcnRBLnNjQi5zY0Muc2NELnNjRS5zY0Yuc2NHLnNjSC5zY0kuc2NKLnNjSy5zY0wuc2NNLnNjTi5zY08uc2NQLnNjUS5zY1Iuc2NTLnNjVC5zY1Uuc2NWLnNjVy5zY1guc2NZLnNjWi5zY0Euc2NhbHQxSy5zY2FsdDFSLnNjYWx0MVYuc2NhbHQxVy5zY2FsdDFYLnNjYWx0MVkuc2NhbHQxemVyby5zY29uZS5zY3R3by5zY3RocmVlLnNjZm91ci5zY2ZpdmUuc2NzaXguc2NzZXZlbi5zY2VpZ2h0LnNjbmluZS5zY0FtYWNyb25FbWFjcm9uSXRpbGRlSW1hY3Jvbk9tYWNyb25VdGlsZGVVbWFjcm9uQWRpZXJlc2lzLmFsdDFBYWN1dGUuYWx0MUFncmF2ZS5hbHQxQWNpcmN1bWZsZXguYWx0MUF0aWxkZS5hbHQxQW1hY3Jvbi5hbHQxWWRpZXJlc2lzLmFsdDFZYWN1dGUuYWx0MUFyaW5nLmFsdDFBZGllcmVzaXMuc2NBYWN1dGUuc2NBZ3JhdmUuc2NBY2lyY3VtZmxleC5zY0F0aWxkZS5zY0FtYWNyb24uc2NFZGllcmVzaXMuc2NFYWN1dGUuc2NFZ3JhdmUuc2NFY2lyY3VtZmxleC5zY0VtYWNyb24uc2NJZGllcmVzaXMuc2NJYWN1dGUuc2NJZ3JhdmUuc2NJY2lyY3VtZmxleC5zY0l0aWxkZS5zY0ltYWNyb24uc2NPZGllcmVzaXMuc2NPYWN1dGUuc2NPZ3JhdmUuc2NPY2lyY3VtZmxleC5zY090aWxkZS5zY09tYWNyb24uc2NVZGllcmVzaXMuc2NVYWN1dGUuc2NVZ3JhdmUuc2NVY2lyY3VtZmxleC5zY1V0aWxkZS5zY1VtYWNyb24uc2NZZGllcmVzaXMuc2NZYWN1dGUuc2NTY2Fyb24uc2NaY2Fyb24uc2NOdGlsZGUuc2NDY2VkaWxsYS5zY0FyaW5nLnNjQWRpZXJlc2lzLnNjYWx0MUFhY3V0ZS5zY2FsdDFBZ3JhdmUuc2NhbHQxQWNpcmN1bWZsZXguc2NhbHQxQXRpbGRlLnNjYWx0MUFtYWNyb24uc2NhbHQxWWRpZXJlc2lzLnNjYWx0MVlhY3V0ZS5zY2FsdDFBcmluZy5zY2FsdDFhbWFjcm9uZW1hY3Jvbml0aWxkZWltYWNyb25vbWFjcm9udXRpbGRldW1hY3JvbkV1cm95ZW4uYWx0MWRvbGxhci5zY2NlbnQuc2NzdGVybGluZy5zY3llbi5zY0V1cm8uc2N5ZW4uc2NhbHQxUGFyYWdyYXBoYXQuYWx0MWF0LmFsdDJhdC5hbHQzYm94Q29weXJpZ2h0IChjKSAyMDA5IGJ5IFRpbm8gTWVpbmVydC4gQWxsIHJpZ2h0cyByZXNlcnZlZC5DUE1vbm9fdjA3IFBsYWluALoCAAEAFQBSAIgAtwDhAOsA/QEZARwBIQEtATQBOAE7AUYBXQFpAW4BcwGCAYcBkAGnAasBrwG4Ab0BzwHnAesB9AH6Af8CBAIJAjYCPgJFAl0CYQKoArICuQK/AsYCzQLTAtoC3gMCAwcDCwMQAxQDGwM4A3IDhwOpA60DtAO4A74DwgPJA84D0gPXA9wD6gP4BAEEIAQkBCgELAQwBDQEOQRDBE8EWARfBGUEaQRtBHQEfQSDBIgEjASTBJcEtATQBNwE4QTlBOwE9AT5BQQFEgUWBRwFIwUpBS4FNAU4BU0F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FwYLuvcTC393H3cHeISACzcdJgvm92TmA/kFFgvSeR0L8MUdC0EKAQsHJqkFCwcnwWALB/BwBQv3DEvLCwUvBgsFhwYLAAAAAooAAAAAAAAALwBZAE8ATQBgAGwATgBEAFQATQBNAF8ALwBFAEMAawBHAFsAUgAuAE0ANAAkAEIAPgBIABcATQBZABkAEAAiAB4ATwB4AEQATwAtAF0AWQBSAFIARQBaAHAAXwBIAGUAPABSAFcAYABXAFAAWwArAF4AXQBmAFIAfwBoADQAXABTACUAWwBZAFYAUQBNAD8AKwBHAFIAVwBZAGYAUgA+AGYAWQBeAG4AeABaAFwAfQBoAGMAjwBAAFgAVwB3AFMAawBoAEYAWQBTACUAWwBSAF4AKgBjAGsARQAfAEcANQBcAFUAYwBkAEAAagBmAGYAagBpALgA4wDjALUAtQCiALMA1gDkAC8ALwAvAC8ALwAvAGAAYABgAGAAYABUAFQAVABUAFQAVABDAEMAQwBDAEMAQwBNAE0ATQBNAE0ATQA+AD0AUgBIAEUATwAvABcAFwAXABcAFwAXAB4AHgAXAD4APgA+AD4APgA+AG4AbgBuAG4AbgB9AH0AfQB9AH0AfQBXAFcAVwBXAFcAVwBZAFkAWQBZAFkAWQBSAFIAaABeAFgAWQA+ACoAKgAqACoAKgAqADUANQAqAFoAWgBaAFoAWgBaAGQAZABkAGQAZABRAFEAUQBRAFEAUQBdAF0AXQBdAF0AXQBcAFwAXABcAFwAXABZAFkAaABWAF4AXgBaAFIAXAAUAD4AGAAeAGgAVwAxAFIAJwA0AQkBCQD7AQkA+wAgARUAwAECALMA+wClAPsApQDSAM8AYQBeAEwAnwBsAEoAywDJAMsAyQCiAJ8AfgB+ADsBEgESABwBCwEMAEMAVwDyAF8AXQB9AFMAaAA+AD4AeQB5AHEAXQBjAAAAPAAbACkAWQAOAFQAOgATAAoALACNABAAEgAoAF4AFAAXABoAFwBlADEAWABkAHAAdwAEAAT//gDLAL0AvACnAKUADgATAB3/HAABAAAACgAoAHQAAWxhdG4ACAAEAAAAAP//AAYAAAABAAIAAwAEAAUABmFhbHQAJmMyc2MALnNhbHQANHNtY3AAOnNzMDEAQHNzMDIARgAAAAIAAAABAAAAAQACAAAAAQAEAAAAAQADAAAAAQAFAAAAAQAGAAcAEAAYACAAKAAwADgAQAABAAAAAQIuAAMAAAABAzIAAQAAAAEAKAABAAAAAQDAAAEAAAABAVoAAQAAAAEBpAABAAAAAQHuAAID2ABNAFIAUwBUAFUAVgBXAFgAWQBaAFsAXABdAF4AXwBgAGEAYgBjAGQAZQBmAGcAaABpAGoAawBzAHQAdQB2AHcAeAB5AHoAewB8ALMAtAC1ALYAtwC4ALkAugC7ALwAvQC+AL8AwADBAMIAwwDEAMUAxgDHAMgAyQDKAMsAzADNAM4AzwDQANEA0gDTANQA1QDWAQoBCwEMAQ0BDgACA1QATgBzAHQAdQB2AHcAeAB5AHoAewB8AFIAUwBUAFUAVgBXAFgAWQBaAFsAXABdAF4AXwBgAGEAYgBjAGQAZQBmAGcAaABpAGoAawBaALMAtAC1ALYAtwC4ALkAugC7ALwAvQC+AL8AwADBAMIAwwDEAMUAxgDHAMgAyQDKAMsAzADNAM4AzwDQANEA0gDTANQA1QDWAQoBCwEMAQ0BDgACAsIAJgAdAB4AHwAgACEAIgAjAEkASgBLAEwAbABtAG4AbwBwAHEAcgCqAKsArACtAK4ArwCyALAAsQDXANgA2QDaANsA3ADdAN4A3wEJAQ8AAgJwACYAHQAeAB8AIAAhACIAIwBJAEoASwBMAGwAbQBuAG8AcABxAHIAqgCrAKwArQCuAK8AsgCwALEA1wDYANkA2gDbANwA3QDeAN8BCQEPAAICbgAFAE0ATgBQAFEATwACAmwAgwBTAFQAVQBWAFcAWABZAFoAWwBdAF4AXwBgAGEAYgBkAGUAZgBrAHMAdAB1AHYAdwB4AHkAegB7AHwAUgBTAFQAVQBWAFcAWQBaAF0AXgBfAGAAYwBkAGUAZgBrAFoAbABtAG4AbwBwAHEAcgC5ALoAuwC8AL0AvgC/AMAAwQDCAMMAxADFAMYAxwDIAMkAygDLAMwAzQDOAM8A0gDTANQA1QDXANgA2QDaANsA3ADdAN4A3wCzALQAtQC2ALcAuAC5ALoAuwC8AL0AvgC/AMAAwQDCAMMAxADFAMYAxwDIAMkAygDLAMwAzQDOAM8A0ADRANIA0wDUANUA1gEKAQsBDAEOAQ8AAQHiABoAOgBAAEYATABSAFgAXgBkAGoAcAB2AHwAggCIAI4AlACaAKAApgCsALIAuAC+AMQAygDQAAIAUgAdAAIAXAAeAAIAYwAfAAIAZwAgAAIAaAAhAAIAaQAiAAIAagAjAAIAWABNAAIAWwBOAAIAXABJAAIAYQBQAAIAYgBRAAIAZwBKAAIAaABLAAIAaQBMAAIAagBPAAIAswCqAAIAtACrAAIAtQCsAAIAtgCtAAIAtwCuAAIAuACvAAIA0ACyAAIA0QCwAAIA1gCxAAIBDQEJAAIABAADABwAAAAkAC0AGgCGAKkAJAEEAQgASAACAAIAJABIAAAA4AEIACUAAQAmAAMADQAUABgAGQAaABsAOABDAEQARQBSAFwAYwBnAGgAaQBqAIYAhwCIAIkAigCLAKMApACpALMAtAC1ALYAtwC4ANAA0QDWAQcBDQABAAUANAA3AD0APgBGAAIAFQAEAAwAAAAOABMACQAVABcADwAcABwAEgAkADMAEwA1ADYAIwA5ADwAJQA/AEIAKQBHAEgALQBSAFIALwBcAFwAMABjAGMAMQBnAGoAMgCMAKIANgClAKgATQCzALgAUQDQANEAVwDWANYAWQDgAQYAWgEIAQgAgQENAQ0AggABABoAAwANABQAGAAZABoAGwA0ADcAOAA9AD4AQwBEAEUARgCGAIcAiACJAIoAiwCjAKQAqQEH"
-)
-
-
-$tempFontPath = [System.IO.Path]::Combine(
-    [System.IO.Path]::GetTempPath(),
-    "CPMono_v07_Plain.ttf"
-)
-[System.IO.File]::WriteAllBytes($tempFontPath, $fontBytes)
-
-$fontCollection = [System.Drawing.Text.PrivateFontCollection]::new()
-$fontCollection.AddFontFile($tempFontPath)
-$_sw_font.Stop()
-if ($script:DebugFunctions) { Add-DeviceTweakerFunctionTiming -Name 'Load-Font' -Milliseconds $_sw_font.Elapsed.TotalMilliseconds }
-
 $_sw_core_topology = [System.Diagnostics.Stopwatch]::StartNew()
 $global:coreEfficiencyMap = [CpuInfo]::GetCoreEfficiencyClasses()
 
@@ -44013,7 +44263,7 @@ function Refresh-DeviceUI {
                 if ($null -ne $cardSlotRef) { $cardSlotRef.SetBaseVisible($ctrls.NumQueues, $false) } else { $ctrls.NumQueues.Visible = $false }
             }
         }
-        $ctrls.MaskLabel.Text = "IRQ Affinity Mask: "
+        $ctrls.MaskLabel.Text = [DeviceEditorBuilder]::MaskCaption
         $maskValue = $ctrls.MaskValue
         $maskValue.Text = $displayVal
         $maskValue.ForeColor = [ExovancePalette]::Accent
@@ -44451,9 +44701,9 @@ function Restore-DeviceSettings {
 }
 
 $_sw_form_construction = [System.Diagnostics.Stopwatch]::StartNew()
+if (-not $script:CLIMode) { [ExovanceDisplay]::Enter() }
 
-$script:fontFamily0 = $fontCollection.Families[0]
-$__dtFontCache = [DeviceTweakerFormFactory]::CreateFontCache($script:fontFamily0)
+$__dtFontCache = [DeviceTweakerFormFactory]::CreateFontCache($null)
 $script:fontCache9      = $__dtFontCache.Font9
 $script:fontCache7_5    = $__dtFontCache.Font7_5
 $script:fontCache9U     = $__dtFontCache.Font9Underline
@@ -44629,14 +44879,14 @@ $script:ApplyMsiLimitTextBoxLayout = {
 }
 
 $script:cpuTextVerticalOffset = +1
-$script:cppcLabelWidth = 31
+$script:cppcLabelWidth = [Math]::Max(34, [System.Windows.Forms.TextRenderer]::MeasureText('R999', $script:fontCache7_5).Width)
 
 function Get-CpuCheckboxMetrics {
     param(
         [int]$CpuNumber,
         [System.Drawing.Font]$Font,
-        [int]$CheckIndicatorWidth = 17,
-        [int]$LabelGap            = -3
+        [int]$CheckIndicatorWidth = 26,
+        [int]$LabelGap            = 3
     )
     $text = "CPU $CpuNumber"
     $sz   = [System.Windows.Forms.TextRenderer]::MeasureText($text, $Font)
@@ -44785,7 +45035,7 @@ function Add-SmtSetOverlays {
     $TargetPanel.Add_Paint($paintHandler)
 }
 
-$cppcFormWidth = 1240
+$cppcFormWidth = 1320
 $__dtMainShell = [DeviceTweakerFormFactory]::CreateMainShell($cppcFormWidth, $script:fontCache11, $script:colBlack)
 $form = $__dtMainShell.Form
 $panel = $__dtMainShell.Panel
@@ -45071,18 +45321,18 @@ $script:uniformCpuChkWidth1Digit = $_singleDigitMetrics.ChkWidth
 
 function script:Get-AffinityLayoutMetrics {
     $lc   = $script:cachedLogicalCount
-    $maxPerCol = 8
-    $maxLayoutCores = 32
-    $cols = [Math]::Ceiling($maxLayoutCores / $maxPerCol)
+    # Up to four columns. Keep sibling pairs together on sequential SMT topologies.
+    $maxPerCol = [Math]::Max(8, 2 * [int][Math]::Ceiling($lc / 8.0))
+    $cols = [Math]::Max(1, [int][Math]::Ceiling($lc / $maxPerCol))
     $chkW = $script:uniformCpuChkWidth
     $htOn = $script:htEnabled
     $cppcOn = $script:cppcEnabled
     $cppcLblWidth = [int]$script:cppcLabelWidth
-    $interColGap = 6
+    $interColGap = 10
     $leftM = 2
     $rightM = 2
     $smtPad = 1
-    $smtLabelGap = 3
+    $smtLabelGap = 9
 
     $contentW = $chkW
     if ($cppcOn) {
@@ -45102,7 +45352,7 @@ function script:Get-AffinityLayoutMetrics {
     $smtOverlayTotalW = 0
     if ($htOn) {
         $physCount = Get-PhysicalCoreCount
-        $maxSmtLabel = "#$($physCount - 1)"
+        $maxSmtLabel = "C$($physCount - 1)"
         $smtFont = if ($script:fontCache7_5) { $script:fontCache7_5 } else {
             [System.Drawing.Font]::new('Segoe UI', 7.5)
         }
@@ -45113,14 +45363,14 @@ function script:Get-AffinityLayoutMetrics {
         $colStep = $contentW + $interColGap
     }
 
-    $topPad  = if ($htOn) { 3 } else { 0 }
+    $topPad  = 5
     $totalContentW = $leftM + ($cols * $colStep) - $interColGap + $rightM
-    $minW = if ($cppcOn) { 450 } else { 356 }
+    $minW = 456
     $panW = [Math]::Max($totalContentW, $minW)
     return @{
         ColumnWidth         = $colStep
         Columns             = $cols
-        RowHeight           = 32
+        RowHeight           = [Math]::Max(36, $script:fontCache9.Height + 12)
         TopPad              = $topPad
         PanelWidth          = $panW
         MaxCoresPerColumn   = $maxPerCol
@@ -45386,7 +45636,7 @@ if ($_hasHdaControls) {
 $script:extensionMinGroupBoxWidth = [Math]::Max([Math]::Max($script:pciAspmMinGroupBoxWidth, $script:nvmeMinGroupBoxWidth), $script:hdaRintcntMinGroupBoxWidth)
 
 $script:deviceTweakerMsiPanelWidth = 406
-$_deviceTweakerBaseGroupBoxWidth = $script:affPanelWidth + ($script:deviceTweakerMsiPanelWidth + 45)
+$_deviceTweakerBaseGroupBoxWidth = $script:affPanelWidth + ($script:deviceTweakerMsiPanelWidth + 60)
 if ($script:deviceTweakerExtensionUiEnabled) {
     $script:affGroupBoxWidth = [Math]::Max($_deviceTweakerBaseGroupBoxWidth, $(if ($script:cppcEnabled) { 808 } else { 799 }))
 } else {
@@ -45428,7 +45678,7 @@ foreach ($_buttonText in $_buttonTexts) {
 }
 $_buttonMeasuredMinFormWidth = $_buttonMinTotalWidth + 110
 $_statusMinFormWidth = [Math]::Max([Math]::Max($_legacyStatusMinFormWidth, $_statusMeasuredMinFormWidth), $_buttonMeasuredMinFormWidth)
-$script:affFormWidth = [Math]::Max(1240, [Math]::Max($script:affGroupBoxWidth + 45, $_statusMinFormWidth))
+$script:affFormWidth = [Math]::Max(1320, [Math]::Max($script:affGroupBoxWidth + 45, $_statusMinFormWidth))
 function Limit-DeviceTweakerFormWidthToWorkingArea {
     param([Parameter(Mandatory=$true)][int]$Width, [System.Windows.Forms.Form]$Form)
     try {
@@ -45440,13 +45690,17 @@ function Limit-DeviceTweakerFormWidthToWorkingArea {
 }
 $script:affFormDesiredWidth = [int]$script:affFormWidth
 $script:affFormWidth = Limit-DeviceTweakerFormWidthToWorkingArea -Width ([int]$script:affFormWidth) -Form $form
-$_deviceTweakerChromeGroupBoxWidth = [Math]::Max(1, [int]$script:affFormWidth - 45)
-$script:affGroupBoxWidth = $_deviceTweakerChromeGroupBoxWidth
-if ($form -and -not $form.IsDisposed) { $form.Width = $script:affFormWidth }
+# Keep the editing surface and fixed toolbar aligned in client coordinates.
+$form.Width = $script:affFormWidth
+$workspaceWidth = [Math]::Max(894, $form.ClientSize.Width)
+$panel.Size = [System.Drawing.Size]::new($workspaceWidth, $form.ClientSize.Height)
+$script:affGroupBoxWidth = $workspaceWidth - 34
+$script:affPanelWidth = [Math]::Min([int]$script:affPanelWidth, $script:affGroupBoxWidth - 40)
+[ExovanceDisplay]::CenterWorkspace($form, $panel, $workspaceWidth)
 
 $__dtChrome = [DeviceTweakerFormFactory]::BuildStartupChrome(
     $panel,
-    [int]$script:affFormWidth,
+    [int]$workspaceWidth,
     [string]$htStatus,
     $htColor,
     [bool]$script:isHeteroCpu,
@@ -45479,6 +45733,38 @@ $lblBeyondGuides = $__dtHeader.BeyondGuidesPrefix
 $lnkGuides = $__dtHeader.Guides
 $lnkGaming = $__dtHeader.Gaming
 $__dtStatus = $__dtChrome.Status
+# Refresh only the PnP snapshot. Do not reload staged values or reset action feedback.
+$script:btnReadIrq = [ExovanceActionButton]::new()
+$script:btnReadIrq.Font = $script:fontCache9
+$script:btnReadIrq.Text = 'Refresh IRQ   F5'
+$script:btnReadIrq.SetBounds(($workspaceWidth - 180), ($__dtStatus.Surface.Top - 5), 156, 31)
+$script:irqReadTime = [System.Windows.Forms.Label]::new()
+$script:irqReadTime.Font = $script:fontCache9
+$script:irqReadTime.ForeColor = [ExovancePalette]::Muted
+$script:irqReadTime.TextAlign = 'MiddleRight'
+$script:irqReadTime.SetBounds(($script:btnReadIrq.Left - 94), $script:btnReadIrq.Top, 84, 31)
+$panel.Controls.Add($script:btnReadIrq)
+$panel.Controls.Add($script:irqReadTime)
+$script:btnReadIrq.BringToFront()
+$script:irqReadTime.BringToFront()
+$script:btnReadIrq.Add_Click({
+    if ($script:deviceTweakerBusy) { return }
+    $script:btnReadIrq.Enabled = $false
+    $script:irqReadTime.Text = ''
+    try {
+        Update-ExovanceLiveIrq
+        $script:irqReadTime.Text = [DateTime]::Now.ToString('HH:mm:ss')
+    } catch {
+        Show-DarkMessageBox -Message $_.Exception.Message -Title 'IRQ' -Icon Error
+    } finally { $script:btnReadIrq.Enabled = $true }
+})
+$form.Add_KeyDown({
+    param($sender, $key)
+    if ($key.KeyData -eq [System.Windows.Forms.Keys]::F5) {
+        $key.SuppressKeyPress = $true
+        $script:btnReadIrq.PerformClick()
+    }
+})
 $lblHT = $__dtStatus.HtTitle
 $lblHTStatus = $__dtStatus.HtStatus
 $lblSep1 = $__dtStatus.Sep1
@@ -48479,7 +48765,7 @@ function Update-ExovanceToolbarRow1Layout {
             $newSearchW = [Math]::Max(120, $w - $script:ExovanceSearchHost.Left - 12)
             $script:ExovanceSearchHost.Width = $newSearchW
             if ($null -ne $script:txtDeviceSearch -and -not $script:txtDeviceSearch.IsDisposed) {
-                $script:txtDeviceSearch.Width = [Math]::Max(80, $newSearchW - 16)
+                $script:txtDeviceSearch.Width = [Math]::Max(80, $newSearchW - 68)
             }
         }
         if ($null -ne $script:lblToolbarOsHint -and -not $script:lblToolbarOsHint.IsDisposed) {
@@ -48497,10 +48783,11 @@ function Update-ExovanceHealthSummary {
         $col = $snap.CollisionCores.Count
         $msiOff = $snap.MsiOffCapable.Count
 
-        $script:lblHealthCore0.Text = if ($c0 -eq 0) { 'Core 0: Clean' } else { "Core 0: $c0 pinned" }
+        $ru = (Get-ExovanceUiLanguage) -eq 'RU'
+        $script:lblHealthCore0.Text = if ($ru) { if ($c0) { "CPU 0 · закреплено $c0" } else { "CPU 0 свободен" } } elseif ($c0 -eq 0) { 'Core 0: Clean' } else { "Core 0: $c0 pinned" }
         $script:lblHealthCore0.ForeColor = if ($c0 -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Error }
 
-        $script:lblHealthCollisions.Text = if ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
+        $script:lblHealthCollisions.Text = if ($ru) { "Пересечения · $col" } elseif ($col -eq 0) { 'Collisions: 0' } else { "Collisions: $col core(s)" }
         $script:lblHealthCollisions.ForeColor = if ($col -eq 0) { [ExovancePalette]::Accent } else { [ExovancePalette]::Warning }
 
         $script:lblHealthMsi.Text = "INTx: $msiOff  IRQ ?: $($snap.UnknownIrq)"
@@ -48508,7 +48795,7 @@ function Update-ExovanceHealthSummary {
 
         if ($null -ne $script:lblFilterCount -and -not $script:lblFilterCount.IsDisposed) {
             $vis = if ($script:scrollInnerPanel -is [DeviceTweakerMainSurface]) { $script:scrollInnerPanel.GetVisibleCardCount() } else { $snap.TotalDevices }
-            $script:lblFilterCount.Text = "$vis / $($snap.TotalDevices) devices"
+            $script:lblFilterCount.Text = if ($ru) { "Устройства  $vis / $($snap.TotalDevices)" } else { "Devices  $vis / $($snap.TotalDevices)" }
         }
         Update-ExovanceToolbarRow1Layout
     } catch { }
@@ -48518,6 +48805,7 @@ function Apply-ExovanceDeviceFilter {
     if (-not ($script:scrollInnerPanel -is [DeviceTweakerMainSurface])) { return }
     try {
         $startTop = if ($script:deviceCardsStartTop -gt 0) { [int]$script:deviceCardsStartTop } else { [int]$script:_deviceEditorNativeMetrics.StartTop }
+        $script:scrollInnerPanel.Russian = ((Get-ExovanceUiLanguage) -eq 'RU')
         $newH = $script:scrollInnerPanel.ApplyCardFilter(
             [string]$script:ExovanceActiveFilterCategory,
             [string]$script:ExovanceActiveFilterQuery,
@@ -48527,6 +48815,7 @@ function Apply-ExovanceDeviceFilter {
         )
         if ($null -ne $script:scrollState) {
             $script:scrollState.UpdateContentHeight([int]$newH)
+            $script:scrollState.SetPosition(0, $true, $true)
         }
         foreach ($kv in $script:ExovanceFilterButtons.GetEnumerator()) {
             $kv.Value.Primary = ($kv.Key -eq $script:ExovanceActiveFilterCategory)
@@ -48678,90 +48967,128 @@ function Show-ExovancePlanPreviewDialog {
         [System.Windows.Forms.IWin32Window]$Owner = $null
     )
     if ($script:CLIMode) { return $true }
-    $changeList = @($Changes)
+    $ru = (Get-ExovanceUiLanguage) -eq 'RU'
+    $changeList = @($Changes | ForEach-Object { $_ })
     $warnList = @($Warnings | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
     $dialog = [System.Windows.Forms.Form]::new()
     try {
         $dialog.Text = 'Exovance - ' + $Title
         $dialog.StartPosition = if ($Owner) { 'CenterParent' } else { 'CenterScreen' }
-        $dialog.FormBorderStyle = 'FixedDialog'
-        $dialog.MaximizeBox = $false
+        $dialog.FormBorderStyle = 'Sizable'
+        $dialog.AutoScaleMode = 'None'
         $dialog.MinimizeBox = $false
         $dialog.BackColor = [ExovancePalette]::Background
         $dialog.Font = $script:fontCache10
-        $dialog.ClientSize = [System.Drawing.Size]::new(920, 560)
+        $area = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+        $w = [Math]::Min(1080, [Math]::Max(560, $area.Width - 48))
+        $h = [Math]::Min(620, [Math]::Max(380, $area.Height - 72))
+        $dialog.ClientSize = [System.Drawing.Size]::new($w, $h)
+        $dialog.MinimumSize = [System.Drawing.Size]::new([Math]::Min(744, $dialog.Width), [Math]::Min(466, $dialog.Height))
         $dialog.Add_HandleCreated({ try { [DarkMode]::EnableDarkModeForWindow($this.Handle) } catch { } })
 
         $lblHead = [System.Windows.Forms.Label]::new()
         $lblHead.Text = $Title
         $lblHead.ForeColor = [ExovancePalette]::Accent
         $lblHead.Font = $script:fontCache13
-        $lblHead.SetBounds(22, 16, 876, 26)
+        $lblHead.SetBounds(22, 14, ($w - 44), 30)
+        $lblHead.AutoEllipsis = $true
+        $lblHead.Anchor = 'Top,Left,Right'
         $dialog.Controls.Add($lblHead)
 
-        $curY = 46
-        if (-not [string]::IsNullOrWhiteSpace($Summary)) {
-            $lblSum = [System.Windows.Forms.Label]::new()
-            $lblSum.Text = $Summary
-            $lblSum.ForeColor = [ExovancePalette]::Text
-            $lblSum.Font = $script:fontCache9
-            $lblSum.SetBounds(22, $curY, 876, 36)
-            $dialog.Controls.Add($lblSum)
-            $curY += 40
+        $curY = 50
+        # Both regions can scroll independently, even when a plan has many warnings.
+        $warningPrefix = if ($ru) { 'Внимание' } else { 'Warnings' }
+        foreach ($section in @('summary','warnings')) {
+            $warning = $section -eq 'warnings'
+            if ($warning -and $warnList.Count -eq 0) { continue }
+            if (-not $warning -and [string]::IsNullOrWhiteSpace($Summary)) { continue }
+            $info = [System.Windows.Forms.TextBox]::new()
+            $info.Multiline = $true
+            $info.ReadOnly = $true
+            $info.BorderStyle = 'None'
+            $info.WordWrap = $true
+            $info.ScrollBars = 'Vertical'
+            $info.BackColor = [ExovancePalette]::Background
+            $info.ForeColor = if ($warning) { [ExovancePalette]::Warning } else { [ExovancePalette]::Text }
+            $info.Font = $script:fontCache9
+            $info.Text = if ($warning) { $warningPrefix + " — " + ($warnList -join [Environment]::NewLine) } else { $Summary }
+            $info.SetBounds(22, $curY, ($w - 44), 58)
+            $info.Anchor = 'Top,Left,Right'
+            $dialog.Controls.Add($info)
+            $curY += 66
         }
 
-        if ($warnList.Count -gt 0) {
-            $warnBox = [System.Windows.Forms.Label]::new()
-            $warnBox.BackColor = [System.Drawing.Color]::FromArgb(52, 38, 18)
-            $warnBox.ForeColor = [ExovancePalette]::Warning
-            $warnBox.Font = $script:fontCache9
-            $warnBox.Padding = [System.Windows.Forms.Padding]::new(8, 6, 8, 6)
-            $warnBox.Text = ('Warnings: ' + ($warnList -join '  |  '))
-            $warnBox.SetBounds(22, $curY, 876, 38)
-            $dialog.Controls.Add($warnBox)
-            $curY += 44
-        }
-
-        $grid = [System.Windows.Forms.ListView]::new()
-        $grid.View = 'Details'
-        $grid.FullRowSelect = $true
-        $grid.GridLines = $true
-        $grid.BackColor = [ExovancePalette]::Card
-        $grid.ForeColor = [ExovancePalette]::Text
-        $grid.BorderStyle = 'FixedSingle'
+        $grid = [System.Windows.Forms.DataGridView]::new()
+        $grid.ReadOnly = $true
+        $grid.AllowUserToAddRows = $false
+        $grid.AllowUserToDeleteRows = $false
+        $grid.AllowUserToResizeRows = $false
+        $grid.RowHeadersVisible = $false
+        $grid.EnableHeadersVisualStyles = $false
+        $grid.MultiSelect = $false
+        $grid.SelectionMode = 'FullRowSelect'
+        $grid.BorderStyle = 'None'
+        $grid.CellBorderStyle = 'SingleHorizontal'
+        $grid.ColumnHeadersBorderStyle = 'None'
+        $grid.BackgroundColor = [ExovancePalette]::Card
+        $grid.GridColor = [ExovancePalette]::Border
         $grid.Font = $script:fontCache9
-        $grid.SetBounds(22, $curY, 876, 492 - $curY)
-        [void]$grid.Columns.Add('Device', 230)
-        [void]$grid.Columns.Add('Role', 110)
-        [void]$grid.Columns.Add('Current', 230)
-        [void]$grid.Columns.Add('Planned Change', 286)
-
-        foreach ($ch in $changeList) {
-            $item = [System.Windows.Forms.ListViewItem]::new([string]$ch.Device)
-            [void]$item.SubItems.Add([string]$ch.Role)
-            [void]$item.SubItems.Add([string]$ch.Before)
-            [void]$item.SubItems.Add([string]$ch.After)
-            if ($ch.Severity -eq 'Warning') { $item.ForeColor = [ExovancePalette]::Warning }
-            elseif ($ch.Severity -eq 'Danger') { $item.ForeColor = [ExovancePalette]::Error }
-            [void]$grid.Items.Add($item)
+        $grid.ColumnHeadersDefaultCellStyle.BackColor = [ExovancePalette]::Raised
+        $grid.ColumnHeadersDefaultCellStyle.ForeColor = [ExovancePalette]::Muted
+        $grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = [ExovancePalette]::Raised
+        $grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = [ExovancePalette]::Text
+        $grid.ColumnHeadersDefaultCellStyle.Padding = [System.Windows.Forms.Padding]::new(6)
+        $grid.ColumnHeadersHeightSizeMode = 'AutoSize'
+        $grid.DefaultCellStyle.BackColor = [ExovancePalette]::Card
+        $grid.DefaultCellStyle.ForeColor = [ExovancePalette]::Text
+        $grid.DefaultCellStyle.SelectionBackColor = [ExovancePalette]::Raised
+        $grid.DefaultCellStyle.SelectionForeColor = [ExovancePalette]::Text
+        $grid.DefaultCellStyle.WrapMode = 'True'
+        $grid.DefaultCellStyle.Padding = [System.Windows.Forms.Padding]::new(6, 8, 6, 8)
+        $grid.SetBounds(22, $curY, ($w - 44), ($h - 68 - $curY))
+        $grid.Anchor = 'Top,Bottom,Left,Right'
+        $grid.AutoSizeColumnsMode = 'Fill'
+        $names = @('Device','Role','Current','Planned change')
+        $titles = if ($ru) { @('Устройство','Роль','Сейчас','После применения') } else { $names }
+        $weights = @(28, 15, 21, 36)
+        for ($i = 0; $i -lt 4; $i++) {
+            $col = [System.Windows.Forms.DataGridViewTextBoxColumn]::new()
+            $col.Name = $names[$i]
+            $col.HeaderText = $titles[$i]
+            $col.SortMode = 'NotSortable'
+            $col.FillWeight = $weights[$i]
+            $col.MinimumWidth = 72
+            [void]$grid.Columns.Add($col)
         }
+        foreach ($ch in $changeList) {
+            $idx = $grid.Rows.Add([object[]]@([string]$ch.Device, [string]$ch.Role, [string]$ch.Before, [string]$ch.After))
+            if ($ch.Severity -in @('Warning','Danger')) {
+                $color = if ($ch.Severity -eq 'Danger') { [ExovancePalette]::Error } else { [ExovancePalette]::Warning }
+                $grid.Rows[$idx].DefaultCellStyle.ForeColor = $color
+                $grid.Rows[$idx].DefaultCellStyle.SelectionForeColor = $color
+            }
+        }
+        $grid.AutoSizeRowsMode = 'AllCells'
         $dialog.Controls.Add($grid)
 
         $btnCancel = [ExovanceActionButton]::new()
-        $btnCancel.Text = 'Cancel'
+        $btnCancel.Text = if ($ru) { 'Отмена' } else { 'Cancel' }
         $btnCancel.Primary = $false
         $btnCancel.Font = $script:fontCache10
-        $btnCancel.SetBounds(778, 506, 120, 38)
+        $btnCancel.SetBounds(($w - 142), ($h - 54), 120, 38)
+        $btnCancel.Anchor = 'Bottom,Right'
         $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
         $dialog.CancelButton = $btnCancel
         $dialog.Controls.Add($btnCancel)
 
         $btnGo = [ExovanceActionButton]::new()
-        $btnGo.Text = ("Apply ($($changeList.Count))")
+        $applyLabel = if ($ru) { 'Применить' } else { 'Apply' }
+        $btnGo.Text = "$applyLabel ($($changeList.Count))"
         $btnGo.Primary = $true
         $btnGo.Font = $script:fontCache10
-        $btnGo.SetBounds(610, 506, 156, 38)
+        $btnGo.SetBounds(($w - 342), ($h - 54), 188, 38)
+        $btnGo.Anchor = 'Bottom,Right'
         $btnGo.DialogResult = [System.Windows.Forms.DialogResult]::OK
         $dialog.AcceptButton = $btnGo
         $dialog.Controls.Add($btnGo)
@@ -49517,7 +49844,7 @@ function Get-ExovanceSettingsPath {
 
 function Get-ExovanceUiLanguage {
     if (-not [string]::IsNullOrWhiteSpace([string]$script:ExovanceUiLang)) { return [string]$script:ExovanceUiLang }
-    $lang = 'EN'
+    $lang = if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ru') { 'RU' } else { 'EN' }
     try {
         $p = Get-ExovanceSettingsPath
         if (Test-Path -LiteralPath $p) {
@@ -49540,6 +49867,11 @@ function Set-ExovanceUiLanguage {
     } catch { }
 
     $isRu = ($Language -eq 'RU')
+    if ($script:btnReadIrq) { $script:btnReadIrq.Text = if ($isRu) { 'Обновить IRQ   F5' } else { 'Refresh IRQ   F5' } }
+    if ($lnkService) { $lnkService.Text = if ($isRu) { 'Справка' } else { 'Help' } }
+    if ($lnkGuides) { $lnkGuides.Text = if ($isRu) { 'Авторы' } else { 'Credits' } }
+    if ($script:deviceControlMap) { [DeviceEditorBuilder]::SetCardLanguage($script:deviceControlMap, $isRu) }
+    if ($script:ExovanceSearchHost) { $script:ExovanceSearchHost.Russian = $isRu }
     try {
         if ($btnApply)     { $btnApply.Text     = if ($isRu) { 'ПРИМЕНИТЬ' }       else { 'APPLY' } }
         if ($btnAutoOpt)   { $btnAutoOpt.Text   = if ($isRu) { 'АВТООПТИМИЗАЦИЯ' } else { 'AUTO OPTIMIZATION' } }
@@ -49553,6 +49885,10 @@ function Set-ExovanceUiLanguage {
         if ($script:btnAutoAudit)   { $script:btnAutoAudit.Text   = if ($isRu) { 'АВТО-АУДИТ' }   else { 'AUTO AUDIT' } }
         if ($script:btnLangToggle)  { $script:btnLangToggle.Text  = if ($isRu) { 'ЯЗЫК: RU' }     else { 'LANG: EN' } }
 
+        foreach ($action in $script:deviceTweakerActionButtons) {
+            $action.AccessibleName = $action.Text
+            $script:deviceTweakerActionButtonOriginalText[[System.Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($action).ToString()] = $action.Text
+        }
         if ($script:ExovanceFilterButtons) {
             $catMap = @{ 'All' = @('All','Все'); 'GPU' = @('GPU','GPU'); 'USB' = @('USB','USB'); 'Network' = @('Network','Сеть'); 'Audio' = @('Audio','Звук'); 'Storage' = @('Storage','Диски') }
             foreach ($k in $catMap.Keys) {
@@ -49564,6 +49900,11 @@ function Set-ExovanceUiLanguage {
         }
         if ($script:deviceToolbarPanel -and -not $script:deviceToolbarPanel.IsDisposed) {
             $script:deviceToolbarPanel.Invalidate($true)
+            if ($script:scrollInnerPanel) {
+                $script:scrollInnerPanel.Russian = $isRu
+                $script:scrollInnerPanel.Invalidate()
+                Update-ExovanceHealthSummary
+            }
         }
     } catch { }
 }
@@ -49574,7 +49915,7 @@ function Build-ExovanceDeviceToolbar {
     $flags = [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::NoPadding
     $maxSz = [System.Drawing.Size]::new(32767, 40)
     $rowH = [Math]::Max(22, $f.Height + 4)
-    $btnH = [Math]::Max(30, $f.Height + 12)
+    $btnH = [Math]::Max(35, $f.Height + 14)
     $row2Y = 8 + $rowH + 6
     $row3Y = $row2Y + $btnH + 7
     $barH  = $row3Y + $btnH + 10
@@ -49582,7 +49923,7 @@ function Build-ExovanceDeviceToolbar {
     $bar = [System.Windows.Forms.Panel]::new()
     $bar.BackColor = [ExovancePalette]::Card
     $bar.Anchor = ([System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right)
-    $bar.SetBounds(20, $Top, $Width, $barH)
+    $bar.SetBounds(10, $Top, $Width, $barH)
     $bar.Add_Paint({
         param($s, $e)
         $rect = [System.Drawing.Rectangle]::new(0, 0, [Math]::Max(1, $s.Width - 1), [Math]::Max(1, $s.Height - 1))
@@ -49597,7 +49938,7 @@ function Build-ExovanceDeviceToolbar {
     $cpuProfile = Get-ExovanceCpuProfileSummary
 
     $script:lblCpuProfile = [System.Windows.Forms.Label]::new()
-    $script:lblCpuProfile.Text = "CPU: $cpuProfile"
+    $script:lblCpuProfile.Text = $cpuProfile
     $script:lblCpuProfile.ForeColor = [ExovancePalette]::Text
     $script:lblCpuProfile.BackColor = [ExovancePalette]::Card
     $script:lblCpuProfile.Font = $f
@@ -49652,6 +49993,7 @@ function Build-ExovanceDeviceToolbar {
     foreach ($catObj in $cats) {
         $cat = [string]$catObj.Key
         $fb = [ExovanceActionButton]::new()
+        $fb.IsFilter = $true
         $fb.Text = $cat
         $fb.Tag = $cat
         $fb.Primary = ($cat -eq 'All')
@@ -49669,9 +50011,9 @@ function Build-ExovanceDeviceToolbar {
         $cx += $fw + 6
     }
 
-    $searchHost = [System.Windows.Forms.Panel]::new()
+    $searchHost = [ExovanceSearchBox]::new()
     $searchHost.BackColor = [ExovancePalette]::Background
-    $searchHost.BorderStyle = 'FixedSingle'
+    $searchHost.AccessibleName = 'Device search'
     $searchW = [Math]::Max(180, $Width - $cx - 20)
     $searchHost.SetBounds($cx + 8, $row2Y + 1, $searchW, $btnH - 2)
     $bar.Controls.Add($searchHost)
@@ -49682,12 +50024,13 @@ function Build-ExovanceDeviceToolbar {
     $script:txtDeviceSearch.BackColor = [ExovancePalette]::Background
     $script:txtDeviceSearch.ForeColor = [ExovancePalette]::Text
     $script:txtDeviceSearch.Font = $f
-    $script:txtDeviceSearch.SetBounds(8, [Math]::Max(4, [int](($btnH - 2 - $f.Height) / 2)), [Math]::Max(120, $searchW - 16), $f.Height + 2)
+    $script:txtDeviceSearch.SetBounds(34, [Math]::Max(4, [int](($btnH - 2 - $f.Height) / 2)), [Math]::Max(120, $searchW - 68), $f.Height + 2)
     $script:txtDeviceSearch.Add_TextChanged({
         $script:ExovanceActiveFilterQuery = [string]$this.Text
         Apply-ExovanceDeviceFilter
     })
-    $searchHost.Controls.Add($script:txtDeviceSearch)
+    $searchHost.Bind($script:txtDeviceSearch, $form)
+    $script:txtDeviceSearch.AccessibleName = 'Search devices (Ctrl+F)'
 
     # Row 3: Smart Inspection & Diagnostic Tools (dynamically measured for EN & RU - zero clipping at any DPI)
     $tx = 12
@@ -49700,6 +50043,7 @@ function Build-ExovanceDeviceToolbar {
     )
     foreach ($ts in $toolSpecs) {
         $tb = [ExovanceActionButton]::new()
+        $tb.IsTool = $true
         $tb.Text = $ts.Label
         $tb.Primary = [bool]$ts.Primary
         $tb.Font = $f
@@ -49787,7 +50131,7 @@ function Register-ExovanceTooltips {
             if ($c.ContainsKey('PolicyCombo') -and $c.PolicyCombo) { $tt.SetToolTip($c.PolicyCombo, 'Windows Interrupt Affinity Policy. Select "IrqPolicySpecifiedProcessors" to enforce the CPU checkboxes.') }
             if ($c.ContainsKey('NumQueues') -and $c.NumQueues) { $tt.SetToolTip($c.NumQueues, 'NDIS Receive Side Scaling (RSS) hardware queue count (*NumRssQueues).') }
             if ($c.ContainsKey('NdisIrqToggle') -and $c.NdisIrqToggle) { $tt.SetToolTip($c.NdisIrqToggle, 'Switch between NDIS RSS base processor assignment and raw PCI IRQ Affinity Policy.') }
-            if ($c.ContainsKey('CpuGrid') -and $c.CpuGrid) { $tt.SetToolTip($c.CpuGrid, 'Click or press Space to select logical CPUs. Press APPLY to write changes. Amber corner dot indicates ReservedCpuSet.') }
+            if ($c.ContainsKey('CpuGrid') -and $c.CpuGrid) { $tt.SetToolTip($c.CpuGrid, 'Click or press Space to select logical CPUs. Press APPLY to write changes. C identifies an SMT group. Hold Alt to see CPPC ratings. An amber dot marks a reserved CPU.') }
             if ($c.ContainsKey('PowerSavingToggle') -and $c.PowerSavingToggle) { $tt.SetToolTip($c.PowerSavingToggle, 'Windows device power management (MSPower_DeviceEnable). This switch does not report Ethernet EEE, Green Ethernet or the current power state.') }
             if ($c.ContainsKey('MouseThrottleToggle') -and $c.MouseThrottleToggle) {
                 $tt.SetToolTip($c.MouseThrottleToggle, 'Windows 11 RawMouseThrottleDuration (HKCU). Limits raw mouse rate ONLY for background apps (Discord/browser/overlays) while keeping full 2K-8K Hz in the active game (CS2/Valorant). Press APPLY to save.')
@@ -49834,9 +50178,16 @@ function Register-ExovanceTooltips {
 $script:StartupUiBuildUsedNativeScroll = $false
 Measure-Function 'Build-StartupUI' {
     $__dtButtonsBottom = [Math]::Max([Math]::Max([Math]::Max([Math]::Max([int]$btnApply.Bottom, [int]$btnAutoOpt.Bottom), [int]$btnSecretOpt.Bottom), [int]$btnBackup.Bottom), [int]$btnReset.Bottom)
-    $toolbarW = [Math]::Max(860, ([int]$panel.ClientSize.Width - 54))
+    $toolbarW = $script:affGroupBoxWidth
     $toolbarCtrl = Build-ExovanceDeviceToolbar -Parent $panel -Top ($__dtButtonsBottom + 12) -Width $toolbarW
-    $script:deviceCardsStartTop = [int]$toolbarCtrl.Bottom + 12
+    # Keep search and actions visible. Only the device canvas is scrolled.
+    $cardViewport = [System.Windows.Forms.Panel]::new()
+    $cardViewport.BackColor = [ExovancePalette]::Background
+    $cardViewportTop = $toolbarCtrl.Bottom + 8
+    $cardViewport.SetBounds(0, $cardViewportTop, $panel.ClientSize.Width, [Math]::Max(1, $panel.ClientSize.Height - $cardViewportTop))
+    $cardViewport.Anchor = 'Top,Bottom,Left,Right'
+    $panel.Controls.Add($cardViewport)
+    $script:deviceCardsStartTop = 2
     $script:_topPosUIBuild = $script:deviceCardsStartTop
     Ensure-DeviceEditorNativeBuildContext
     $script:_deviceEditorNativeMetrics.StartTop = [int]$script:_topPosUIBuild
@@ -49852,10 +50203,10 @@ Measure-Function 'Build-StartupUI' {
 
     $_startupUiOptions = [StartupUiOptions]::new()
     $_startupUiOptions.ExistingForm = $form
-    $_startupUiOptions.ExistingPanel = $panel
+    $_startupUiOptions.ExistingPanel = $cardViewport
     $_startupUiOptions.Devices = $deviceList
     $_startupUiOptions.UiStateSource = $script:deviceUiBuildState
-    $_startupUiOptions.PreserveExistingControls = $true
+    $_startupUiOptions.PreserveExistingControls = $false
     $_startupUiOptions.IncludeReservedCpuSets = $true
     $_startupUiOptions.BuildScrollContainer = $true
     $_startupUiOptions.DeviceStartTop = [int]$script:_topPosUIBuild
@@ -49926,7 +50277,9 @@ if ($null -ne $script:__DeviceEditorBuiltControlsMap) {
     Remove-Variable -Name __DeviceEditorBuiltControlsMap -Scope Script -ErrorAction SilentlyContinue
 }
 $topPos = $script:_topPosUIBuild
-try { $script:deviceList = $deviceList; $script:deviceControlMap = $deviceControls } catch { }
+$script:deviceList = $deviceList
+$script:deviceControlMap = $deviceControls
+[DeviceEditorBuilder]::SetCardLanguage($script:deviceControlMap, ((Get-ExovanceUiLanguage) -eq 'RU'))
 Set-ExovanceReadOnlyAdapterUI
 
 try {
@@ -68257,4 +68610,5 @@ try {
     Stop-DeviceTweakerAsyncLogWriter -Wait
     Stop-DeviceTweakerDiscoveryPool
     Close-ExovanceLogSession
+    [ExovanceDisplay]::Leave()
 }

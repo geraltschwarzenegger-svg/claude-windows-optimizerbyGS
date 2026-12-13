@@ -19,10 +19,26 @@ $t=$null; $e=$null
 $app = [Management.Automation.Language.Parser]::ParseFile((Join-Path $folder 'Exovance-DeviceTweaker-v2.ps1'),[ref]$t,[ref]$e)
 Assert-True ($e.Count -eq 0) ('App syntax: '+($e -join '; '))
 $source=$app.Extent.Text
-foreach ($name in @('Set-DeviceAffinity','Clear-DeviceAffinity','Set-DeviceMSI','Update-ExovanceLiveIrq','Get-ExovanceDeviceHealthSnapshot','Get-NetworkAdapterMSIRegistryPath','Convert-DeviceTweakerAffinityMaskToUInt64')) {
+foreach ($name in @('script:Get-AffinityLayoutMetrics','Set-DeviceAffinity','Clear-DeviceAffinity','Set-DeviceMSI','Update-ExovanceLiveIrq','Get-ExovanceDeviceHealthSnapshot','Get-NetworkAdapterMSIRegistryPath','Convert-DeviceTweakerAffinityMaskToUInt64')) {
     $f=@($app.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true))
     Assert-True ($f.Count -eq 1) ('Missing function: '+$name)
     . ([scriptblock]::Create($f[0].Extent.Text))
+}
+
+Test-Case 'CPU grid covers every processor with at most four columns and intact SMT pairs' {
+    $script:uniformCpuChkWidth=80
+    $script:fontCache9=[pscustomobject]@{Height=20}
+    $script:htEnabled=$false
+    $script:cppcEnabled=$false
+    foreach($count in 1..128) {
+        $script:cachedLogicalCount=$count
+        $m=Get-AffinityLayoutMetrics
+        $rows=$m.MaxCoresPerColumn
+        Assert-True ($rows -ge 8 -and $rows % 2 -eq 0) "Invalid row count for $count"
+        Assert-True ($m.Columns -le 4 -and $m.Columns * $rows -ge $count) "Unreachable CPU for $count"
+        Assert-True (($m.Columns-1) * $rows -lt $count) "Unused column for $count"
+        Assert-True ($m.RowHeight -ge 36 -and $m.PanelWidth -ge 456) "Insufficient space for $count"
+    }
 }
 
 function Test-RegistryFixture {
