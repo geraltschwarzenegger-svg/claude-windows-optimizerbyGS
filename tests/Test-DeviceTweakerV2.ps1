@@ -477,12 +477,16 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
                 $bitmap=$icon.ToBitmap()
                 try {
                     Assert-True ($bitmap.Width -eq 16 -and $bitmap.Height -eq 16) 'Small title-bar icon missing.'
-                    $mint=0
-                    for($y=0;$y -lt 16;$y++) { for($x=0;$x -lt 16;$x++) {
+                    $cool=0
+                    $warm=0
+                    for($y=4;$y -lt 12;$y++) { for($x=4;$x -lt 12;$x++) {
                         $pixel=$bitmap.GetPixel($x,$y)
-                        if($pixel.A -gt 128 -and $pixel.G -gt 140 -and $pixel.G -gt $pixel.R+40 -and $pixel.B -gt 100){$mint++}
+                        if($pixel.A -le 128) { continue }
+                        if($pixel.B -gt 143 -and $pixel.G -gt 100 -and $pixel.B -gt $pixel.R+15 -and $pixel.G -gt $pixel.R+15) { $cool++ }
+                        if($pixel.R -gt 170 -and $pixel.R -gt $pixel.G+18 -and $pixel.G -gt $pixel.B+20) { $warm++ }
                     } }
-                    Assert-True ($mint -ge 20) 'Decoded icon has no visible Exovance mint symbol.'
+                    Assert-True ($cool -ge 4 -and $warm -ge 2) 'The 16 px icon must show the cool chip mark and warm lightning accent.'
+                    Assert-True ($bitmap.GetPixel(0,0).A -eq 0) 'The title-bar icon no longer has a transparent corner.'
                 } finally { $bitmap.Dispose() }
             } finally { $icon.Dispose() }
         } finally { $stream.Dispose() }
