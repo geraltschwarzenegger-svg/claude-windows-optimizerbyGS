@@ -17,6 +17,7 @@ function Test-ExovanceNetworkWritable {
         if ($path -match '(?i)(?:^|\\Enum\\)(?:SWD|ROOT|VMBUS|USB|BTH)\\') { return $false }
         if ($path -match '(?i)(?:^|\\Enum\\)PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(?:&|\\|$)') { $physical = $true }
     }
+    if ($Device.ConfigPath -and $Device.ConfigPath -notmatch '\\Enum\\PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}[^\\]*\\[^\\]+$') { return $false }
     return $physical
 }
 
@@ -34,7 +35,7 @@ function Get-ExovanceWritableDevices {
 
 function Resolve-ExovanceNdisMode {
     param([string]$DialogResult, [string]$SelectedMode)
-    if ($DialogResult -eq 'OK' -and @('RSS','IRQ','BOTH') -contains $SelectedMode) { return $SelectedMode.ToUpperInvariant() }
+    if ($DialogResult -eq 'OK' -and @('KEEP','RSS','IRQ','BOTH') -contains $SelectedMode) { return $SelectedMode.ToUpperInvariant() }
     return $null
 }
 
@@ -122,7 +123,9 @@ function Get-ExovanceRegistryState {
 }
 
 function Set-ExovanceRegistryState {
-    param([string]$RegistryPath, [Parameter(Mandatory=$true)]$State)
+    param([string]$RegistryPath, [Parameter(Mandatory=$true)]$State, [switch]$ReturnOriginal)
+    # Capture the previous value only when a caller needs rollback.
+    if ($ReturnOriginal) { $previous = Get-ExovanceRegistryState $RegistryPath $State.Name }
     $relative = Get-RelativeRegistryPath $RegistryPath
     if ([string]::IsNullOrWhiteSpace($relative)) { throw 'Invalid registry path.' }
     # Deleting an absent value must not create a registry key.
@@ -131,9 +134,14 @@ function Set-ExovanceRegistryState {
     try {
         if ($null -eq $key) {
             if ($State.Present) { throw ('Cannot open registry key: ' + $RegistryPath) }
+            if ($ReturnOriginal) { return $previous }
             return
         }
-        if (-not $State.Present) { $key.DeleteValue([string]$State.Name, $false); return }
+        if (-not $State.Present) {
+            $key.DeleteValue([string]$State.Name, $false)
+            if ($ReturnOriginal) { return $previous }
+            return
+        }
         $kind = [Microsoft.Win32.RegistryValueKind][Enum]::Parse([Microsoft.Win32.RegistryValueKind], [string]$State.Kind, $true)
         $value = $State.Value
         switch ($kind) {
@@ -144,6 +152,7 @@ function Set-ExovanceRegistryState {
             default { $value = [string]$value }
         }
         $key.SetValue([string]$State.Name, $value, $kind)
+        if ($ReturnOriginal) { return $previous }
     } finally { if ($null -ne $key) { $key.Dispose() } }
 }
 
@@ -159,7 +168,7 @@ function Get-ExovanceRssSnapshot {
     param([string]$RegistryPath)
     foreach ($name in (Get-ExovanceRssKeywords)) { Get-ExovanceRegistryState -RegistryPath $RegistryPath -Name $name }
 }
-function Restore-ExovanceRssSnapshot {
+function Assert-ExovanceRssSnapshot {
     param([string]$RegistryPath, [object[]]$Snapshot)
     $expected = @(Get-ExovanceRssKeywords)
     $names = @($Snapshot | ForEach-Object { [string]$_.Name })
@@ -170,8 +179,13 @@ function Restore-ExovanceRssSnapshot {
         if ($state.Present -and @('String','DWord') -notcontains [string]$state.Kind) { throw 'Unsupported RSS snapshot registry type.' }
         if ($state.Present -and $state.Kind -eq 'DWord') { $null = [int]$state.Value }
     }
+}
+
+function Restore-ExovanceRssSnapshot {
+    param([string]$RegistryPath, [object[]]$Snapshot)
+    Assert-ExovanceRssSnapshot -RegistryPath $RegistryPath -Snapshot $Snapshot
     try {
-        foreach ($state in $Snapshot) { Set-ExovanceRegistryState -RegistryPath $RegistryPath -State $state }
+        Set-ExovanceRegistryGroup -Path $RegistryPath -Changes $Snapshot
     } catch { Add-ExovanceWriteFailure ('RSS restore: ' + $_.Exception.Message); throw }
 }
 
@@ -197,9 +211,7 @@ function Set-ExovanceRssConfiguration {
     try {
         $plan = Get-ExovanceRssPlan -BaseProcessor $BaseProcessor -QueueCount $QueueCount -LogicalCount $script:cachedLogicalCount -PhysicalCoreMap $script:PhysicalCoreIdByLogicalProcessor
         # Preserve driver NUMA preferences instead of forcing NUMA node zero.
-        $profile = Get-ExovanceRegistryState -RegistryPath $RegistryPath -Name '*RSSProfile'
-        $profileNum = 0
-        if ($profile.Present -and [int]::TryParse([string]$profile.Value, [ref]$profileNum) -and $profileNum -eq 6) { throw 'RSS Balanced manages processor selection; manual processor bounds are not supported. Choose a compatible RSS profile in adapter settings first.' }
+        Assert-ExovanceRssProfile $RegistryPath
         $before = @(Get-ExovanceRssSnapshot $RegistryPath)
         $values = [ordered]@{
             '*RssBaseProcNumber'=[string]$plan.BaseProcessor; '*NumRssQueues'=[string]$plan.QueueCount
@@ -415,10 +427,10 @@ function Update-ExovanceDeviceLogSnapshot {
             try {
                 $mi = [DeviceTweakerPciMsiNative]::QueryByPath($path)
                 if($null -ne $mi) {
-                    if($mi.Known -and -not [string]::IsNullOrWhiteSpace([string]$mi.SummaryText)) { $row.HardwareMSI = [string]$mi.SummaryText }
-                    if($mi.LiveIrqKnown -and -not [string]::IsNullOrWhiteSpace([string]$mi.LiveIrqModeText)) { $row.LiveIrq = [string]$mi.LiveIrqModeText }
+                    if($mi.Known -and -not [string]::IsNullOrWhiteSpace([string]$mi.SummaryText)) { $row.HardwareMSI = [string]$mi.HardwareText }
+                    if($mi.LiveIrqKnown -and -not [string]::IsNullOrWhiteSpace([string]$mi.LiveIrqModeText)) { $row.LiveIrq = [string]$mi.LiveIrqModeText + " / " + $mi.ResourceSource }
                     if($mi.Known -and ($mi.SupportsMsi -or $mi.SupportsMsiX)) {
-                        if($row.MSI -eq '0' -or $row.MSI -eq '<не задано>') { [void]$msiOffCapList.Add($row.Name) }
+                        if($mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) { [void]$msiOffCapList.Add($row.Name) }
                         if($row.MSI -eq '1' -and $mi.LiveIrqKnown -and (-not $mi.LiveIrqIsMessage)) {
                             $row.RebootRequired = $true
                             [void]$rebootList.Add($row.Name)
@@ -738,4 +750,145 @@ function Get-ExovancePolicyDisplayName {
         5 { return 'SpreadMsgs (5)' }
         default { return ('Policy ' + $p) }
     }
+}
+
+
+function Assert-ExovanceRssProfile {
+    param([string]$RegistryPath)
+        $profile = Get-ExovanceRegistryState -RegistryPath $RegistryPath -Name '*RSSProfile'
+        $profileNum = 0
+        if ($profile.Present -and [int]::TryParse([string]$profile.Value, [ref]$profileNum) -and $profileNum -eq 6) { throw 'RSS Balanced manages processor selection; manual processor bounds are not supported. Choose a compatible RSS profile in adapter settings first.' }
+}
+
+function Assert-ExovanceMsiRequest {
+    param($Capability, $Limit, [string]$DeviceName)
+    if (-not $Capability.Started -or -not $Capability.Known -or -not ($Capability.SupportsMsi -or $Capability.SupportsMsiX)) {
+        throw "$DeviceName - MSI support or running device could not be verified."
+    }
+    if ($null -eq $Limit) { return }
+    if ($Limit -lt 1 -or $Limit -gt 2048 -or ($Capability.MaxMessages -gt 0 -and $Limit -gt $Capability.MaxMessages)) {
+        throw "$DeviceName - message limit exceeds hardware or Windows bounds."
+    }
+    if (-not $Capability.SupportsMsiX -and $Limit -notin @(1,2,4,8,16)) {
+        throw "$DeviceName - MSI accepts 1, 2, 4, 8 or 16 messages."
+    }
+}
+
+function Assert-ExovanceBackup {
+    param($Data)
+    if ($Data.Devices -isnot [array] -or $Data.Devices.Count -eq 0 -or -not $Data.PSObject.Properties['ReservedCpuSets']) {
+        throw 'Missing devices or ReservedCpuSets field.'
+    }
+    if ($null -ne $Data.ReservedCpuSets) {
+        $raw = [Convert]::FromBase64String($Data.ReservedCpuSets)
+        if ($raw.Length -ne 8) { throw 'Expected a single x64 CPU group mask.' }
+    }
+    if ($Data.PSObject.Properties['MouseThrottle'] -and $null -ne $Data.MouseThrottle -and
+        [string]$Data.MouseThrottle -notmatch '^(?:[1-9]|1[0-9]|20)$') { throw 'Invalid mouse throttle.' }
+    foreach ($row in $Data.Devices) {
+        foreach ($field in @('Category','IRQ affinity mask','IRQ device policy','IRQ priority','MSIEnabled','MessageLimit')) {
+            if (-not $row.PSObject.Properties[$field]) { throw "Missing field $field" }
+        }
+        if ($row.Category -eq 'Network') {
+            if (-not $row.ConfigPath) { throw 'Network instance path missing.' }
+            Assert-ExovanceRssSnapshot -Snapshot $row.ExovanceRss
+        } elseif (-not $row.RegistryPath) { throw 'Device instance path missing.' }
+        if ($null -ne $row.PowerSaving -and $row.PowerSaving -isnot [bool]) { throw 'Invalid WMI setting.' }
+        if ($null -ne $row.MSIEnabled -and [string]$row.MSIEnabled -notmatch '^[01]$') { throw 'Invalid MSI flag.' }
+        if ($null -ne $row.MessageLimit -and ([string]$row.MessageLimit -notmatch '^\d{1,4}$' -or [int]$row.MessageLimit -gt 2048)) { throw 'Invalid MSI limit.' }
+        if ($null -ne $row.'IRQ priority' -and [string]$row.'IRQ priority' -notmatch '^[0-3]$') { throw 'Invalid priority.' }
+        if ($null -ne $row.'IRQ device policy' -and [string]$row.'IRQ device policy' -notmatch '^[0-5]$') { throw 'Invalid policy.' }
+        if ($row.'IRQ device policy' -eq 4 -and ($null -eq $row.'IRQ affinity mask' -or $row.'IRQ affinity mask' -match '^0x0+$')) {
+            throw 'Specified processors require a nonempty mask.'
+        }
+        if ($null -ne $row.'IRQ affinity mask') {
+            if ([string]$row.'IRQ affinity mask' -notmatch '^0x[0-9a-f]{1,16}$') { throw 'Invalid IRQ mask.' }
+            $mask=[Convert]::ToUInt64($row.'IRQ affinity mask',16)
+            if ($mask -ne 0) { Assert-ExovanceAffinityMask -Mask $mask -LogicalCount $script:cachedLogicalCount }
+        }
+    }
+}
+
+function Get-ExovanceRestoreTargets {
+    param($Data, $Devices)
+    Assert-ExovanceBackup $Data
+    $targets = @{}
+    foreach ($dev in (Get-ExovanceWritableDevices $Devices)) {
+        $path = if ($dev.Category -eq 'Network') { $dev.ConfigPath } else { $dev.RegistryPath }
+        if (-not $path) { continue }
+        $key = Get-RelativeRegistryPath $path
+        if (-not $key) { continue }
+        $targets[$key] = $dev
+    }
+    $used = @{}
+    foreach ($row in $Data.Devices) {
+        $path = if ($row.Category -eq 'Network') { $row.ConfigPath } else { $row.RegistryPath }
+        $key = Get-RelativeRegistryPath $path
+        if (-not $key -or -not $targets.ContainsKey($key)) { throw "Unavailable or read-only device: $($row.DisplayName)" }
+        $target = $targets[$key]
+        if ($target.Category -ne $row.Category -or ($target.Category -eq 'Network' -and $target.Role -ne $row.Role)) { throw 'Device category or network driver changed.' }
+        if ($used.ContainsKey($key)) { throw "Duplicate device in backup: $key" }
+        $used[$key] = $true
+        $target
+    }
+}
+
+function Save-ExovanceBackup {
+    param([string]$Path, $Data)
+    Assert-ExovanceBackup $Data
+    $id = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+    $temp = "$Path.$id.tmp"
+    try {
+        $json = ConvertTo-Json -InputObject $Data -Depth 10 -ErrorAction Stop
+        [IO.File]::WriteAllText($temp, $json, [Text.UTF8Encoding]::new($true))
+        Assert-ExovanceBackup (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($temp)) -ErrorAction Stop)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp,$Path,"$Path.$id.json") }
+        else { [IO.File]::Move($temp,$Path) }
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+
+# A failed second write must not leave the first half of a device setting in effect.
+function Set-ExovanceRegistryGroup {
+    param([string]$Path, [object[]]$Changes)
+    $original = [System.Collections.Generic.List[object]]::new()
+    try {
+        foreach ($change in $Changes) {
+            $previous = Set-ExovanceRegistryState $Path $change -ReturnOriginal
+            if ($null -ne $previous) { $original.Add($previous) }
+        }
+    } catch {
+        $reason = $_.Exception.Message
+        for ($i=$original.Count-1; $i -ge 0; $i--) {
+            try { Set-ExovanceRegistryState $Path $original[$i] }
+            catch { $reason += " / Rollback failed for $($original[$i].Name): $($_.Exception.Message)" }
+        }
+        throw $reason
+    }
+}
+
+function Set-ExovanceAffinityPolicy {
+    param([string]$Path, [int]$Policy, [byte[]]$Mask)
+    if ($Policy -lt 0 -or $Policy -gt 5 -or (($Policy -eq 4) -ne ($Mask.Length -eq 8))) { throw 'Invalid policy/mask combination.' }
+    Set-ExovanceRegistryGroup $Path @(
+        [pscustomobject]@{Name='AssignmentSetOverride';Present=($Policy -eq 4);Kind='Binary';Value=$Mask}
+        [pscustomobject]@{Name='DevicePolicy';Present=$true;Kind='DWord';Value=$Policy}
+    )
+}
+
+# Called only with an enumerated device path after Get-ExovanceRestoreTargets.
+function Restore-ExovanceInterruptSettings {
+    param([string]$Path, $Row)
+    $interrupt = $Path.TrimEnd('\') + '\Device Parameters\Interrupt Management'
+    $bytes = if ($null -ne $Row.'IRQ affinity mask') {
+        ,([BitConverter]::GetBytes([Convert]::ToUInt64($Row.'IRQ affinity mask',16)))
+    }
+    Set-ExovanceRegistryGroup "$interrupt\Affinity Policy" @(
+        [pscustomobject]@{Name='AssignmentSetOverride';Present=($null -ne $bytes);Kind='Binary';Value=$bytes}
+        [pscustomobject]@{Name='DevicePolicy';Present=($null -ne $Row.'IRQ device policy');Kind='DWord';Value=$Row.'IRQ device policy'}
+        [pscustomobject]@{Name='DevicePriority';Present=($null -ne $Row.'IRQ priority');Kind='DWord';Value=$Row.'IRQ priority'}
+    )
+    Set-ExovanceRegistryGroup "$interrupt\MessageSignaledInterruptProperties" @(
+        [pscustomobject]@{Name='MSISupported';Present=($null -ne $Row.MSIEnabled);Kind='DWord';Value=$Row.MSIEnabled}
+        [pscustomobject]@{Name='MessageNumberLimit';Present=($null -ne $Row.MessageLimit);Kind='DWord';Value=$Row.MessageLimit}
+    )
 }

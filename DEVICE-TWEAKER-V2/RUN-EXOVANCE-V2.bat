@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title EXOVANCE Device Tweaker v2.4
+title EXOVANCE Device Tweaker v2.5
 
 set "ROOT=%~dp0"
 set "SCRIPT=%ROOT%Exovance-DeviceTweaker-v2.ps1"
@@ -41,7 +41,7 @@ if not exist "%CORE%" (
 chcp 65001 >nul 2>&1
 
 :: Check Administrator privileges (auto-elevate cleanly when started interactively)
-net session >nul 2>&1
+"%PS%" -NoProfile -NonInteractive -Command "if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 0 } else { exit 1 }"
 if errorlevel 1 (
     if "%EXOVANCE_NO_ELEVATE%"=="1" (
         echo [EXOVANCE][ERROR] Administrator privileges are required.
@@ -82,8 +82,8 @@ goto :ParseArgs
 :AfterParse
 echo.
 echo ============================================================================
-echo   EXOVANCE DEVICE TWEAKER v2.4  ^|  Windows PowerShell 5.1 x64  ^|  ADMIN
-echo   100%% User-Mode ^(No KDU / No Kernel Drivers / HVCI ^& Anti-Cheat Safe^)
+echo   EXOVANCE DEVICE TWEAKER v2.5  ^|  Windows PowerShell 5.1 x64  ^|  ADMIN
+echo   100%% User-Mode ^(No KDU / No Kernel Drivers / No PCI register access by default^)
 echo ============================================================================
 if not exist "%PCIIDS%" (
     echo [EXOVANCE][WARN] Optional pci.ids database missing; PCI vendor names will use fallback labels.
@@ -106,7 +106,7 @@ exit /b %ERRORLEVEL%
 
 :Help
 chcp 65001 >nul 2>&1
-echo EXOVANCE Device Tweaker v2.4 Launcher
+echo EXOVANCE Device Tweaker v2.5 Launcher
 echo.
 echo Usage:
 echo   RUN-EXOVANCE-V2.bat             Launch GUI ^(auto-requests Administrator UAC^)

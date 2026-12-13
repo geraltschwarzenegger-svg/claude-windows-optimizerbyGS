@@ -4,3 +4,5 @@ logs/
 *.cfg
 *.dll
 *.pdb
+exovance_v2_device_settings_backup.json.*.json
+exovance_v2_device_settings_backup.json.*.tmp
