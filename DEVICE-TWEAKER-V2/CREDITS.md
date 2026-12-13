@@ -1,6 +1,6 @@
 # Авторы и используемые компоненты
 
-**Exovance Device Tweaker v2** — самостоятельный инструмент диагностики и безопасной user-mode настройки прерываний, USB-подсистемы и питания устройств для Windows 10/11 (x64).
+**Exovance Device Tweaker 2.5** — инструмент диагностики и настройки прерываний, USB-подсистемы и питания устройств для Windows 10/11 (x64).
 
 Репозиторий проекта: [geraltschwarzenegger-svg/claude-windows-optimizerbyGS](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS)
 
@@ -19,7 +19,7 @@
 
 - **PCI IDs (`pci.ids`)** — открытая база идентификаторов PCI/PCIe устройств [The PCI ID Repository](https://pci-ids.ucw.cz/) (лицензия BSD / GPL, заголовок и уведомления базы сохранены внутри файла `pci.ids`). Используется для отображения читаемых названий контроллеров и вендоров.
 - **Шрифт `CPMono_v07 Plain`** — встроенный моноширинный шрифт (© 2009 Tino Meinert, `liquitype.com`). Двоичные данные и встроенное уведомление об авторстве сохранены без изменений.
-- **Системные API Windows (100% User-Mode):**
+- **Системные API Windows:**
   - `kernel32.dll` — чтение топологии CPU, кэшей L3 и классов эффективности ядер (`GetLogicalProcessorInformationEx`, `GetActiveProcessorGroupCount`).
   - `cfgmgr32.dll` — определение аппаратной поддержки PCI MSI/MSI-X (`DEVPKEY_PciDevice_InterruptSupport`, `DEVPKEY_PciDevice_InterruptMessageMaximum`).
   - `user32.dll` — живой замер частоты опроса периферии через Win32 Raw Input (`WM_INPUT`) и `QueryPerformanceCounter`.
@@ -29,8 +29,9 @@
 
 ---
 
-## Принципы безопасности
+## Происхождение и границы проверки
 
-- Не использует драйверы ядра, неподписанные модули и уязвимые прокси-драйверы (BYOVD).
-- Полностью совместим с **Windows HVCI (Целостность памяти)**, **FACEIT AC**, **Riot Vanguard**, **Easy Anti-Cheat** и **BattlEye**.
-- Все права на сторонние торговые марки и базы данных принадлежат их соответствующим правообладателям.
+- Базовый [Device Tweaker](../DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1) содержит упоминания BYND_PERF / Beyond Performance и Low Latency Gaming. От него унаследованы WinForms, обнаружение устройств и часть работы с топологией, PCI, USB и NVMe.
+- Для проверки разбора ресурсов использованы примеры Windows из [DEVICE-TWEAKER Arsenza](https://github.com/arsenzaaa/DEVICE-TWEAKER/releases/tag/v0.1.0). Для диагностики IRQ в Exovance 2.5 используются данные Windows. Драйвер Arsenza в поставку не входит.
+- [Обсуждение настройки устройств в CS2, 23:40–26:20](https://www.youtube.com/watch?v=oEgdr15cuAA&t=1420s) послужило поводом проверить привязки и повторяющиеся HID-интерфейсы. Эффект параметров на конкретном ПК требует отдельного измерения.
+- Штатный запуск отключает унаследованные функции RWEverything. Совместимость с конкретными версиями HVCI и античитов не сертифицирована.
