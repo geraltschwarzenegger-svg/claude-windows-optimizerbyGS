@@ -303,7 +303,7 @@ public sealed class ExovanceToggle : Control
 
 /// <summary>
 /// 100% custom-painted dark rounded dropdown replacing classic white/blue Win32 ComboBox.
-/// Opens a dark borderless popup menu with hover highlighting and emerald checkmarks.
+/// Keeps the committed choice separate from the highlighted row in the open list.
 /// </summary>
 public sealed class ExovanceDropdown : Control
 {
@@ -379,6 +379,11 @@ public sealed class ExovanceDropdown : Control
 
     public void UpdateTheme(DpiTheme theme)
     {
+        if (!ReferenceEquals(theme, _theme))
+        {
+            _activePopup?.Dispose();
+            _activePopup = null;
+        }
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         Invalidate();
     }
@@ -492,7 +497,7 @@ public sealed class ExovanceDropdown : Control
 
         int itemH = _theme.Px(28);
         int visibleRows = Math.Clamp(_items.Count, 1, 10);
-        int popupW = Math.Max(Width, _items.Max(item => TextRenderer.MeasureText(FormatItem(item), _theme.FontBodyBold).Width) + _theme.Px(40));
+        int popupW = Math.Max(Width, _items.Max(item => TextRenderer.MeasureText(FormatItem(item), _theme.FontBodyBold).Width) + _theme.Px(42) + (_items.Count > visibleRows ? SystemInformation.VerticalScrollBarWidth : 0));
         int popupH = (visibleRows * itemH) + _theme.Px(6);
         listBox.Size = new Size(popupW - 4, popupH - 4);
 
@@ -509,8 +514,8 @@ public sealed class ExovanceDropdown : Control
 
         listBox.ItemCommitted += (_, idx) =>
         {
-            SelectedIndex = idx;
             popup.Close();
+            SelectedIndex = idx;
         };
 
         _activePopup = popup;
@@ -528,14 +533,16 @@ public sealed class ExovanceDropdown : Control
         base.Dispose(disposing);
     }
 
-    private sealed class DarkPopupListBox : ListBox
+    internal sealed class DarkPopupListBox : ListBox
     {
         private readonly DpiTheme _theme;
+        internal int CommittedIndex { get; }
         public event EventHandler<int>? ItemCommitted;
 
         public DarkPopupListBox(DpiTheme theme, IReadOnlyList<object> items, int selectedIdx)
         {
             _theme = theme;
+            CommittedIndex = selectedIdx;
             DrawMode = DrawMode.OwnerDrawFixed;
             ItemHeight = theme.Px(28);
             BackColor = theme.BgCard;
@@ -563,19 +570,24 @@ public sealed class ExovanceDropdown : Control
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             if (e.Index < 0 || e.Index >= Items.Count) return;
-            bool sel = (e.State & DrawItemState.Selected) != 0;
-            using var bg = new SolidBrush(sel ? _theme.BgSelectedStrong : _theme.BgCard);
+            bool highlighted = (e.State & DrawItemState.Selected) != 0;
+            bool current = e.Index == CommittedIndex;
+            using var bg = new SolidBrush(highlighted ? _theme.BgSelectedStrong : _theme.BgCard);
             e.Graphics.FillRectangle(bg, e.Bounds);
-
-            string prefix = sel ? "✓  " : "    ";
-            string text = prefix + (Items[e.Index]?.ToString() ?? string.Empty);
-            var textRect = new Rectangle(e.Bounds.X + _theme.Px(8), e.Bounds.Y, e.Bounds.Width - _theme.Px(12), e.Bounds.Height);
-            TextRenderer.DrawText(
-                e.Graphics,
-                text,
-                sel ? _theme.FontBodyBold : _theme.FontBody,
-                textRect,
-                sel ? _theme.AccentPrimary : _theme.TextPrimary,
+            int P(int n) => _theme.Px(n);
+            if (current)
+            {
+                int x = e.Bounds.Left + P(8);
+                int y = e.Bounds.Top + e.Bounds.Height / 2;
+                var prev = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using var pen = new Pen(_theme.AccentPrimary, 2 * _theme.Scale) { LineJoin = LineJoin.Round };
+                e.Graphics.DrawLines(pen, [new Point(x, y), new Point(x + P(4), y + P(4)), new Point(x + P(11), y - P(4))]);
+                e.Graphics.SmoothingMode = prev;
+            }
+            var textRect = new Rectangle(e.Bounds.X + P(26), e.Bounds.Y, Math.Max(1, e.Bounds.Width - P(30)), e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, Items[e.Index]?.ToString(), current ? _theme.FontBodyBold : _theme.FontBody,
+                textRect, current ? _theme.AccentPrimary : _theme.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
 
@@ -593,7 +605,7 @@ public sealed class ExovanceDropdown : Control
         {
             base.OnMouseClick(e);
             int idx = IndexFromPoint(e.Location);
-            if (idx >= 0)
+            if (e.Button == MouseButtons.Left && idx >= 0)
             {
                 ItemCommitted?.Invoke(this, idx);
             }

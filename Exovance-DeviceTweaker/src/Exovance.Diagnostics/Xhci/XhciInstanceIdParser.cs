@@ -146,6 +146,9 @@ public static partial class XhciInstanceIdParser
         return (vid, pid);
     }
 
+    [GeneratedRegex(@"\bmic\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MicrophoneWord();
+
     public static UsbDeviceRole ClassifyUsbDeviceRole(string? deviceName, string? serviceOrClass = null)
     {
         var text = $"{deviceName} {serviceOrClass}";
@@ -164,7 +167,7 @@ public static partial class XhciInstanceIdParser
             return UsbDeviceRole.GamingDongle;
         }
 
-        if (ContainsAny(text, "mouse", "viper", "deathadder", "superlight", "mchose", "finalmouse", "pulsar", "lamzu", "zowie", "wlmouse", "g pro"))
+        if (ContainsAny(text, "mouse", "viper", "deathadder", "superlight", "mchose l7", "finalmouse", "pulsar", "lamzu", "zowie", "wlmouse", "g pro"))
         {
             return UsbDeviceRole.Mouse;
         }
@@ -174,7 +177,7 @@ public static partial class XhciInstanceIdParser
             return UsbDeviceRole.Keyboard;
         }
 
-        if (ContainsAny(text, "microphone", "mic", "fifine", "hyperx quadcast", "shure", "blue yeti", "rode", "maono", "elgato wave"))
+        if (MicrophoneWord().IsMatch(text) || ContainsAny(text, "microphone", "микрофон", "fifine", "hyperx quadcast", "shure", "blue yeti", "rode", "maono", "elgato wave"))
         {
             return UsbDeviceRole.Microphone;
         }

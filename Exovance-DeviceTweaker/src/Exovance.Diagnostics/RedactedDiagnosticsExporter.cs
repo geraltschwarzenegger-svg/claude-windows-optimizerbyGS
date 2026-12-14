@@ -28,17 +28,39 @@ public static partial class RedactedDiagnosticsExporter
         return result;
     }
 
+    private static string FormatRss(RssState? state)
+    {
+        if (state is null) return "Unavailable";
+        static string Number(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "?";
+        return $"Enabled={state.Enabled?.ToString() ?? "?"}, Profile={Number(state.Profile)}, CPU={Number(state.BaseProcessor)}..{Number(state.MaxProcessor)}, Queues={Number(state.NumQueues)}, MaxProcessors={Number(state.MaxProcessors)}";
+    }
+
     public static string ExportSummary(HardwareSystemSnapshot snap)
     {
         ArgumentNullException.ThrowIfNull(snap);
         var sb = new StringBuilder();
-        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 3.0.1 DIAGNOSTIC REPORT (REDACTED) ===");
+        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 0.0.1 DIAGNOSTIC REPORT (REDACTED) ===");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Captured UTC : {snap.CapturedAtUtc:O}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPU          : {snap.Cpu.BrandName} ({snap.Cpu.TotalPhysicalCores}C/{snap.Cpu.TotalLogicalCount}T)");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Topology     : Hybrid={snap.Cpu.IsHybrid} (LP-E={snap.Cpu.HasLowPowerECores}), DualCCD={snap.Cpu.IsDualCcd}, MultiCCD={snap.Cpu.IsMultiCcd}, MultiGroup={snap.Cpu.IsMultiGroup}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPPC         : Available={snap.Cpu.CppcAvailable}, Complete={snap.Cpu.CppcComplete}");
         sb.AppendLine();
 
+        sb.AppendLine("--- PCI devices / configured interrupts ---");
+        foreach (var device in snap.Devices.Where(d => d.InstanceId.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)))
+        {
+            string irqCount = device.LiveIrqVectors.Count == 0 ? "Unknown" : device.LiveIrqVectors.Count.ToString(CultureInfo.InvariantCulture);
+            string support = device.MsiCapability switch
+            {
+                MsiCapability.MsiX => "MSI-X",
+                MsiCapability.Msi => "MSI",
+                _ => "Not confirmed"
+            };
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[{device.Category}] {device.FriendlyName} ({device.VendorId:X4}:{device.DeviceId:X4})");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Support={support}, MSI configured={device.MsiEnabled}, IRQ count={irqCount}, Policy={device.IrqPolicy}, Priority={device.IrqPriority}, Mask={(device.AffinityMask is ulong mask ? $"0x{mask:X}" : "Default")}");
+        }
+
+        sb.AppendLine();
         sb.AppendLine("--- xHCI Controllers ---");
         foreach (var c in snap.Usb.Controllers)
         {
@@ -46,7 +68,8 @@ public static partial class RedactedDiagnosticsExporter
             sb.AppendLine(CultureInfo.InvariantCulture, $"  MSI={c.MsiEnabled}, Policy={c.IrqPolicy}, Prio={c.IrqPriority}, Mask={(c.AffinityMask.HasValue ? $"0x{c.AffinityMask.Value:X}" : "Default")}, Power={c.PowerSavingState}");
             foreach (var ep in c.RootPortDevices)
             {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  Port {ep.PortNumber} (Depth={ep.HubDepth}) [{ep.Role}] {ep.DeviceName} ({ep.VidPid}) {ep.NegotiatedSpeed}");
+                string port = ep.PortNumber > 0 ? ep.PortNumber.ToString(CultureInfo.InvariantCulture) : "Unknown";
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  Port {port} (Depth={ep.HubDepth}) [{ep.Role}] {ep.DeviceName} ({ep.VidPid}) {ep.NegotiatedSpeed}");
             }
             foreach (var f in c.Findings)
             {
@@ -58,7 +81,13 @@ public static partial class RedactedDiagnosticsExporter
         sb.AppendLine("--- Network Adapters ---");
         foreach (var n in snap.NetworkAdapters)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"[{(n.IsVirtual ? "VIRTUAL" : n.DriverModel.ToString())}] {n.FriendlyName} ({n.DriverFileName} v{n.DriverVersion}) Drift={n.HasRssDrift}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[{(n.IsVirtual ? "VIRTUAL" : n.DriverModel.ToString())}] {n.FriendlyName} ({n.DriverFileName} v{n.DriverVersion})");
+            if (n.IsVirtual) continue;
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Model evidence: {n.DriverModelEvidence}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS registry: {FormatRss(n.RegistryRss)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS live: {FormatRss(n.LiveCimRss)}");
+            foreach (var detail in n.RssDriftDetails)
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  ! {detail}");
         }
 
         return RedactSensitiveTokens(sb.ToString());

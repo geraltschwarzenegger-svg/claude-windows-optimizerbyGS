@@ -29,7 +29,7 @@ public static class XhciDiagnosticsAnalyzer
                 .ToList();
 
             var heavyContenders = endpoints
-                .Where(e => e.Role is UsbDeviceRole.Audio or UsbDeviceRole.Microphone or UsbDeviceRole.Camera or UsbDeviceRole.Storage)
+                .Where(e => e.Role is UsbDeviceRole.Audio or UsbDeviceRole.AudioDuplex or UsbDeviceRole.Microphone or UsbDeviceRole.Camera or UsbDeviceRole.Storage)
                 .ToList();
 
             // 1. High-rate mouse contention on shared xHCI controller

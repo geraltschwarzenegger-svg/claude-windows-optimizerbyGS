@@ -68,7 +68,8 @@ public static class NetworkDriverClassifier
     public static (NetworkDriverModel Model, string Evidence) ClassifyDriverModel(
         bool isVirtual,
         IReadOnlyList<string> importedDlls,
-        string? ndisVersion = null)
+        string? ndisVersion = null,
+        string? fileDescription = null)
     {
         if (isVirtual)
         {
@@ -78,6 +79,12 @@ public static class NetworkDriverClassifier
         if (importedDlls.Any(d => d.Equals("netadaptercx.sys", StringComparison.OrdinalIgnoreCase)))
         {
             return (NetworkDriverModel.NetAdapterCx, "PE import table explicitly imports netadaptercx.sys");
+        }
+
+        // Some WDF class extensions are bound at runtime and absent from PE imports.
+        if (fileDescription?.Contains("NetAdapterCx", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return (NetworkDriverModel.NetAdapterCx, "Driver FileDescription identifies NetAdapterCx");
         }
 
         if (importedDlls.Any(d => d.Equals("ndis.sys", StringComparison.OrdinalIgnoreCase)))
@@ -212,7 +219,8 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
 
             string sysPath = ResolveDriverSysPath(serviceName);
             var imports = isVirtual ? Array.Empty<string>() : PeImportInspector.ReadImportedDllNamesFromFile(sysPath);
-            var (model, evidence) = NetworkDriverClassifier.ClassifyDriverModel(isVirtual, imports, ndisVer);
+            var description = isVirtual ? null : ReadFileDescription(sysPath);
+            var (model, evidence) = NetworkDriverClassifier.ClassifyDriverModel(isVirtual, imports, ndisVer, description);
 
             var regRss = classKey is null ? new RssState(null, null, null, null, null, null) : ReadRegistryRss(classKey);
             liveRssByName.TryGetValue(netConnName, out var liveRss);
@@ -266,6 +274,20 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
         return list;
     }
 
+    private static string? ReadFileDescription(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) return null;
+        try
+        {
+            return System.Diagnostics.FileVersionInfo.GetVersionInfo(path).FileDescription;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                   System.ComponentModel.Win32Exception or ArgumentException or BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
     private static string ResolveDriverSysPath(string serviceName)
     {
         if (string.IsNullOrWhiteSpace(serviceName))
@@ -279,7 +301,8 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
             return string.Empty;
         }
 
-        var cleaned = imgPath.Trim().Trim('"');
+        var cleaned = Environment.ExpandEnvironmentVariables(imgPath.Trim()).Trim('"');
+        if (cleaned.StartsWith(@"\??\", StringComparison.Ordinal)) cleaned = cleaned[4..];
         if (cleaned.StartsWith(@"\SystemRoot\", StringComparison.OrdinalIgnoreCase))
         {
             var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);

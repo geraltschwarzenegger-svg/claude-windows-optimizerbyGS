@@ -33,7 +33,8 @@ public enum UsbDeviceRole
     Storage,
     Camera,
     Bluetooth,
-    Other
+    Other,
+    AudioDuplex
 }
 
 public enum XhciFindingSeverity

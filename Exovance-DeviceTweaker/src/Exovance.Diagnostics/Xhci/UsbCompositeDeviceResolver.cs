@@ -150,9 +150,17 @@ public static partial class UsbCompositeDeviceResolver
                 {
                     hasAudioEndpointMic = true;
                 }
-                else
+                else if (d.InstanceId.Contains("{0.0.0.", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Contains("Динамики", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Contains("Наушники", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Contains("Headphones", StringComparison.OrdinalIgnoreCase) ||
+                         fn.Contains("Speakers", StringComparison.OrdinalIgnoreCase))
                 {
                     hasAudioEndpointOut = true;
+                }
+                else
+                {
+                    hasUsbAudio = true;
                 }
             }
             else if (cls.Equals("MEDIA", StringComparison.OrdinalIgnoreCase) ||
@@ -178,7 +186,11 @@ public static partial class UsbCompositeDeviceResolver
         UsbDeviceRole role;
 
         // Precedence Rule A: Audio / Microphone beats secondary &MI_03 HID volume/mute controls!
-        if (hasAudioEndpointMic || (hasUsbAudio && XhciInstanceIdParser.ClassifyUsbDeviceRole(combinedName) == UsbDeviceRole.Microphone))
+        if (hasAudioEndpointMic && hasAudioEndpointOut)
+        {
+            role = UsbDeviceRole.AudioDuplex;
+        }
+        else if (hasAudioEndpointMic || (hasUsbAudio && XhciInstanceIdParser.ClassifyUsbDeviceRole(combinedName) == UsbDeviceRole.Microphone))
         {
             role = UsbDeviceRole.Microphone;
         }
@@ -274,7 +286,8 @@ public static partial class UsbCompositeDeviceResolver
         UsbDeviceRole.GamingDongle => "USB Wireless Mouse Receiver",
         UsbDeviceRole.Keyboard => "USB HID Keyboard",
         UsbDeviceRole.Microphone => "USB Microphone",
-        UsbDeviceRole.Audio => "USB Headset / Audio DAC",
+        UsbDeviceRole.Audio => "USB Audio",
+        UsbDeviceRole.AudioDuplex => "USB Audio Input / Output",
         UsbDeviceRole.Camera => "Integrated / USB Camera",
         UsbDeviceRole.Bluetooth => "Bluetooth Wireless Adapter",
         UsbDeviceRole.Storage => "USB Mass Storage Drive",

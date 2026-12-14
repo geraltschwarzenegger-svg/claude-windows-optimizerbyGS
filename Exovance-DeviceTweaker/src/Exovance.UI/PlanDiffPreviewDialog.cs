@@ -43,6 +43,7 @@ public sealed class PlanDiffPreviewDialog : Form
         _warnings = warnings ?? Array.Empty<string>();
 
         AutoScaleMode = AutoScaleMode.None;
+        Icon = AppIcon.Instance;
         _theme = new DpiTheme(DeviceDpi, palette);
 
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -319,10 +320,7 @@ public sealed class PlanDiffPreviewDialog : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
-        {
-            _theme.Dispose();
-        }
         base.Dispose(disposing);
+        if (disposing) _theme.Dispose();
     }
 }

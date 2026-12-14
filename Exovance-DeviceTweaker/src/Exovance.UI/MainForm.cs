@@ -95,6 +95,7 @@ public sealed class MainForm : Form
     public MainForm(IHardwareSystemScanner? scanner = null, IStateStore? stateStore = null)
     {
         AutoScaleMode = AutoScaleMode.None;
+        Icon = AppIcon.Instance;
         _theme = new DpiTheme(DeviceDpi);
         _scanner = scanner ?? new WindowsHardwareSystemScanner();
         _stateStore = stateStore ?? new WindowsLiveStateStore();
@@ -159,16 +160,7 @@ public sealed class MainForm : Form
         _btnRefresh.Click += async (_, _) => await RefreshHardwareAsync();
 
         _btnTheme = new ExovanceButton(_theme, "Theme");
-        _btnTheme.Click += (_, _) =>
-        {
-            _palette = _palette == ExovanceColorPalette.MidnightViolet
-                ? ExovanceColorPalette.MidnightBlue
-                : ExovanceColorPalette.MidnightViolet;
-            var old = _theme;
-            _theme = new DpiTheme(DeviceDpi, _palette);
-            ApplyThemeAndLayout();
-            old.Dispose();
-        };
+        _btnTheme.Click += (_, _) => TogglePalette();
 
         _btnLang = new ExovanceButton(_theme, "RU / EN");
         _btnLang.Click += (_, _) =>
@@ -443,7 +435,7 @@ public sealed class MainForm : Form
         }
         var cpu = _snapshot?.Cpu;
         string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
-        string details = cpu is null ? "Device Tweaker 3.0.1" :
+        string details = cpu is null ? "Device Tweaker 0.0.1" :
             $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
             $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
         int w = Math.Max(1, right - cpuX);
@@ -453,6 +445,31 @@ public sealed class MainForm : Form
     }
 
     private void PaintFilterBarHud(object? sender, PaintEventArgs e) => e.Graphics.Clear(_theme.BgRoot);
+
+    internal void TogglePalette()
+    {
+        _palette = _palette == ExovanceColorPalette.MidnightViolet
+            ? ExovanceColorPalette.MidnightBlue
+            : ExovanceColorPalette.MidnightViolet;
+        ReplaceTheme(DeviceDpi);
+    }
+
+    private void ReplaceTheme(int dpi)
+    {
+        var old = _theme;
+        _theme = new DpiTheme(dpi, _palette);
+        ApplyThemeAndLayout();
+        old.Dispose();
+    }
+
+    // Control.Font ignores value-equal assignments. Remove the old reference
+    // before retiring its theme, even if the new font has identical metrics.
+    private static void BindFont(Control control, Font font)
+    {
+        if (ReferenceEquals(control.Font, font)) return;
+        control.ResetFont();
+        control.Font = font;
+    }
 
     private void ApplyThemeAndLayout()
     {
@@ -511,7 +528,7 @@ public sealed class MainForm : Form
                 b.SetBounds(fx, P(14), bw, P(30));
                 fx += bw + P(4);
             }
-            _searchBox.Font = _theme.FontBody;
+            BindFont(_searchBox, _theme.FontBody);
             _searchBox.BackColor = _theme.BgControl;
             _searchBox.ForeColor = _theme.TextPrimary;
             bool wrap = right - fx < P(216);
@@ -530,9 +547,9 @@ public sealed class MainForm : Form
             _coreMapToolbar.Height = _theme.Px(44);
             _coreMapModeSelector.UpdateTheme(_theme);
             _coreMapModeSelector.SetBounds(_theme.Px(16), _theme.Px(8), _theme.Px(260), _theme.Px(28));
-            _coreMapStatsLabel.Font = _theme.FontBodyBold;
+            BindFont(_coreMapStatsLabel, _theme.FontBodyBold);
             _coreMapStatsLabel.Location = new Point(_coreMapModeSelector.Right + _theme.Px(16), _theme.Px(13));
-            _coreMapInspectorBox.Font = _theme.FontMono;
+            BindFont(_coreMapInspectorBox, _theme.FontMono);
             _coreMapInspectorBox.BackColor = _theme.BgInset;
             _coreMapInspectorBox.ForeColor = _theme.TextPrimary;
             _coreMapInspectorBox.Height = _theme.Px(126);
@@ -540,7 +557,7 @@ public sealed class MainForm : Form
             _coreMapControl.UpdateTheme(_theme);
 
             // xHCI banner
-            _xhciImodBanner.Font = _theme.FontSmall;
+            BindFont(_xhciImodBanner, _theme.FontSmall);
             _xhciImodBanner.BackColor = _theme.BgInset;
             _xhciImodBanner.ForeColor = _theme.AccentPrimary;
             _xhciImodBanner.Height = _theme.Px(30);
@@ -583,11 +600,8 @@ public sealed class MainForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        var oldTheme = _theme;
-        _theme = new DpiTheme(e.DeviceDpiNew, _palette);
+        ReplaceTheme(e.DeviceDpiNew);
         MinimumSize = FitScreen(new Size(_theme.Px(740), _theme.Px(480)), Screen.FromControl(this).WorkingArea.Size);
-        ApplyThemeAndLayout();
-        oldTheme.Dispose();
         if (!_refreshing && !_needsRefresh) UpdateSummary();
     }
 
@@ -1355,8 +1369,8 @@ public sealed class MainForm : Form
             _hotplugDebounceTimer.Stop();
             _hotplugDebounceTimer.Dispose();
             _rawWorker?.Dispose();
-            _theme.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing) _theme.Dispose();
     }
 }

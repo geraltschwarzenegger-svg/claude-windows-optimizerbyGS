@@ -4,6 +4,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/Exovance.ico</ApplicationIcon>
     <AssemblyName>Exovance-DeviceTweaker</AssemblyName>
     <RootNamespace>Exovance.UI</RootNamespace>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -11,6 +12,8 @@
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets/Exovance.ico" LogicalName="Exovance.UI.Exovance.ico" />
+    <InternalsVisibleTo Include="Exovance.Tests" />
     <ProjectReference Include="..\Exovance.Core\Exovance.Core.csproj" />
     <ProjectReference Include="..\Exovance.Windows\Exovance.Windows.csproj" />
     <ProjectReference Include="..\Exovance.Diagnostics\Exovance.Diagnostics.csproj" />

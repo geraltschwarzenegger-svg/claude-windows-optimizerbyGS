@@ -16,7 +16,8 @@ public sealed class DeviceCardControl : Panel
         ("Closest Static (2)", 2),
         ("NUMA (3)", 3),
         ("NUMA Static (4)", 4),
-        ("Conservative (5)", 5)
+        ("Conservative (5)", 5),
+        ("Balanced (6)", 6)
     ];
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool MatchesFilter { get; set; } = true;
@@ -41,10 +42,10 @@ public sealed class DeviceCardControl : Panel
         {
             IrqPolicy.SpecifiedProcessors => L("Выбранные CPU", "Selected CPUs"),
             IrqPolicy.MachineDefault => L("По умолчанию", "System default"),
-            IrqPolicy.AllCloseProcessors => L("Все близкие CPU", "All close CPUs"),
-            IrqPolicy.OneCloseProcessor => L("Один близкий CPU", "One close CPU"),
+            IrqPolicy.AllCloseProcessors => L("Все локальные CPU (NUMA)", "All local CPUs (NUMA)"),
+            IrqPolicy.OneCloseProcessor => L("Один локальный CPU (NUMA)", "One local CPU (NUMA)"),
             IrqPolicy.AllProcessorsInMachine => L("Все CPU", "All CPUs"),
-            _ => L("Распределять по CPU", "Spread across CPUs")
+            _ => L("Распределять MSI по CPU", "Spread MSI messages across CPUs")
         };
         if (_cmbRssMode is not null)
         {
@@ -78,6 +79,8 @@ public sealed class DeviceCardControl : Panel
     private Panel? _rssPanel;
     private ExovanceDropdown? _cmbRssMode;
     private ExovanceDropdown? _cmbRssProfile;
+    private int _initialRssIndex;
+
     private ExovanceDropdown? _cmbRssBase;
     private ExovanceDropdown? _cmbRssMax;
     private ExovanceDropdown? _cmbRssQueues;
@@ -214,8 +217,15 @@ public sealed class DeviceCardControl : Panel
         _cmbRssMode.SetItems(["Keep Current (Safe)", "Custom RSS Bounds", "Disable RSS (*RSS=0)"], 0);
 
         _cmbRssProfile = new ExovanceDropdown(_theme);
-        int profIdx = Array.FindIndex(RssProfileOptions, p => p.Value == (rss.Profile ?? nic.LiveCimRss?.Profile ?? 4));
-        _cmbRssProfile.SetItems(RssProfileOptions.Select(p => (object)p.Label), Math.Max(0, profIdx));
+        var observedProfile = rss.Profile ?? nic.LiveCimRss?.Profile;
+        _initialRssIndex = Array.FindIndex(RssProfileOptions, p => p.Value == observedProfile);
+        var labels = RssProfileOptions.Select(p => (object)p.Label).ToList();
+        if (_initialRssIndex < 0)
+        {
+            _initialRssIndex = labels.Count;
+            labels.Add(observedProfile.HasValue ? $"? ({observedProfile})" : "—");
+        }
+        _cmbRssProfile.SetItems(labels, _initialRssIndex);
 
         var cpuOptions = Enumerable.Range(0, group0CpuCount).Select(i => (object)$"CPU {i}").ToList();
         int baseDefault = Math.Clamp(rss.BaseProcessor ?? Math.Min(2, maxCpu), 0, maxCpu);
@@ -236,6 +246,8 @@ public sealed class DeviceCardControl : Panel
 
         void OnRssChanged(object? s, EventArgs e)
         {
+            if (s == _cmbRssMode && _cmbRssMode.SelectedIndex == 0)
+                _cmbRssProfile.SelectedIndex = _initialRssIndex;
             UpdateRssInputEnabledState();
             _rssPanel?.Invalidate();
             if (!_suppressEvents) RecomputePending();
@@ -263,7 +275,9 @@ public sealed class DeviceCardControl : Panel
         DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(9), _theme.BgInset, nic.HasRssDrift ? _theme.StatusWarn : _theme.BorderInset, 1f);
 
         int p = _theme.Px(12);
-        string title = $"RSS   /   {L("Драйвер", "Driver")}  {nic.DriverFileName} ({nic.DriverModel})";
+        string title = _cmbRssMode!.SelectedIndex == 1 && !_cmbRssBase!.Enabled
+            ? L("RSS   /   Для ручного диапазона выбери профиль 1–5", "RSS   /   Choose profile 1–5 for manual CPU bounds")
+            : $"RSS   /   {L("Драйвер", "Driver")}  {nic.DriverFileName} ({nic.DriverModel})";
         TextRenderer.DrawText(g, title, _theme.FontBodyBold, new Point(p, _theme.Px(8)), DpiTheme.DeviceAccent(DeviceCategory.Network), TextFormatFlags.NoPrefix);
 
         if (nic.HasRssDrift)
@@ -294,6 +308,9 @@ public sealed class DeviceCardControl : Panel
         if (!_hasRssEditor || _cmbRssMode is null) return;
         bool custom = _cmbRssMode.SelectedIndex == 1;
         _cmbRssProfile!.Enabled = custom;
+        // Balanced (6) does not allow explicit RSS bounds. Keep it visible,
+        // never silently coerce it or an unknown value to another profile.
+        custom = custom && _cmbRssProfile.SelectedIndex is >= 0 and < 5;
         _cmbRssBase!.Enabled = custom;
         _cmbRssMax!.Enabled = custom;
         _cmbRssQueues!.Enabled = custom;
@@ -315,10 +332,10 @@ public sealed class DeviceCardControl : Panel
             return new ManualRssEdit(RssEditMode.KeepCurrent, null, null, null, null, null);
         }
 
-        int profIdx = Math.Clamp(_cmbRssProfile!.SelectedIndex, 0, RssProfileOptions.Length - 1);
+        int profIdx = _cmbRssProfile!.SelectedIndex;
         return new ManualRssEdit(
             mode,
-            RssProfileOptions[profIdx].Value,
+            profIdx >= 0 && profIdx < RssProfileOptions.Length ? RssProfileOptions[profIdx].Value : null,
             Math.Max(0, _cmbRssBase!.SelectedIndex),
             Math.Max(0, _cmbRssMax!.SelectedIndex),
             Math.Max(1, _cmbRssQueues!.SelectedIndex + 1),
@@ -645,7 +662,8 @@ public sealed class DeviceCardControl : Panel
         UsbDeviceRole.GamingDongle => "РЕСИВЕР",
         UsbDeviceRole.Keyboard => "КЛАВИАТУРА",
         UsbDeviceRole.Microphone => "МИКРОФОН",
-        UsbDeviceRole.Audio => "НАУШНИКИ / DAC",
+        UsbDeviceRole.Audio => "АУДИО",
+        UsbDeviceRole.AudioDuplex => "АУДИО ВХОД/ВЫХОД",
         UsbDeviceRole.GameController => "ГЕЙМПАД",
         UsbDeviceRole.Camera => "КАМЕРА",
         UsbDeviceRole.Bluetooth => "BLUETOOTH",
