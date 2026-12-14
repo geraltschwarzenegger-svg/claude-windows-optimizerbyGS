@@ -23,3 +23,7 @@ dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false
 ```
+
+## Готовый EXE (GitHub Release)
+
+Скачать автономный однофайловый EXE: [Exovance-DeviceTweaker.exe (v3.0.0)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe)
