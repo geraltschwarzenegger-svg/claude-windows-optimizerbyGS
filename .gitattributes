@@ -17,5 +17,5 @@ DEVICE-TWEAKER/** linguist-vendored
 POWER-PLAN/Install-Balanced-LLC.bat -text whitespace=cr-at-eol
 
 # Exovance Device Tweaker 3.0 (.NET 10 C# native)
-Exovance-DeviceTweaker/*.exe binary
-Exovance-DeviceTweaker/src/**/*.cs linguist-detectable=true
+Exovance-DeviceTweaker/*.exe binary linguist-vendored=true linguist-generated=true
+Exovance-DeviceTweaker/src/**/*.cs linguist-language=C# linguist-detectable=true linguist-generated=false linguist-vendored=false
