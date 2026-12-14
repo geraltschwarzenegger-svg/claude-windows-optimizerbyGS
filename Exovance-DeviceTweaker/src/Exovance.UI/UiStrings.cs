@@ -10,7 +10,7 @@ public static class UiStrings
 {
     private static readonly Dictionary<string, (string Ru, string En)> Table = new(StringComparer.Ordinal)
     {
-        ["AppTitle"] = ("Exovance Device Tweaker 3.0", "Exovance Device Tweaker 3.0"),
+        ["AppTitle"] = ("Exovance Device Tweaker 3.0.1", "Exovance Device Tweaker 3.0.1"),
 
         ["TabDevices"] = ("Устройства", "Devices"),
         ["TabCoreMap"] = ("Карта ядер", "Core map"),

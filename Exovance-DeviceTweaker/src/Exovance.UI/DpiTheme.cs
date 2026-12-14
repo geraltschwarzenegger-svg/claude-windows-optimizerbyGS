@@ -1,11 +1,12 @@
+using Exovance.Core;
 using System.Drawing.Drawing2D;
 
 namespace Exovance.UI;
 
 public enum ExovanceColorPalette
 {
-    RoyalCarbonGold,
-    CobaltMoltenAmber
+    MidnightViolet,
+    MidnightBlue
 }
 
 /// <summary>
@@ -34,13 +35,15 @@ public sealed class DpiTheme : IDisposable
 
     public Color AccentPrimary { get; }
     public Color AccentPrimaryDim { get; }
+    public Color AccentFill { get; }
+    public Color AccentFillHover { get; }
     public Color AccentOnPrimaryText { get; }
     public Color AccentSecondary { get; }
     public Color TextPrimary { get; }
     public Color TextSecondary { get; }
     public Color TextMuted { get; }
 
-    public Color StatusOk { get; } = Color.FromArgb(74, 222, 128);       // #4ADE80 Crisp Green
+    public Color StatusOk { get; } = Color.FromArgb(192, 166, 255);
     public Color StatusWarn { get; } = Color.FromArgb(245, 158, 11);     // #F59E0B Molten Amber
     public Color StatusCritical { get; } = Color.FromArgb(244, 63, 94);  // #F43F5E Rose-Crimson
 
@@ -75,33 +78,35 @@ public sealed class DpiTheme : IDisposable
 
     private bool _disposed;
 
-    public DpiTheme(int dpi, ExovanceColorPalette palette = ExovanceColorPalette.RoyalCarbonGold)
+    public DpiTheme(int dpi, ExovanceColorPalette palette = ExovanceColorPalette.MidnightViolet)
     {
         Dpi = Math.Clamp(dpi, 96, 384);
         Scale = Dpi / 96.0f;
         Palette = palette;
 
-        bool mint = palette == ExovanceColorPalette.RoyalCarbonGold;
-        BgRoot = Color.FromArgb(12, 15, 20);
-        BgSurface = Color.FromArgb(17, 21, 28);
-        BgInset = Color.FromArgb(16, 20, 27);
-        BgCard = Color.FromArgb(23, 28, 36);
-        BgCardHover = Color.FromArgb(35, 43, 55);
-        BgControl = Color.FromArgb(28, 35, 45);
-        BgControlHover = Color.FromArgb(39, 49, 62);
-        BgSelected = mint ? Color.FromArgb(24, 53, 51) : Color.FromArgb(30, 48, 76);
-        BgSelectedStrong = mint ? Color.FromArgb(22, 72, 64) : Color.FromArgb(34, 64, 106);
-        BorderSubtle = Color.FromArgb(49, 58, 72);
-        BorderInset = Color.FromArgb(39, 47, 59);
-        BorderHover = Color.FromArgb(93, 111, 130);
-        AccentPrimary = mint ? Color.FromArgb(88, 226, 190) : Color.FromArgb(127, 185, 255);
-        BorderAccent = mint ? Color.FromArgb(128, 242, 211) : Color.FromArgb(160, 205, 255);
-        AccentPrimaryDim = mint ? Color.FromArgb(68, 194, 166) : Color.FromArgb(99, 164, 242);
-        AccentOnPrimaryText = Color.FromArgb(7, 25, 30);
-        AccentSecondary = Color.FromArgb(246, 191, 105);
-        TextPrimary = Color.FromArgb(241, 245, 250);
-        TextSecondary = Color.FromArgb(185, 197, 212);
-        TextMuted = Color.FromArgb(148, 163, 183);
+        bool violet = palette == ExovanceColorPalette.MidnightViolet;
+        BgRoot = Color.FromArgb(9, 9, 16);
+        BgSurface = Color.FromArgb(16, 16, 27);
+        BgInset = Color.FromArgb(12, 12, 21);
+        BgCard = Color.FromArgb(22, 22, 35);
+        BgCardHover = Color.FromArgb(35, 34, 53);
+        BgControl = Color.FromArgb(18, 18, 31);
+        BgControlHover = Color.FromArgb(39, 37, 60);
+        BgSelected = violet ? Color.FromArgb(40, 28, 72) : Color.FromArgb(28, 42, 78);
+        BgSelectedStrong = violet ? Color.FromArgb(53, 34, 101) : Color.FromArgb(34, 56, 106);
+        BorderSubtle = Color.FromArgb(50, 50, 74);
+        BorderInset = Color.FromArgb(39, 39, 59);
+        BorderHover = Color.FromArgb(109, 105, 145);
+        AccentPrimary = violet ? Color.FromArgb(191, 165, 255) : Color.FromArgb(146, 192, 255);
+        BorderAccent = violet ? Color.FromArgb(151, 110, 255) : Color.FromArgb(107, 157, 255);
+        AccentFill = violet ? Color.FromArgb(116, 65, 217) : Color.FromArgb(48, 89, 190);
+        AccentFillHover = violet ? Color.FromArgb(124, 76, 222) : Color.FromArgb(52, 99, 202);
+        AccentPrimaryDim = violet ? Color.FromArgb(94, 51, 184) : Color.FromArgb(38, 72, 157);
+        AccentOnPrimaryText = Color.White;
+        AccentSecondary = Color.FromArgb(255, 202, 92);
+        TextPrimary = Color.FromArgb(246, 245, 255);
+        TextSecondary = Color.FromArgb(198, 197, 221);
+        TextMuted = Color.FromArgb(159, 159, 187);
         TierPCore = TextPrimary;
         TierECore = Color.FromArgb(144, 186, 250);
 
@@ -131,6 +136,16 @@ public sealed class DpiTheme : IDisposable
         PenFocus = new Pen(AccentPrimary, Math.Max(2.0f, 1.8f * Scale));
         PenSelected = new Pen(BorderAccent, Math.Max(1.2f, 1.4f * Scale));
     }
+
+    public static Color DeviceAccent(DeviceCategory category) => category switch
+    {
+        DeviceCategory.Gpu => Color.FromArgb(107, 174, 255),
+        DeviceCategory.UsbXhci => Color.FromArgb(255, 202, 78),
+        DeviceCategory.Network => Color.FromArgb(87, 211, 255),
+        DeviceCategory.Audio => Color.FromArgb(255, 135, 203),
+        DeviceCategory.Storage => Color.FromArgb(255, 150, 103),
+        _ => Color.FromArgb(195, 190, 219)
+    };
 
     public int Px(int logicalPixels96) => (int)Math.Round(logicalPixels96 * Scale);
 

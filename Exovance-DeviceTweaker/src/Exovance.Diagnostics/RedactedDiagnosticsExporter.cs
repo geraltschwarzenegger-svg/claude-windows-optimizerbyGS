@@ -32,7 +32,7 @@ public static partial class RedactedDiagnosticsExporter
     {
         ArgumentNullException.ThrowIfNull(snap);
         var sb = new StringBuilder();
-        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 3.0 DIAGNOSTIC REPORT (REDACTED) ===");
+        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 3.0.1 DIAGNOSTIC REPORT (REDACTED) ===");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Captured UTC : {snap.CapturedAtUtc:O}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPU          : {snap.Cpu.BrandName} ({snap.Cpu.TotalPhysicalCores}C/{snap.Cpu.TotalLogicalCount}T)");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Topology     : Hybrid={snap.Cpu.IsHybrid} (LP-E={snap.Cpu.HasLowPowerECores}), DualCCD={snap.Cpu.IsDualCcd}, MultiCCD={snap.Cpu.IsMultiCcd}, MultiGroup={snap.Cpu.IsMultiGroup}");

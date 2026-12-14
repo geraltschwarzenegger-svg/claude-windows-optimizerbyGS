@@ -14,7 +14,7 @@ namespace Exovance.UI;
 public sealed class MainForm : Form
 {
     private DpiTheme _theme;
-    private ExovanceColorPalette _palette = ExovanceColorPalette.RoyalCarbonGold;
+    private ExovanceColorPalette _palette = ExovanceColorPalette.MidnightViolet;
     private UiLanguage _language = UiLanguage.Ru;
     private readonly IHardwareSystemScanner _scanner;
     private readonly IStateStore _stateStore;
@@ -161,9 +161,9 @@ public sealed class MainForm : Form
         _btnTheme = new ExovanceButton(_theme, "Theme");
         _btnTheme.Click += (_, _) =>
         {
-            _palette = _palette == ExovanceColorPalette.RoyalCarbonGold
-                ? ExovanceColorPalette.CobaltMoltenAmber
-                : ExovanceColorPalette.RoyalCarbonGold;
+            _palette = _palette == ExovanceColorPalette.MidnightViolet
+                ? ExovanceColorPalette.MidnightBlue
+                : ExovanceColorPalette.MidnightViolet;
             var old = _theme;
             _theme = new DpiTheme(DeviceDpi, _palette);
             ApplyThemeAndLayout();
@@ -211,6 +211,7 @@ public sealed class MainForm : Form
         {
             var b = new ExovanceButton(_theme, lbl, ExovanceButtonVariant.FilterChip)
             {
+                ChipAccent = cat is { } category ? DpiTheme.DeviceAccent(category) : null,
                 IsActiveChip = cat is null
             };
             b.Click += (_, _) =>
@@ -442,7 +443,7 @@ public sealed class MainForm : Form
         }
         var cpu = _snapshot?.Cpu;
         string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
-        string details = cpu is null ? "Device Tweaker 3.0" :
+        string details = cpu is null ? "Device Tweaker 3.0.1" :
             $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
             $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
         int w = Math.Max(1, right - cpuX);
@@ -929,7 +930,7 @@ public sealed class MainForm : Form
 
                 item.ForeColor = nic.IsVirtual
                     ? _theme.TextMuted
-                    : (nic.HasRssDrift ? _theme.StatusWarn : _theme.AccentPrimary);
+                    : (nic.HasRssDrift ? _theme.StatusWarn : DpiTheme.DeviceAccent(DeviceCategory.Network));
                 _networkListView.Items.Add(item);
             }
         }

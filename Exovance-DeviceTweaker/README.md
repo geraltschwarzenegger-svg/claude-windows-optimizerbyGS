@@ -8,9 +8,16 @@
 
 ## Сборка и релиз
 
-**Релиз v3.0.0 выпущен до обновления интерфейса и диагностики.** Для проверки изменений в `main` собери приложение по инструкции внизу страницы.
+[**Exovance-DeviceTweaker.exe** (прямая загрузка v3.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe) · [SHA-256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe.sha256) · [Страница релиза](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-devicetweaker-v3.0.1)
 
-Скачай **один файл** [**Exovance-DeviceTweaker.exe** (прямая загрузка v3.0.0)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe) · [SHA-256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe.sha256) · [Страница релиза](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-devicetweaker-v3.0.0) и запусти его на своём ПК.
+Для запуска нужен только EXE. Распаковывать исходники или устанавливать .NET отдельно не требуется. Номер версии виден в заголовке окна. Если там указано 3.0, закрой старую копию и запусти скачанный файл 3.0.1.
+
+### Что изменилось в 3.0.1
+
+- Вернулась тёмно-фиолетовая тема. У видеокарты синий акцент, у USB жёлтый, у сети голубой, у звука розовый, у накопителей оранжевый. Фиолетовым выделены выбранные CPU.
+- Поддержка MSI и MSI-X считывается из свойств PCI-устройства. Если WMI недоступен, приложение пытается найти физические сетевые адаптеры через Plug and Play.
+- Исправлены подписи профилей RSS, обработка событий Raw Input и сохранение нестандартных лимитов MSI при изменении других параметров.
+- Программа повторно проверяет исходные значения перед записью. Если при откате значение уже изменено извне, программа пропускает его и сообщает об этом.
 
 Приложение работает в пользовательском режиме и не устанавливает драйвер ядра. Для просмотра можно запустить его без прав администратора. Некоторые данные Windows могут быть недоступны. Для записи нужны права администратора.
 

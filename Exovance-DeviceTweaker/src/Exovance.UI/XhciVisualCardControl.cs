@@ -169,7 +169,7 @@ public sealed class XhciVisualCardControl : Panel
         DpiTheme.FillAndDrawRounded(g, cardRect, _theme.Px(12), _theme.BgCard, _theme.BorderSubtle, Math.Max(1f, _theme.Scale));
 
         var strip = new Rectangle(_theme.Px(6), _theme.Px(12), _theme.Px(4), Height - _theme.Px(24));
-        DpiTheme.FillAndDrawRounded(g, strip, _theme.Px(2), accent, Color.Transparent, 0f);
+        DpiTheme.FillAndDrawRounded(g, strip, _theme.Px(2), DpiTheme.DeviceAccent(DeviceCategory.UsbXhci), Color.Transparent, 0f);
 
         int left = _theme.Px(22);
         int bx = Width - _theme.Px(18);
@@ -186,13 +186,13 @@ public sealed class XhciVisualCardControl : Panel
         PushBadge(
             $"POWER: {_controller.PowerSavingState.ToString().ToUpperInvariant()}",
             _theme.TextSecondary,
-            Color.FromArgb(15, 28, 34),
+            _theme.BgInset,
             _controller.PowerSavingState == PowerSavingSupportState.Enabled ? _theme.StatusWarn : _theme.AccentPrimaryDim);
 
         PushBadge(
             _controller.MsiEnabled ? "MSI CONFIGURED" : "MSI NOT SET",
             _controller.MsiEnabled ? _theme.StatusOk : _theme.StatusWarn,
-            Color.FromArgb(14, 34, 32),
+            _theme.BgSelected,
             _controller.MsiEnabled ? _theme.AccentPrimaryDim : _theme.StatusWarn);
 
         PushBadge(_controller.Origin.ToString().ToUpperInvariant(), accent, Color.FromArgb(15, 24, 40), accent);
@@ -219,7 +219,7 @@ public sealed class XhciVisualCardControl : Panel
         bool hasCrit = _controller.Findings.Any(f => f.Severity == XhciFindingSeverity.Critical);
         bool hasWarn = _controller.Findings.Any(f => f.Severity == XhciFindingSeverity.Warning);
         Color fColor = hasCrit ? _theme.StatusCritical : (hasWarn ? _theme.StatusWarn : _theme.StatusOk);
-        Color fBg = hasCrit ? Color.FromArgb(36, 14, 18) : (hasWarn ? Color.FromArgb(34, 25, 12) : Color.FromArgb(12, 30, 26));
+        Color fBg = hasCrit ? Color.FromArgb(36, 14, 18) : (hasWarn ? Color.FromArgb(34, 25, 12) : _theme.BgSelected);
 
         DpiTheme.FillAndDrawRounded(g, _findingsRect, _theme.Px(8), fBg, fColor, 1f);
         var fTextRect = Rectangle.Inflate(_findingsRect, -_theme.Px(10), -_theme.Px(5));

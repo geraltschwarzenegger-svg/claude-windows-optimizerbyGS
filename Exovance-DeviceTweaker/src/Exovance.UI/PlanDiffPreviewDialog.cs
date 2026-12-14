@@ -34,7 +34,7 @@ public sealed class PlanDiffPreviewDialog : Form
         bool isElevated,
         string topologySummary,
         IReadOnlyList<string>? warnings = null,
-        ExovanceColorPalette palette = ExovanceColorPalette.RoyalCarbonGold)
+        ExovanceColorPalette palette = ExovanceColorPalette.MidnightViolet)
     {
         _plan = plan ?? throw new ArgumentNullException(nameof(plan));
         _store = store ?? throw new ArgumentNullException(nameof(store));

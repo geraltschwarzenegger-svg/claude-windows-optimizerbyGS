@@ -176,8 +176,8 @@ public sealed class CpuAffinityGridControl : Control
                 g,
                 boxRect,
                 _theme.Px(3),
-                selected ? _theme.AccentPrimary : Color.FromArgb(12, 17, 27),
-                selected ? _theme.AccentPrimary : _theme.TextMuted,
+                selected ? _theme.AccentFill : _theme.BgInset,
+                selected ? _theme.BorderAccent : _theme.TextMuted,
                 1f);
 
             if (selected)

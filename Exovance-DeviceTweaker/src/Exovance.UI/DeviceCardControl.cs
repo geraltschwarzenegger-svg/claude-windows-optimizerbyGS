@@ -26,6 +26,7 @@ public sealed class DeviceCardControl : Panel
     {
         _language = language;
         _btnRevert.Text = L("Отменить правки", "Undo edits");
+        _tglMsi.UnavailableText = L("Недоступно", "Unavailable");
         _tglMsi.OnText = L("Включено", "Enabled");
         _tglMsi.OffText = L("Не задано / выкл.", "Unset / off");
         _cmbMsiLimit.Items[0] = L("По умолчанию", "Driver default");
@@ -263,7 +264,7 @@ public sealed class DeviceCardControl : Panel
 
         int p = _theme.Px(12);
         string title = $"RSS   /   {L("Драйвер", "Driver")}  {nic.DriverFileName} ({nic.DriverModel})";
-        TextRenderer.DrawText(g, title, _theme.FontBodyBold, new Point(p, _theme.Px(8)), _theme.AccentSecondary, TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, title, _theme.FontBodyBold, new Point(p, _theme.Px(8)), DpiTheme.DeviceAccent(DeviceCategory.Network), TextFormatFlags.NoPrefix);
 
         if (nic.HasRssDrift)
         {
@@ -420,12 +421,12 @@ public sealed class DeviceCardControl : Panel
         int swLeft = innerLeft + gridW + _theme.Px(16);
         int settingsWellW = Math.Max(_theme.Px(300), usableW - gridW - _theme.Px(16));
         int swPad = _theme.Px(16);
-        int labelW = _theme.Px(96);
+        int labelW = _theme.Px(112);
         int ctrlLeft = swLeft + swPad + labelW;
-        int ctrlW = Math.Max(_theme.Px(150), settingsWellW - (swPad * 2) - labelW);
+        int ctrlW = Math.Max(_theme.Px(144), settingsWellW - (swPad * 2) - labelW);
         int ctrlH = _theme.Px(32);
         int rowStep = _theme.Px(40);
-        int ry = bodyTop + _theme.Px(2);
+        int ry = bodyTop + _theme.Px(8);
 
         _tglMsi.SetBounds(ctrlLeft, ry, ctrlW, ctrlH);
         ry += rowStep;
@@ -539,16 +540,22 @@ public sealed class DeviceCardControl : Panel
             DeviceCategory.Network => Symbol.Network,
             _ => Symbol.Devices
         };
-        var color = GetCategoryAccentColor();
+        var color = DpiTheme.DeviceAccent(_device.Category);
+        DpiTheme.FillAndDrawRounded(g, new Rectangle(P(7), P(14), P(4), Height - P(28)), P(2),
+            color, Color.Transparent, 0);
+        DpiTheme.FillAndDrawRounded(g, _settingsWellRect, P(9), _theme.BgInset, _theme.BorderInset, Math.Max(1f, _theme.Scale));
         DpiTheme.FillAndDrawRounded(g, new Rectangle(innerLeft, P(16), P(40), P(40)), P(9), Color.FromArgb(25, color), Color.Transparent, 0);
         Symbols.Draw(g, symbol, new Rectangle(innerLeft + P(8), P(24), P(24), P(24)), color);
         const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
             TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
         string status = HasPendingChanges ? L("Изменено", "Edited") : _isReadOnly ? L("Только чтение", "Read only") :
             _device.LiveIrqVectors.Count == 0 ? L("IRQ неизвестны", "IRQ unknown") : $"IRQ   × {_device.LiveIrqVectors.Count}";
-        int statusWidth = TextRenderer.MeasureText(status, _theme.FontBodyBold).Width;
-        TextRenderer.DrawText(g, status, _theme.FontBodyBold, new Rectangle(right - statusWidth, P(15), statusWidth, P(40)),
-            HasPendingChanges ? _theme.AccentSecondary : _theme.TextSecondary, flags | TextFormatFlags.Right);
+        var statusColor = HasPendingChanges ? _theme.AccentSecondary : _isReadOnly || _device.LiveIrqVectors.Count == 0
+            ? _theme.TextSecondary : color;
+        int statusWidth = TextRenderer.MeasureText(status, _theme.FontBadge).Width + P(18);
+        var statusBox = new Rectangle(right - statusWidth, P(22), statusWidth, P(26));
+        DpiTheme.FillAndDrawRounded(g, statusBox, P(13), Color.FromArgb(18, statusColor), Color.FromArgb(140, statusColor), Math.Max(1f, _theme.Scale));
+        TextRenderer.DrawText(g, status, _theme.FontBadge, statusBox, statusColor, flags | TextFormatFlags.HorizontalCenter);
         int left = innerLeft + P(54);
         int width = Math.Max(1, right - statusWidth - left - P(14));
         TextRenderer.DrawText(g, _device.FriendlyName, _theme.FontTitle, new Rectangle(left, P(12), width, P(26)), _theme.TextPrimary, flags);
@@ -560,17 +567,19 @@ public sealed class DeviceCardControl : Panel
             _ when _device.GpuClass == GpuClass.Integrated => L("Встроенная", "Integrated"),
             _ => _device.XhciDetails?.Origin.ToString() ?? string.Empty
         };
-        string subtitle = FormatCategoryShort(_device.Category);
-        if (!string.IsNullOrEmpty(kind)) subtitle += "    /    " + kind;
+        string category = FormatCategoryShort(_device.Category);
+        int categoryW = Math.Min(width, TextRenderer.MeasureText(category, _theme.FontBadge).Width);
+        TextRenderer.DrawText(g, category, _theme.FontBadge, new Rectangle(left, P(38), categoryW, P(20)), color, flags);
+        string subtitle = string.IsNullOrEmpty(kind) ? string.Empty : "    /    " + kind;
         if (_device.MsiCapability != MsiCapability.None)
             subtitle += "    /    " + L("Поддержка ", "Supports ") + (_device.MsiCapability == MsiCapability.MsiX ? "MSI-X" : "MSI");
-        TextRenderer.DrawText(g, subtitle, _theme.FontSmall, new Rectangle(left, P(38), width, P(20)), _theme.TextMuted, flags);
+        TextRenderer.DrawText(g, subtitle, _theme.FontSmall, new Rectangle(left + categoryW, P(38), width - categoryW, P(20)), _theme.TextMuted, flags);
 
         int swLabelX = _settingsWellRect.X + P(16);
         DrawSettingLabel(g, "MSI", swLabelX, _tglMsi);
         DrawSettingLabel(g, L("Лимит MSI", "MSI limit"), swLabelX, _cmbMsiLimit);
-        DrawSettingLabel(g, L("Политика", "IRQ policy"), swLabelX, _cmbPolicy);
-        DrawSettingLabel(g, L("Приоритет", "IRQ priority"), swLabelX, _cmbPriority);
+        DrawSettingLabel(g, L("Политика IRQ", "IRQ policy"), swLabelX, _cmbPolicy);
+        DrawSettingLabel(g, L("Приоритет IRQ", "IRQ priority"), swLabelX, _cmbPriority);
 
         // 5. Visual Connected USB Peripherals Deck (Mice, Keyboards, Mics, Audio, Cameras grouped by speed!)
         if (_device.XhciDetails is not null && _usbDeckRect.Width > 0)
@@ -647,7 +656,7 @@ public sealed class DeviceCardControl : Panel
 
     private void DrawSettingLabel(Graphics g, string text, int x, Control target)
     {
-        var r = new Rectangle(x, target.Top, _theme.Px(92), target.Height);
+        var r = new Rectangle(x, target.Top, _theme.Px(108), target.Height);
         TextRenderer.DrawText(g, text, _theme.FontBody, r, _theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
@@ -709,15 +718,5 @@ public sealed class DeviceCardControl : Panel
         UsbNegotiatedSpeed.FullSpeed12Mbps => "USB 1.1 • 12M",
         UsbNegotiatedSpeed.LowSpeed => "USB 1.0 • 1.5M",
         _ => "USB"
-    };
-
-    private Color GetCategoryAccentColor() => _device.Category switch
-    {
-        DeviceCategory.Gpu => _theme.TierECore,
-        DeviceCategory.UsbXhci => _theme.AccentSecondary,
-        DeviceCategory.Network => _theme.AccentPrimary,
-        DeviceCategory.Audio => _theme.TierLpECore,
-        DeviceCategory.Storage => _theme.TextSecondary,
-        _ => _theme.BorderSubtle
     };
 }

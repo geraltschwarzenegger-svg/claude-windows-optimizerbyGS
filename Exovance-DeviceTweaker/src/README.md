@@ -1,4 +1,4 @@
-# Exovance Device Tweaker 3.0 (.NET 10 x64 Native)
+# Exovance Device Tweaker 3.0.1 (.NET 10 x64)
 
 Чистая C# (`.NET 10 LTS`, `win-x64`) реализация следующего поколения **Exovance Device Tweaker** в папке `Exovance-DeviceTweaker/src/`.
 
@@ -26,4 +26,4 @@ dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj `
 
 ## Готовый EXE (GitHub Release)
 
-Скачать автономный однофайловый EXE: [Exovance-DeviceTweaker.exe (v3.0.0)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe)
+Скачать [Exovance-DeviceTweaker.exe (v3.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe)

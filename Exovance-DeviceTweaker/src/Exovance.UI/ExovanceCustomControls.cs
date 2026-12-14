@@ -22,6 +22,8 @@ public sealed class ExovanceButton : Control
     private bool _hovered;
     private bool _pressed;
     private bool _isActiveChip;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Color? ChipAccent { get; init; }
     private ExovanceButtonVariant _variant;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -82,7 +84,7 @@ public sealed class ExovanceButton : Control
         g.Clear(parentBg);
 
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-        int radius = _theme.Px(6);
+        int radius = _variant == ExovanceButtonVariant.FilterChip ? rect.Height / 2 : _theme.Px(7);
 
         Color fill;
         Color border;
@@ -96,15 +98,17 @@ public sealed class ExovanceButton : Control
         }
         else if (_variant == ExovanceButtonVariant.FilterChip)
         {
-            fill = _isActiveChip ? _theme.BgSelected : _hovered ? _theme.BgCardHover : parentBg;
-            border = Color.Transparent;
-            fg = _isActiveChip ? _theme.AccentPrimary : _hovered ? _theme.TextPrimary : _theme.TextSecondary;
+            var accent = ChipAccent ?? _theme.BorderAccent;
+            fill = _isActiveChip ? (ChipAccent.HasValue ? Color.FromArgb(35, accent) : _theme.AccentFill)
+                : _hovered ? _theme.BgCardHover : _theme.BgCard;
+            border = _isActiveChip || _hovered ? accent : _theme.BorderSubtle;
+            fg = _isActiveChip && ChipAccent is null ? _theme.AccentOnPrimaryText : ChipAccent ?? _theme.TextPrimary;
         }
         else if (_variant == ExovanceButtonVariant.PrimaryAccent)
         {
             fill = _pressed
                 ? _theme.AccentPrimaryDim
-                : _hovered ? _theme.BorderAccent : _theme.AccentPrimary;
+                : _hovered ? _theme.AccentFillHover : _theme.AccentFill;
             border = _theme.BorderAccent;
             fg = _theme.AccentOnPrimaryText;
         }
@@ -169,6 +173,8 @@ public sealed class ExovanceToggle : Control
     private bool _hovered;
     private string _onText = "Enabled";
     private string _offText = "Disabled";
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal string UnavailableText { get; set; } = "Unavailable";
 
     public event EventHandler? CheckedChanged;
 
@@ -226,7 +232,7 @@ public sealed class ExovanceToggle : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? _theme.BgInset);
+        g.Clear(Parent is DeviceCardControl ? _theme.BgInset : Parent?.BackColor ?? _theme.BgInset);
 
         int trackW = _theme.Px(38);
         int trackH = _theme.Px(20);
@@ -236,14 +242,14 @@ public sealed class ExovanceToggle : Control
         Color trackFill = !Enabled
             ? _theme.BgControl
             : _checked
-                ? (_hovered ? _theme.BorderAccent : _theme.AccentPrimary)
+                ? (_hovered ? _theme.AccentFillHover : _theme.AccentFill)
                 : (_hovered ? _theme.BgControlHover : Color.FromArgb(30, 34, 52));
 
         Color trackBorder = !Enabled
             ? _theme.BorderInset
             : Focused
                 ? _theme.AccentPrimary
-                : (_checked ? _theme.AccentPrimary : _theme.BorderHover);
+                : (_checked ? _theme.BorderAccent : _theme.BorderHover);
 
         DpiTheme.FillAndDrawRounded(g, trackRect, trackH / 2, trackFill, trackBorder, Math.Max(1f, _theme.Scale));
 
@@ -264,7 +270,7 @@ public sealed class ExovanceToggle : Control
             g.SmoothingMode = prev;
         }
 
-        string status = !Enabled ? "Unavailable" : (_checked ? _onText : _offText);
+        string status = !Enabled ? UnavailableText : (_checked ? _onText : _offText);
         var textRect = new Rectangle(trackRect.Right + _theme.Px(8), 0, Math.Max(10, Width - trackRect.Right - _theme.Px(8)), Height);
         Color fg = !Enabled ? _theme.TextMuted : (_checked ? _theme.AccentPrimary : _theme.TextSecondary);
         TextRenderer.DrawText(
@@ -380,7 +386,7 @@ public sealed class ExovanceDropdown : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? _theme.BgInset);
+        g.Clear(Parent is DeviceCardControl ? _theme.BgInset : Parent?.BackColor ?? _theme.BgInset);
 
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
         Color fill = !Enabled
@@ -700,11 +706,14 @@ public sealed class ExovanceTabStrip : Control
             bool active = i == _selectedIndex;
             bool hover = i == _hoverIndex;
             var fg = active ? _theme.AccentPrimary : hover ? _theme.TextPrimary : _theme.TextSecondary;
-            if (hover || (active && Focused))
+            if (hover && !active)
                 g.FillRectangle(_theme.BrushBgCellHover, Rectangle.Inflate(rect, 0, -_theme.Px(2)));
             if (active)
-                g.FillRectangle(_theme.BrushAccent, rect.X + _theme.Px(6), Height - _theme.Px(3),
-                    Math.Max(1, rect.Width - _theme.Px(12)), _theme.Px(3));
+            {
+                var selected = Rectangle.Inflate(rect, -_theme.Px(2), -_theme.Px(5));
+                DpiTheme.FillAndDrawRounded(g, selected, _theme.Px(8), _theme.BgSelected,
+                    Focused ? _theme.AccentPrimary : _theme.BorderAccent, Math.Max(1f, _theme.Scale));
+            }
             if (rect.Width >= TextRenderer.MeasureText(title, _theme.FontBodyBold).Width + _theme.Px(30))
             {
                 Symbols.Draw(g, (Symbol)i, new Rectangle(rect.X + _theme.Px(11), rect.Y + (Height - _theme.Px(18)) / 2, _theme.Px(18), _theme.Px(18)), fg);
@@ -934,7 +943,7 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
                 ? _theme.BgSelectedStrong
                 : hov
                     ? _theme.BgControlHover
-                    : (i % 2 == 0 ? _theme.BgInset : Color.FromArgb(14, 21, 33));
+                    : (i % 2 == 0 ? _theme.BgInset : _theme.BgSurface);
 
             var rowRect = new Rectangle(1, ry, usableW - 2, rowH);
             using (var bg = new SolidBrush(rowBg))
