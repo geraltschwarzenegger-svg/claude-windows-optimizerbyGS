@@ -4,7 +4,7 @@
 
 ## Быстрый старт (только один EXE)
 
-Скачай **один файл** [`Exovance-DeviceTweaker.exe`](./Exovance-DeviceTweaker.exe) и запусти его на своём ПК.
+Скачай **один файл** [**Exovance-DeviceTweaker.exe** (прямая загрузка v3.0.0)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe) · [SHA-256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.0/Exovance-DeviceTweaker.exe.sha256) · [Страница релиза](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-devicetweaker-v3.0.0) и запусти его на своём ПК.
 
 - **Всё уже вшито внутрь одного `.exe`**: все движки (`Core`, `Windows`, `Diagnostics`, `Optimization`, `Recovery`, `UI`) и автономный рантайм `.NET 10` — **устанавливать `.NET 10` на игровой ПК не нужно**, никакие `.dll` или `.pdb` рядом не требуются.
 - **100% Pure User-Mode**: без KDU, без BYOVD, без неподписанных kernel-драйверов (полная совместимость с HVCI / Core Isolation и античитами).

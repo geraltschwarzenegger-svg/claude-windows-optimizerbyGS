@@ -1,0 +1,3 @@
+# Compiled binaries are distributed via GitHub Releases, not tracked in Git history.
+*.exe
+*.pdb
