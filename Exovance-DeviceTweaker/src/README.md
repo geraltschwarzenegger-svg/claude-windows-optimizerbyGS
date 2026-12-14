@@ -1,15 +1,12 @@
-# Exovance Device Tweaker 3.0.1 (.NET 10 x64)
+# Exovance Device Tweaker 0.0.1 (.NET 10 x64)
 
-Чистая C# (`.NET 10 LTS`, `win-x64`) реализация следующего поколения **Exovance Device Tweaker** в папке `Exovance-DeviceTweaker/src/`.
+Исходники автономного приложения для Windows. [Описание, снимки экрана и журнал изменений](../README.md).
 
-- **100% Pure User-Mode**: без KDU, без BYOVD, без неподписанных/уязвимых kernel-драйверов.
-- **Native PerMonitorV2 DPI**: `HighDpiMode.PerMonitorV2` + централизованный `DpiTheme` кэш + кастомная 1-HWND сетка ядер (`CpuAffinityGridControl`) с полной поддержкой клавиатуры и UIA (`AccessibleObject`).
-- **4 флагманских движка**:
-  1. `CPU Topology Engine` (`GetSystemCpuSetInformation` + `GetLogicalProcessorInformationEx`, P/Ring-E/LP-E, AMD Multi-CCD/V-Cache, именованный CPPC XML, Multi-Group).
-  2. `Deep xHCI & USB Mapping Engine` (`(VID, DID, BDF)` классификация без коллизий, `IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2` для детекции даунгрейда скорости, аудит конкуренции/перегрузки xHCI, поиск свободных CPU-Direct контроллеров, честная user-mode граница для IMOD).
-  3. `Raw Input Worker` (фоновый поток, пакетное чтение `GetRawInputBuffer`, честные интервалы на 2K–8K Hz, привязка `hDevice → HID → xHCI`).
-  4. `Driver Awareness Engine` (PE-анализ импортов `.sys` для распознавания NetAdapterCx включая мод-драйверы Realtek, чтение живого CIM `MSFT_NetAdapterRssSettingData (Source=2)`, изоляция WireGuard/VPN).
-- **Единый планировщик (`Standard` / `Compact` / `Custom`) + `PlanDiff` + Транзакционный откат (`TransactionalApplier`)**.
+- `Exovance.UI` — интерфейс WinForms с PerMonitorV2, выбором языка и темы.
+- `Exovance.Diagnostics` — топология CPU и USB, Raw Input, анализ сетевых драйверов и экспорт отчётов.
+- `Exovance.Core` и `Exovance.Windows` — модели данных, проверка параметров и вызовы Windows API.
+- `Exovance.Optimization` и `Exovance.Recovery` — планы изменений, резервные копии, проверка записи и откат.
+- `Exovance.Tests` — автоматические тесты. Для их запуска нужен .NET 10 SDK под Windows.
 
 ## Сборка и тесты
 
@@ -26,4 +23,4 @@ dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj `
 
 ## Готовый EXE (GitHub Release)
 
-Скачать [Exovance-DeviceTweaker.exe (v3.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe)
+Скачать [Exovance-DeviceTweaker.exe (v0.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.1/Exovance-DeviceTweaker.exe)

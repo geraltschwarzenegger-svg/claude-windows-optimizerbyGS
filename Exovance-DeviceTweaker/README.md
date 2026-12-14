@@ -8,16 +8,21 @@
 
 ## Сборка и релиз
 
-[**Exovance-DeviceTweaker.exe** (прямая загрузка v3.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe) · [SHA-256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v3.0.1/Exovance-DeviceTweaker.exe.sha256) · [Страница релиза](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-devicetweaker-v3.0.1)
+[**Exovance-DeviceTweaker.exe** (прямая загрузка v0.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.1/Exovance-DeviceTweaker.exe) · [SHA-256](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.1/Exovance-DeviceTweaker.exe.sha256) · [Страница релиза](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-devicetweaker-v0.0.1)
 
-Для запуска нужен только EXE. Распаковывать исходники или устанавливать .NET отдельно не требуется. Номер версии виден в заголовке окна. Если там указано 3.0, закрой старую копию и запусти скачанный файл 3.0.1.
+**0.0.1 — новая нумерация отдельного EXE после 3.0.1.** Достаточно закрыть старое приложение и запустить скачанный файл. В заголовке окна должна появиться версия 0.0.1. Устанавливать .NET, сбрасывать параметры или повторно применять настройки для обновления не требуется.
 
-### Что изменилось в 3.0.1
+### Что исправлено в 0.0.1
 
-- Вернулась тёмно-фиолетовая тема. У видеокарты синий акцент, у USB жёлтый, у сети голубой, у звука розовый, у накопителей оранжевый. Фиолетовым выделены выбранные CPU.
-- Поддержка MSI и MSI-X считывается из свойств PCI-устройства. Если WMI недоступен, приложение пытается найти физические сетевые адаптеры через Plug and Play.
-- Исправлены подписи профилей RSS, обработка событий Raw Input и сохранение нестандартных лимитов MSI при изменении других параметров.
-- Программа повторно проверяет исходные значения перед записью. Если при откате значение уже изменено извне, программа пропускает его и сообщает об этом.
+- При смене темы или масштаба строка поиска получает действующий шрифт. Это устраняет ошибку `Parameter is not valid` при отрисовке подсказки.
+- В списке IRQ галочка остаётся у выбранного значения. Подсветка показывает, на какой пункт наведён курсор. В EXE, заголовок и окно предпросмотра встроена иконка Exovance.
+- Редактор показывает RSS Balanced (6) и не подменяет его профилем Closest (1). Для ручных границ CPU требуется профиль 1–5.
+- Отчёт теперь включает видеокарту, сведения о назначении IRQ и отдельные данные RSS из реестра и от драйвера. Если Windows не сообщила номер USB-порта, в отчёте указано `Unknown`.
+- Сканер учитывает упоминание NetAdapterCx в описании файла драйвера. Если USB-устройство предоставляет и вход, и выход звука, они отображаются вместе.
+
+![Галочка у выбранных CPU при наведении на политику по умолчанию](docs/irq-policy.png)
+
+Названия и ограничения сверены с документацией Microsoft по [IRQ_DEVICE_POLICY](https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/ne-wdm-_irq_device_policy) и [профилям RSS](https://learn.microsoft.com/windows-hardware/drivers/network/standardized-inf-keywords-for-rss).
 
 Приложение работает в пользовательском режиме и не устанавливает драйвер ядра. Для просмотра можно запустить его без прав администратора. Некоторые данные Windows могут быть недоступны. Для записи нужны права администратора.
 
