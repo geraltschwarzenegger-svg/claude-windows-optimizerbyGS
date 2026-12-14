@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Exovance.Tests</RootNamespace>
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Exovance.Core\Exovance.Core.csproj" />
+    <ProjectReference Include="..\Exovance.Windows\Exovance.Windows.csproj" />
+    <ProjectReference Include="..\Exovance.Diagnostics\Exovance.Diagnostics.csproj" />
+    <ProjectReference Include="..\Exovance.Optimization\Exovance.Optimization.csproj" />
+    <ProjectReference Include="..\Exovance.Recovery\Exovance.Recovery.csproj" />
+    <ProjectReference Include="..\Exovance.UI\Exovance.UI.csproj" />
+  </ItemGroup>
+</Project>

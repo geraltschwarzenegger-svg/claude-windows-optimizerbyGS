@@ -1,0 +1,139 @@
+using System.Globalization;
+using Exovance.Core;
+
+namespace Exovance.Optimization;
+
+public enum RssEditMode
+{
+    KeepCurrent,
+    EnabledCustom,
+    Disabled
+}
+
+public sealed record ManualRssEdit(
+    RssEditMode Mode,
+    int? Profile,
+    int? BaseProcessor,
+    int? MaxProcessor,
+    int? NumQueues,
+    int? MaxProcessors);
+
+public static class RssPlanBuilder
+{
+    public static (IReadOnlyList<PlanIntent> Intents, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings)
+        BuildRssIntents(
+            PciDeviceSnapshot device,
+            ManualRssEdit edit,
+            int group0LogicalCpuCount,
+            bool isHybridCpu)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(edit);
+
+        var intents = new List<PlanIntent>();
+        var errors = new List<string>();
+        var warnings = new List<string>();
+
+        if (edit.Mode == RssEditMode.KeepCurrent)
+        {
+            return (intents, errors, warnings);
+        }
+
+        if (device.NetworkDetails is null)
+        {
+            errors.Add($"{device.FriendlyName}: Device has no network adapter metadata for RSS.");
+            return (intents, errors, warnings);
+        }
+
+        var nic = device.NetworkDetails;
+        if (nic.IsVirtual)
+        {
+            errors.Add($"{device.FriendlyName}: Virtual network adapters do not support RSS modifications.");
+            return (intents, errors, warnings);
+        }
+
+        if (string.IsNullOrWhiteSpace(nic.ClassRegistryPath))
+        {
+            errors.Add($"{device.FriendlyName}: Network adapter Control\\Class registry path could not be resolved.");
+            return (intents, errors, warnings);
+        }
+
+        string classKey = nic.ClassRegistryPath;
+        if (edit.Mode == RssEditMode.Disabled)
+        {
+            string disableReason = $"Disable RSS (*RSS=0) on {device.FriendlyName}.";
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*RSS", OperationKind.NetworkRssValue),
+                StateValue.Text("0"),
+                disableReason));
+            return (intents, errors, warnings);
+        }
+
+        // EnabledCustom validation
+        int baseProc = edit.BaseProcessor ?? 0;
+        int maxProc = edit.MaxProcessor ?? baseProc;
+        var validation = SafetyValidators.ValidateRssConfiguration(
+            baseProc,
+            maxProc,
+            edit.NumQueues,
+            edit.MaxProcessors,
+            group0LogicalCpuCount,
+            edit.Profile,
+            isHybridCpu);
+
+        if (!validation.IsValid)
+        {
+            errors.Add($"{device.FriendlyName}: {validation.ErrorMessage}");
+            return (intents, errors, warnings);
+        }
+
+        if (!string.IsNullOrWhiteSpace(validation.WarningMessage))
+        {
+            warnings.Add($"{device.FriendlyName}: {validation.WarningMessage}");
+        }
+
+        string reason = $"Configure RSS on {device.FriendlyName} (Base={baseProc}, Max={maxProc}, Queues={edit.NumQueues?.ToString(CultureInfo.InvariantCulture) ?? "Default"}, Profile={edit.Profile?.ToString(CultureInfo.InvariantCulture) ?? "Default"}).";
+
+        // Windows NDIS / NetAdapterCx INF keywords under Control\Class\{4d36e972-...}\NNNN are REG_SZ strings!
+        intents.Add(new PlanIntent(
+            new SettingTarget(device.InstanceId, classKey, "*RSS", OperationKind.NetworkRssValue),
+            StateValue.Text("1"),
+            reason));
+
+        if (edit.Profile.HasValue)
+        {
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*RSSProfile", OperationKind.NetworkRssValue),
+                StateValue.Text(edit.Profile.Value.ToString(CultureInfo.InvariantCulture)),
+                reason));
+        }
+
+        intents.Add(new PlanIntent(
+            new SettingTarget(device.InstanceId, classKey, "*RssBaseProcNumber", OperationKind.NetworkRssValue),
+            StateValue.Text(baseProc.ToString(CultureInfo.InvariantCulture)),
+            reason));
+
+        intents.Add(new PlanIntent(
+            new SettingTarget(device.InstanceId, classKey, "*RssMaxProcNumber", OperationKind.NetworkRssValue),
+            StateValue.Text(maxProc.ToString(CultureInfo.InvariantCulture)),
+            reason));
+
+        if (edit.NumQueues.HasValue)
+        {
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*NumRssQueues", OperationKind.NetworkRssValue),
+                StateValue.Text(edit.NumQueues.Value.ToString(CultureInfo.InvariantCulture)),
+                reason));
+        }
+
+        if (edit.MaxProcessors.HasValue)
+        {
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*MaxRssProcessors", OperationKind.NetworkRssValue),
+                StateValue.Text(edit.MaxProcessors.Value.ToString(CultureInfo.InvariantCulture)),
+                reason));
+        }
+
+        return (intents, errors, warnings);
+    }
+}

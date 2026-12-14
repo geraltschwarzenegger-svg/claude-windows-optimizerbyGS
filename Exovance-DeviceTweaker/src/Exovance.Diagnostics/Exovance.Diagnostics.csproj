@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Exovance.Diagnostics</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Diagnostics.EventLog" Version="10.0.0" />
+    <PackageReference Include="System.Management" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Exovance.Core\Exovance.Core.csproj" />
+    <ProjectReference Include="..\Exovance.Windows\Exovance.Windows.csproj" />
+  </ItemGroup>
+</Project>

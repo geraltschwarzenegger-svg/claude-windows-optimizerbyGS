@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>Exovance-DeviceTweaker</AssemblyName>
+    <RootNamespace>Exovance.UI</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Exovance.Core\Exovance.Core.csproj" />
+    <ProjectReference Include="..\Exovance.Windows\Exovance.Windows.csproj" />
+    <ProjectReference Include="..\Exovance.Diagnostics\Exovance.Diagnostics.csproj" />
+    <ProjectReference Include="..\Exovance.Optimization\Exovance.Optimization.csproj" />
+    <ProjectReference Include="..\Exovance.Recovery\Exovance.Recovery.csproj" />
+  </ItemGroup>
+</Project>

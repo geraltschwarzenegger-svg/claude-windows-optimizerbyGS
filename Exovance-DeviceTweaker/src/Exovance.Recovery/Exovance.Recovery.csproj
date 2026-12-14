@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Exovance.Recovery</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Exovance.Core\Exovance.Core.csproj" />
+    <ProjectReference Include="..\Exovance.Windows\Exovance.Windows.csproj" />
+  </ItemGroup>
+</Project>
