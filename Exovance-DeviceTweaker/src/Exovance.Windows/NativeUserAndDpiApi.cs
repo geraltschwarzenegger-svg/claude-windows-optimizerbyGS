@@ -110,22 +110,21 @@ public static partial class NativeUserAndDpiApi
         }
     }
 
-    public static bool PumpPendingMessages(nint hwnd)
+    public static void PumpPendingMessages(nint hwnd)
     {
-        bool sawInput = false;
-        while (PeekMessageW(out var msg, hwnd, 0, 0, PmRemove))
+        // GetRawInputBuffer consumes WM_INPUT itself. PM_REMOVE over the whole
+        // message range would discard the queued mouse events before that read.
+        DispatchRange(hwnd, 0, WmInput - 1);
+        DispatchRange(hwnd, WmInput + 1, 0xFFFF);
+
+        static void DispatchRange(nint hwnd, uint first, uint last)
         {
-            if (msg.Message == WmInput)
-            {
-                sawInput = true;
-            }
-            else
+            while (PeekMessageW(out var msg, hwnd, first, last, PmRemove))
             {
                 TranslateMessage(ref msg);
                 DispatchMessageW(ref msg);
             }
         }
-        return sawInput;
     }
 
     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4

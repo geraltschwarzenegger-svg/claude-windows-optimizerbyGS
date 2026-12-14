@@ -32,13 +32,7 @@ public static class RawInputDeviceBinder
             }
         }
 
-        // Fallback: check if any PCI ancestor is an xHCI node even if not in pre-cached set
-        var pciAncestor = chain.FirstOrDefault(a => a.StartsWith("PCI\\VEN_", StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(pciAncestor))
-        {
-            return (pnpId, pciAncestor.ToUpperInvariant(), true);
-        }
-
+        // A generic PCI ancestor may be a bridge or another non-xHCI device.
         return (pnpId, null, false);
     }
 }
@@ -69,6 +63,7 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
     private volatile bool _disposed;
 
     public event Action<RawInputSnapshot>? SnapshotUpdated;
+    public event Action<string>? MonitorFailed;
     public bool IsRunning => _running;
 
     public RawInputMonitorWorker(IEnumerable<XhciControllerSnapshot>? controllers = null)
@@ -95,11 +90,12 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_lifecycleLock)
         {
-            if (_running)
+            if (_running || _workerThread?.IsAlive == true)
             {
                 return;
             }
 
+            _devices.Clear();
             _running = true;
             _workerThread = new Thread(WorkerLoop)
             {
@@ -121,8 +117,10 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
             }
 
             _running = false;
-            _workerThread?.Join(TimeSpan.FromMilliseconds(500));
-            _workerThread = null;
+            if (_workerThread?.Join(TimeSpan.FromMilliseconds(500)) == true)
+            {
+                _workerThread = null;
+            }
         }
     }
 
@@ -163,26 +161,23 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
 
     private void WorkerLoop()
     {
-        // Create dedicated background HWND_MESSAGE sink and register RIDEV_INPUTSINK for live mouse Raw Input.
-        nint sinkHwnd = NativeUserAndDpiApi.CreateMessageOnlyWindow("ExovanceRawInputSink");
-        bool registered = sinkHwnd != nint.Zero && NativeUserAndDpiApi.RegisterMouseInputSink(sinkHwnd, remove: false);
-
+        nint sinkHwnd = 0;
+        bool registered = false;
+        string? failure = null;
         try
         {
+            sinkHwnd = NativeUserAndDpiApi.CreateMessageOnlyWindow("ExovanceRawInputSink");
+            registered = sinkHwnd != 0 && NativeUserAndDpiApi.RegisterMouseInputSink(sinkHwnd);
+            if (!registered) throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
             var lastPublish = DateTimeOffset.UtcNow;
 
             while (_running)
             {
-                if (sinkHwnd != nint.Zero)
-                {
-                    NativeUserAndDpiApi.PumpPendingMessages(sinkHwnd);
-                }
+                NativeUserAndDpiApi.PumpPendingMessages(sinkHwnd);
+                uint count = NativeUserAndDpiApi.ReadRawInputBuffer(_rawBuffer, out uint bytesWritten);
+                if (count == uint.MaxValue) throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
 
-                uint count = registered
-                    ? NativeUserAndDpiApi.ReadRawInputBuffer(_rawBuffer, out uint bytesWritten)
-                    : DrainUnregistered(out bytesWritten);
-
-                if (count > 0 && count != uint.MaxValue && bytesWritten > 0)
+                if (count > 0 && bytesWritten > 0)
                 {
                     double nowSec = NativeUserAndDpiApi.GetPerformanceCounter() * _qpcInvFreq;
                     ProcessRawBuffer(nowSec, count, bytesWritten);
@@ -200,6 +195,10 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
                 }
             }
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            failure = ex.Message;
+        }
         finally
         {
             if (registered)
@@ -208,13 +207,9 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
             }
 
             NativeUserAndDpiApi.DestroyMessageOnlyWindow(sinkHwnd);
+            _running = false;
         }
-    }
-
-    private static uint DrainUnregistered(out uint bytesWritten)
-    {
-        bytesWritten = 0;
-        return 0;
+        if (failure is not null) MonitorFailed?.Invoke(failure);
     }
 
     private void ProcessRawBuffer(double batchTimestampSec, uint count, uint bytesWritten)
@@ -233,7 +228,7 @@ public sealed class RawInputMonitorWorker : IRawInputMonitor
             }
 
             if (header.Type == NativeUserAndDpiApi.RimTypeMouse &&
-                offset + headerSize + Marshal.SizeOf<RawMouse>() <= bytesWritten)
+                header.Size >= headerSize + Marshal.SizeOf<RawMouse>())
             {
                 var mouse = MemoryMarshal.Read<RawMouse>(_rawBuffer.AsSpan(offset + headerSize, Marshal.SizeOf<RawMouse>()));
                 bool hasMotionOrClick = mouse.LastX != 0 || mouse.LastY != 0 || mouse.ButtonFlags != 0;

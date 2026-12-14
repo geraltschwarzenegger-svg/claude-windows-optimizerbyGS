@@ -30,7 +30,11 @@ public static class BackupSnapshotSerializer
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
 
     public static BackupSnapshotDocument Capture(
@@ -48,7 +52,7 @@ public static class BackupSnapshotSerializer
             var val = store.Read(target);
             if (val.Kind == StateValueKind.Unknown)
             {
-                continue;
+                throw new InvalidDataException($"Incomplete backup: {target.CanonicalId} could not be read. {val.UnknownReason}");
             }
 
             items.Add(new BackupEntryDto(
@@ -84,12 +88,35 @@ public static class BackupSnapshotSerializer
         var doc = JsonSerializer.Deserialize<BackupSnapshotDocument>(json, JsonOptions)
                   ?? throw new InvalidDataException("Backup JSON deserialized to null.");
 
-        if (!string.Equals(doc.SchemaVersion, CurrentSchemaVersion, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException($"Unsupported backup schema '{doc.SchemaVersion}'. Expected '{CurrentSchemaVersion}'.");
-        }
-
+        ValidateHeader(doc);
         return doc;
+    }
+
+    private static void ValidateHeader(BackupSnapshotDocument doc)
+    {
+        if (!string.Equals(doc.SchemaVersion, CurrentSchemaVersion, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(doc.SnapshotId, "N", out _) ||
+            string.IsNullOrWhiteSpace(doc.Label) || doc.Entries is null)
+            throw new InvalidDataException("Invalid backup schema, snapshot ID, label or entries.");
+    }
+
+    private static StateValue ReadValue(BackupEntryDto dto)
+    {
+        int fields = (dto.DwordValue.HasValue ? 1 : 0) + (dto.QwordValue.HasValue ? 1 : 0) +
+                     (dto.BinaryBase64 is null ? 0 : 1) + (dto.StringValue is null ? 0 : 1);
+        if (fields <= 1)
+        {
+            switch (dto.ValueKind)
+            {
+                case StateValueKind.Absent when fields == 0: return StateValue.Absent();
+                case StateValueKind.Dword when dto.DwordValue is uint dw: return StateValue.Dword(dw);
+                case StateValueKind.Qword when dto.QwordValue is ulong qw: return StateValue.Qword(qw);
+                case StateValueKind.Text when dto.StringValue is string str: return StateValue.Text(str);
+                case StateValueKind.Binary when dto.BinaryBase64 is string encoded:
+                    return StateValue.Binary(Convert.FromBase64String(encoded));
+            }
+        }
+        throw new InvalidDataException($"Missing or inconsistent {dto.ValueKind} payload for '{dto.ValueName}'.");
     }
 
     public static ExecutionPlan BuildRestorePlan(
@@ -99,11 +126,17 @@ public static class BackupSnapshotSerializer
         ArgumentNullException.ThrowIfNull(backup);
         ArgumentNullException.ThrowIfNull(liveStore);
 
+        ValidateHeader(backup);
         var currentMap = new Dictionary<string, StateValue>(StringComparer.Ordinal);
         var intents = new List<PlanIntent>(backup.Entries.Count);
 
         foreach (var dto in backup.Entries)
         {
+            if (dto is null || string.IsNullOrWhiteSpace(dto.DeviceInstanceId) ||
+                string.IsNullOrWhiteSpace(dto.KeyPath) || string.IsNullOrWhiteSpace(dto.ValueName) ||
+                !Enum.IsDefined(dto.OperationKind) || dto.GroupNumber != 0)
+                throw new InvalidDataException("Invalid backup entry or unsupported processor group.");
+
             var target = new SettingTarget(
                 dto.DeviceInstanceId,
                 dto.KeyPath,
@@ -111,26 +144,35 @@ public static class BackupSnapshotSerializer
                 dto.OperationKind,
                 dto.GroupNumber);
 
-            currentMap[target.CanonicalId] = liveStore.Read(target);
+            if (currentMap.ContainsKey(target.CanonicalId))
+                throw new InvalidDataException($"Duplicate backup target '{target.CanonicalId}'.");
 
-            var desired = dto.ValueKind switch
-            {
-                StateValueKind.Absent => StateValue.Absent(),
-                StateValueKind.Dword => StateValue.Dword(dto.DwordValue ?? 0),
-                StateValueKind.Qword => StateValue.Qword(dto.QwordValue ?? 0),
-                StateValueKind.Binary => StateValue.Binary(
-                    string.IsNullOrEmpty(dto.BinaryBase64) ? Array.Empty<byte>() : Convert.FromBase64String(dto.BinaryBase64)),
-                StateValueKind.Text => StateValue.Text(dto.StringValue ?? string.Empty),
-                _ => throw new InvalidDataException($"Backup entry '{target.CanonicalId}' contains invalid kind '{dto.ValueKind}'.")
-            };
+            var desired = ReadValue(dto);
+            if (liveStore is WindowsLiveStateStore && !WindowsLiveStateStore.SupportsValue(target, desired))
+                throw new InvalidDataException($"Unsupported payload for '{target.CanonicalId}'.");
+            var current = liveStore.Read(target);
+            if (current.Kind == StateValueKind.Unknown)
+                throw new InvalidDataException($"Cannot restore '{target.CanonicalId}': {current.UnknownReason}");
+            currentMap.Add(target.CanonicalId, current);
 
             intents.Add(new PlanIntent(target, desired, $"Restore from backup '{backup.Label}' ({backup.SnapshotId[..8]})."));
         }
 
-        return PlanDiffEngine.Compute(
+        var plan = PlanDiffEngine.Compute(
             Guid.NewGuid().ToString("N"),
             $"Restore: {backup.Label}",
             currentMap,
             intents);
+
+        // Equal 32- and 64-bit masks are interchangeable for planning only.
+        // Restore the original REG_BINARY length, even when the numeric mask matches.
+        return plan with
+        {
+            Entries = plan.Entries.Select(e =>
+                e.Kind == PlanChangeKind.NoChange && e.Current.Kind == StateValueKind.Binary &&
+                e.Current.BinaryValue?.Length != e.Proposed.BinaryValue?.Length
+                    ? e with { Kind = PlanChangeKind.Update, Reason = $"{e.Reason} Restore binary length ({e.Current.BinaryValue?.Length} → {e.Proposed.BinaryValue?.Length} bytes)." }
+                    : e).ToArray()
+        };
     }
 }

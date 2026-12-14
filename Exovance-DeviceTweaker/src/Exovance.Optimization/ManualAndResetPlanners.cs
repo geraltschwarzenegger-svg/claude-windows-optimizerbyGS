@@ -1,3 +1,4 @@
+using System.Globalization;
 using Exovance.Core;
 
 namespace Exovance.Optimization;
@@ -37,7 +38,7 @@ public static class ManualEditPlanBuilder
         foreach (var edit in edits)
         {
             var dev = edit.Device;
-            if (dev.NetworkDetails?.IsVirtual == true || dev.GpuClass == GpuClass.Virtual)
+            if (dev.NetworkDetails?.IsVirtual == true || dev.NetworkDetails?.DriverModel == NetworkDriverModel.Virtual || dev.GpuClass == GpuClass.Virtual)
             {
                 errors.Add($"{dev.FriendlyName}: Virtual devices are strictly read-only and cannot be modified.");
                 continue;
@@ -50,7 +51,20 @@ public static class ManualEditPlanBuilder
                 continue;
             }
 
-            if (dev.MsiCapability != MsiCapability.None)
+            if (dev.AffinityGroup != 0 || !Enum.IsDefined(edit.Policy) || !Enum.IsDefined(edit.Priority))
+            {
+                errors.Add($"{dev.FriendlyName}: Unsupported processor group or IRQ policy/priority.");
+                continue;
+            }
+
+            // A card contains a full snapshot, even when only RSS or one IRQ field changed.
+            // Avoid turning an absent driver default into an explicit override.
+            bool msiChanged = edit.EnableMsi != dev.MsiEnabled;
+            bool limitChanged = edit.MsiLimit != dev.MsiLimit;
+            bool policyChanged = edit.Policy != dev.IrqPolicy;
+            bool affinityChanged = policyChanged ||
+                (edit.Policy == IrqPolicy.SpecifiedProcessors && edit.AffinityMask != dev.AffinityMask);
+            if (msiChanged || limitChanged)
             {
                 var msiVal = SafetyValidators.ValidateMsiRequest(
                     edit.EnableMsi,
@@ -69,7 +83,7 @@ public static class ManualEditPlanBuilder
                 }
             }
 
-            if (edit.Policy == IrqPolicy.SpecifiedProcessors)
+            if (affinityChanged && edit.Policy == IrqPolicy.SpecifiedProcessors)
             {
                 var affVal = SafetyValidators.ValidateAffinityMask(
                     edit.AffinityMask ?? 0UL,
@@ -92,35 +106,60 @@ public static class ManualEditPlanBuilder
             var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
             string reason = $"Manual configuration for {dev.FriendlyName}.";
 
-            if (dev.MsiCapability != MsiCapability.None)
+            if (msiChanged)
             {
                 intents.Add(new PlanIntent(
                     new SettingTarget(dev.InstanceId, msiKey, "MSISupported"),
                     StateValue.Dword(edit.EnableMsi ? 1u : 0u),
                     reason));
+            }
 
+            if (limitChanged)
+            {
                 intents.Add(new PlanIntent(
                     new SettingTarget(dev.InstanceId, msiKey, "MessageNumberLimit"),
                     edit.MsiLimit.HasValue ? StateValue.Dword((uint)edit.MsiLimit.Value) : StateValue.Absent(),
                     reason));
             }
 
-            intents.Add(new PlanIntent(
-                new SettingTarget(dev.InstanceId, affKey, "DevicePolicy"),
-                edit.Policy == IrqPolicy.MachineDefault ? StateValue.Absent() : StateValue.Dword((uint)edit.Policy),
-                reason));
+            if (affinityChanged)
+            {
+                var policyTarget = new SettingTarget(dev.InstanceId, affKey, "DevicePolicy");
+                var policy = edit.Policy == IrqPolicy.MachineDefault
+                    ? StateValue.Absent()
+                    : StateValue.Dword((uint)edit.Policy);
 
-            intents.Add(new PlanIntent(
-                new SettingTarget(dev.InstanceId, affKey, "DevicePriority"),
-                edit.Priority == IrqPriority.Undefined ? StateValue.Absent() : StateValue.Dword((uint)edit.Priority),
-                reason));
+                // Mask-only edits still depend on DevicePolicy being SpecifiedProcessors.
+                // Keep it in the diff as a no-op for the stale-snapshot check.
+                if (!policyChanged && (!currentStatesByCanonicalId.TryGetValue(policyTarget.CanonicalId, out var currentPolicy) ||
+                    currentPolicy != policy))
+                {
+                    errors.Add($"{dev.FriendlyName}: IRQ policy changed or could not be read. Refresh devices and try again.");
+                    continue;
+                }
 
-            intents.Add(new PlanIntent(
-                new SettingTarget(dev.InstanceId, affKey, "AssignmentSetOverride"),
-                edit.Policy == IrqPolicy.SpecifiedProcessors && edit.AffinityMask is > 0
-                    ? StateValue.FromAffinityMask(edit.AffinityMask.Value)
-                    : StateValue.Absent(),
-                reason));
+                intents.Add(new PlanIntent(policyTarget, policy, reason));
+            }
+
+            if (edit.Priority != dev.IrqPriority)
+            {
+                intents.Add(new PlanIntent(
+                    new SettingTarget(dev.InstanceId, affKey, "DevicePriority"),
+                    edit.Priority == IrqPriority.Undefined ? StateValue.Absent() : StateValue.Dword((uint)edit.Priority),
+                    reason));
+            }
+
+            if (affinityChanged)
+            {
+                var target = new SettingTarget(dev.InstanceId, affKey, "AssignmentSetOverride");
+                currentStatesByCanonicalId.TryGetValue(target.CanonicalId, out var existing);
+                intents.Add(new PlanIntent(
+                    target,
+                    edit.Policy == IrqPolicy.SpecifiedProcessors && edit.AffinityMask is > 0
+                        ? StateValue.FromAffinityMask(edit.AffinityMask.Value, existing)
+                        : StateValue.Absent(),
+                    reason));
+            }
 
             if (edit.RssEdit is not null && edit.RssEdit.Mode != RssEditMode.KeepCurrent)
             {
@@ -128,7 +167,20 @@ public static class ManualEditPlanBuilder
                     dev, edit.RssEdit, group0LogicalCpuCount, isHybridCpu);
                 errors.AddRange(rssErrors);
                 warnings.AddRange(rssWarnings);
-                intents.AddRange(rssIntents);
+                foreach (var intent in rssIntents)
+                {
+                    // Preserve the driver's existing registry representation for RSS.
+                    if (currentStatesByCanonicalId.TryGetValue(intent.Target.CanonicalId, out var current) &&
+                        current.Kind == StateValueKind.Dword &&
+                        uint.TryParse(intent.DesiredValue.StringValue, NumberStyles.None, CultureInfo.InvariantCulture, out uint raw))
+                    {
+                        intents.Add(intent with { DesiredValue = StateValue.Dword(raw) });
+                    }
+                    else
+                    {
+                        intents.Add(intent);
+                    }
+                }
             }
         }
 
@@ -156,12 +208,12 @@ public static class ResetToDefaultsPlanner
         var intents = new List<PlanIntent>();
         foreach (var dev in devices)
         {
-            if (dev.NetworkDetails?.IsVirtual == true || dev.GpuClass == GpuClass.Virtual)
+            if (dev.NetworkDetails?.IsVirtual == true || dev.NetworkDetails?.DriverModel == NetworkDriverModel.Virtual || dev.GpuClass == GpuClass.Virtual)
             {
                 continue;
             }
 
-            if (!SafetyValidators.ValidatePciInstanceId(dev.InstanceId).IsValid)
+            if (dev.AffinityGroup != 0 || !SafetyValidators.ValidatePciInstanceId(dev.InstanceId).IsValid)
             {
                 continue;
             }

@@ -102,10 +102,10 @@ public static class NetworkDriverClassifier
     {
         var details = new List<string>();
 
-        if (isHybridCpu && registryRss.Enabled == true && registryRss.Profile != 4)
+        bool hasBounds = registryRss.BaseProcessor.HasValue || registryRss.MaxProcessor.HasValue;
+        if (registryRss.Enabled == true && hasBounds && registryRss.Profile == 6)
         {
-            details.Add(
-                $"Hybrid CPU with *RSSProfile={registryRss.Profile?.ToString(CultureInfo.InvariantCulture) ?? "<Absent>"} (expected 4=ClosestProcessorStatic so Windows 11 NDIS honors Base/Max bounds).");
+            details.Add("*RSSProfile=6 (Balanced) does not support manual processor bounds.");
         }
 
         if (liveCimRss is null)
@@ -143,6 +143,11 @@ public static class NetworkDriverClassifier
             details.Add($"RSS Profile drift: Registry={registryRss.Profile}, Live NDIS={liveCimRss.Profile}.");
         }
 
+        if (details.Count > 0 && isHybridCpu && registryRss.Profile is null && hasBounds)
+        {
+            details.Add("*RSSProfile is not explicit. Verify the effective profile before changing processor bounds.");
+        }
+
         return (details.Count > 0, details);
     }
 }
@@ -161,97 +166,101 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
         var list = new List<NetworkAdapterSnapshot>();
         var liveRssByName = ReadLiveCimRssStates();
 
+        var adapters = new Dictionary<string, (string Name, string Connection, string Guid, string Service)>(
+            StringComparer.OrdinalIgnoreCase);
         try
         {
             using var searcher = new ManagementObjectSearcher(
-                "SELECT PNPDeviceID, Name, NetConnectionID, GUID, ServiceName, PhysicalAdapter FROM Win32_NetworkAdapter WHERE PNPDeviceID IS NOT NULL");
+                "SELECT PNPDeviceID, Name, NetConnectionID, GUID, ServiceName FROM Win32_NetworkAdapter WHERE PNPDeviceID IS NOT NULL");
             using var results = searcher.Get();
-
             foreach (ManagementObject obj in results)
             {
                 using (obj)
                 {
-                    var instanceId = obj["PNPDeviceID"]?.ToString();
-                    if (string.IsNullOrWhiteSpace(instanceId))
-                    {
-                        continue;
-                    }
-
-                    var friendlyName = obj["Name"]?.ToString() ?? instanceId;
-                    var netConnName = obj["NetConnectionID"]?.ToString() ?? string.Empty;
-                    var ifaceGuid = obj["GUID"]?.ToString() ?? string.Empty;
-                    var serviceName = obj["ServiceName"]?.ToString() ?? string.Empty;
-
-                    var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{instanceId}";
-                    var driverRel = WindowsRegistryStateStore.ReadHklmValue(enumBase, "Driver").StringValue;
-                    string? classKey = string.IsNullOrWhiteSpace(driverRel)
-                        ? null
-                        : $@"SYSTEM\CurrentControlSet\Control\Class\{driverRel}";
-
-                    string? componentId = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "ComponentId").StringValue;
-                    string? driverVer = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "DriverVersion").StringValue;
-                    string? ndisVer = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "NdisVersion").StringValue;
-
-                    var (isVirtual, virtualReason) = NetworkDriverClassifier.DetectVirtualAdapter(instanceId, componentId, friendlyName);
-
-                    string sysPath = ResolveDriverSysPath(serviceName);
-                    var imports = isVirtual ? Array.Empty<string>() : PeImportInspector.ReadImportedDllNamesFromFile(sysPath);
-                    var (model, evidence) = NetworkDriverClassifier.ClassifyDriverModel(isVirtual, imports, ndisVer);
-
-                    var regRss = classKey is null ? new RssState(null, null, null, null, null, null) : ReadRegistryRss(classKey);
-                    liveRssByName.TryGetValue(netConnName, out var liveRss);
-
-                    var (hasDrift, driftDetails) = NetworkDriverClassifier.DetectRssDrift(regRss, liveRss, _isHybridCpu);
-
-                    var powerState = ReadPowerSavingState(instanceId);
-                    bool isModdedLikely = model == NetworkDriverModel.NetAdapterCx &&
-                                          friendlyName.Contains("Realtek", StringComparison.OrdinalIgnoreCase) &&
-                                          powerState == PowerSavingSupportState.Unsupported;
-
-                    var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
-                    var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
-                    var msiEnabled = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MSISupported").DwordValue == 1;
-                    var msiLimitVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MessageNumberLimit");
-                    var policyVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePolicy");
-                    var prioVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePriority");
-                    var maskVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "AssignmentSetOverride");
-
-                    list.Add(new NetworkAdapterSnapshot(
-                        instanceId.ToUpperInvariant(),
-                        ifaceGuid,
-                        friendlyName,
-                        string.IsNullOrWhiteSpace(sysPath) ? serviceName : Path.GetFileName(sysPath),
-                        driverVer ?? "Unknown",
-                        model,
-                        evidence,
-                        isVirtual,
-                        virtualReason,
-                        isModdedLikely,
-                        regRss,
-                        liveRss,
-                        hasDrift,
-                        driftDetails,
-                        powerState,
-                        isVirtual ? MsiCapability.None : MsiCapability.MsiX,
-                        msiEnabled,
-                        msiLimitVal.Kind == StateValueKind.Dword ? (int)msiLimitVal.DwordValue!.Value : null,
-                        null,
-                        SupportsIntx: true,
-                        AffinityGroup: 0,
-                        maskVal.TryAsAffinityMask(),
-                        policyVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPolicy), (int)policyVal.DwordValue!.Value)
-                            ? (IrqPolicy)policyVal.DwordValue.Value
-                            : IrqPolicy.MachineDefault,
-                        prioVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPriority), (int)prioVal.DwordValue!.Value)
-                            ? (IrqPriority)prioVal.DwordValue.Value
-                            : IrqPriority.Undefined,
-                        ClassRegistryPath: classKey));
+                    var id = obj["PNPDeviceID"]?.ToString();
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    adapters[id] = (obj["Name"]?.ToString() ?? id, obj["NetConnectionID"]?.ToString() ?? string.Empty,
+                        obj["GUID"]?.ToString() ?? string.Empty, obj["ServiceName"]?.ToString() ?? string.Empty);
                 }
             }
         }
-        catch
+        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or PlatformNotSupportedException or System.Runtime.InteropServices.COMException)
         {
-            // Graceful empty/partial result if WMI restricted
+            // Recover physical NICs via present devnodes even without WMI.
+        }
+
+        foreach (var dev in NativeCfgMgrAndUsbApi.EnumeratePresentDevices("PCI"))
+        {
+            if (dev.Class.Equals("Net", StringComparison.OrdinalIgnoreCase))
+                adapters.TryAdd(dev.Id, (dev.Name, string.Empty, string.Empty, dev.Service));
+        }
+
+        foreach (var (instanceId, adapter) in adapters)
+        {
+            var (friendlyName, netConnName, ifaceGuid, serviceName) = adapter;
+            var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{instanceId}";
+            var driverRel = WindowsRegistryStateStore.ReadHklmValue(enumBase, "Driver").StringValue;
+            string? classKey = string.IsNullOrWhiteSpace(driverRel)
+                ? null
+                : $@"SYSTEM\CurrentControlSet\Control\Class\{driverRel}";
+
+            string? componentId = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "ComponentId").StringValue;
+            string? driverVer = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "DriverVersion").StringValue;
+            string? ndisVer = classKey is null ? null : WindowsRegistryStateStore.ReadHklmValue(classKey, "NdisVersion").StringValue;
+
+            var (isVirtual, virtualReason) = NetworkDriverClassifier.DetectVirtualAdapter(instanceId, componentId, friendlyName);
+
+            string sysPath = ResolveDriverSysPath(serviceName);
+            var imports = isVirtual ? Array.Empty<string>() : PeImportInspector.ReadImportedDllNamesFromFile(sysPath);
+            var (model, evidence) = NetworkDriverClassifier.ClassifyDriverModel(isVirtual, imports, ndisVer);
+
+            var regRss = classKey is null ? new RssState(null, null, null, null, null, null) : ReadRegistryRss(classKey);
+            liveRssByName.TryGetValue(netConnName, out var liveRss);
+
+            var (hasDrift, driftDetails) = NetworkDriverClassifier.DetectRssDrift(regRss, liveRss, _isHybridCpu);
+
+            var powerState = isVirtual ? PowerSavingSupportState.Unsupported : ReadPowerSavingState(instanceId);
+            // Absence of MSPower_DeviceEnable is not evidence of a modified driver.
+
+            var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+            var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
+            var msiEnabled = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MSISupported").DwordValue == 1;
+            var msiLimitVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MessageNumberLimit");
+            var policyVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePolicy");
+            var prioVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePriority");
+            var maskVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "AssignmentSetOverride");
+
+            var caps = isVirtual ? default : NativeCfgMgrAndUsbApi.ReadInterruptCapabilities(instanceId);
+            list.Add(new NetworkAdapterSnapshot(
+                instanceId.ToUpperInvariant(),
+                ifaceGuid,
+                friendlyName,
+                string.IsNullOrWhiteSpace(sysPath) ? serviceName : Path.GetFileName(sysPath),
+                driverVer ?? "Unknown",
+                model,
+                evidence,
+                isVirtual,
+                virtualReason,
+                IsModdedDriverLikely: false,
+                regRss,
+                liveRss,
+                hasDrift,
+                driftDetails,
+                powerState,
+                caps.Capability,
+                msiEnabled,
+                msiLimitVal.Kind == StateValueKind.Dword ? (int)msiLimitVal.DwordValue!.Value : null,
+                caps.Maximum,
+                caps.SupportsIntx,
+                AffinityGroup: 0,
+                maskVal.TryAsAffinityMask(),
+                policyVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPolicy), (int)policyVal.DwordValue!.Value)
+                    ? (IrqPolicy)policyVal.DwordValue.Value
+                    : IrqPolicy.MachineDefault,
+                prioVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPriority), (int)prioVal.DwordValue!.Value)
+                    ? (IrqPriority)prioVal.DwordValue.Value
+                    : IrqPriority.Undefined,
+                ClassRegistryPath: classKey));
         }
 
         return list;

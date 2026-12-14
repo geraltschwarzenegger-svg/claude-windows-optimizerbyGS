@@ -73,25 +73,11 @@ public sealed class TransactionalApplier
                 $"Execution blocked: {plan.BlockedCount} target(s) have Unknown current state.");
         }
 
-        var writable = plan.Entries.Where(e => e.RequiresWrite).ToList();
-        if (writable.Count == 0)
-        {
-            return new TransactionApplyResult(
-                ApplyStatus.NoChangesNeeded,
-                plan.SnapshotId,
-                plan.ProfileName,
-                0,
-                plan.NoOpCount,
-                Array.Empty<AppliedStepRecord>(),
-                Array.Empty<StaleDriftItem>(),
-                Array.Empty<RollbackStepRecord>(),
-                null);
-        }
-
         // Phase 1: Validate target safety & stale baseline before any mutation.
         var drifts = new List<StaleDriftItem>();
-        var preCaptured = new List<(PlanDiffEntry Entry, StateValue LiveBefore)>(writable.Count);
-        foreach (var entry in writable)
+        // A no-op can be a prerequisite (for example DevicePolicy for an affinity mask).
+        var preCaptured = new List<(PlanDiffEntry Entry, StateValue LiveBefore)>(plan.ActualChangesCount);
+        foreach (var entry in plan.Entries)
         {
             if (entry.Target.OperationKind == OperationKind.RegistryValue &&
                 entry.Target.DeviceInstanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
@@ -112,12 +98,12 @@ public sealed class TransactionalApplier
                 }
             }
 
-            var live = _store.Read(entry.Target);
-            if (!live.Equals(entry.Current))
+            var live = ReadOrUnknown(entry.Target);
+            if (live.Kind == StateValueKind.Unknown || !MatchesExactly(live, entry.Current))
             {
                 drifts.Add(new StaleDriftItem(entry.Target, entry.Current, live));
             }
-            else
+            else if (entry.RequiresWrite)
             {
                 preCaptured.Add((entry, live));
             }
@@ -137,19 +123,41 @@ public sealed class TransactionalApplier
                 $"Aborted before write: {drifts.Count} target(s) changed on the system after preview.");
         }
 
+        if (preCaptured.Count == 0)
+        {
+            return new TransactionApplyResult(
+                ApplyStatus.NoChangesNeeded,
+                plan.SnapshotId,
+                plan.ProfileName,
+                0,
+                plan.NoOpCount,
+                Array.Empty<AppliedStepRecord>(),
+                Array.Empty<StaleDriftItem>(),
+                Array.Empty<RollbackStepRecord>(),
+                null);
+        }
+
         // Phase 2: Sequential write + immediate readback verification.
         var committed = new List<AppliedStepRecord>(preCaptured.Count);
         string? failureMessage = null;
 
         foreach (var (entry, liveBefore) in preCaptured)
         {
+            var beforeWrite = ReadOrUnknown(entry.Target);
+            if (!MatchesExactly(beforeWrite, liveBefore))
+            {
+                drifts.Add(new StaleDriftItem(entry.Target, liveBefore, beforeWrite));
+                failureMessage = $"State changed during apply for '{entry.Target.CanonicalId}'.";
+                break;
+            }
+
             try
             {
                 _store.Write(entry.Target, entry.Proposed);
                 var readback = _store.Read(entry.Target);
-                if (!readback.Equals(entry.Proposed))
+                if (!MatchesExactly(readback, entry.Proposed))
                 {
-                    // Record as committed so rollback restores liveBefore!
+                    // A readback mismatch does not give us ownership of an unexpected value.
                     committed.Add(new AppliedStepRecord(entry.Target, liveBefore, entry.Proposed, false));
                     failureMessage =
                         $"Readback verification failed for '{entry.Target.CanonicalId}': expected {entry.Proposed.FormatDisplay()}, got {readback.FormatDisplay()}.";
@@ -164,6 +172,22 @@ public sealed class TransactionalApplier
                 committed.Add(new AppliedStepRecord(entry.Target, liveBefore, entry.Proposed, false));
                 failureMessage = $"Write failed for '{entry.Target.CanonicalId}': {ex.Message}";
                 break;
+            }
+        }
+
+        // A later write may also affect an earlier setting or a no-op prerequisite.
+        if (failureMessage is null)
+        {
+            foreach (var entry in plan.Entries)
+            {
+                var final = ReadOrUnknown(entry.Target);
+                var expected = entry.RequiresWrite ? entry.Proposed : entry.Current;
+                if (!MatchesExactly(final, expected))
+                {
+                    drifts.Add(new StaleDriftItem(entry.Target, expected, final));
+                    failureMessage = $"State changed before final verification for '{entry.Target.CanonicalId}'.";
+                    break;
+                }
             }
         }
 
@@ -190,9 +214,25 @@ public sealed class TransactionalApplier
             var step = committed[i];
             try
             {
+                var observed = _store.Read(step.Target);
+                // Failed writes can leave the old value intact. A third value may
+                // belong to a driver or another process, so never overwrite it.
+                if (MatchesExactly(observed, step.PreviousValue))
+                {
+                    rollbackSteps.Add(new RollbackStepRecord(step.Target, step.PreviousValue, true, null));
+                    continue;
+                }
+                if (!MatchesExactly(observed, step.WrittenValue))
+                {
+                    allRolledBack = false;
+                    rollbackSteps.Add(new RollbackStepRecord(step.Target, step.PreviousValue, false,
+                        $"Rollback skipped: unexpected value {observed.FormatDisplay()}."));
+                    continue;
+                }
+
                 _store.Write(step.Target, step.PreviousValue);
                 var rbVerify = _store.Read(step.Target);
-                if (!rbVerify.Equals(step.PreviousValue))
+                if (!MatchesExactly(rbVerify, step.PreviousValue))
                 {
                     allRolledBack = false;
                     rollbackSteps.Add(new RollbackStepRecord(
@@ -214,14 +254,34 @@ public sealed class TransactionalApplier
         }
 
         return new TransactionApplyResult(
-            allRolledBack ? ApplyStatus.RolledBackAfterFailure : ApplyStatus.RollbackPartialFailure,
+            committed.Count == 0 ? ApplyStatus.StaleBaselineConflict :
+                allRolledBack ? ApplyStatus.RolledBackAfterFailure : ApplyStatus.RollbackPartialFailure,
             plan.SnapshotId,
             plan.ProfileName,
             0,
             plan.NoOpCount,
             committed,
-            Array.Empty<StaleDriftItem>(),
+            drifts,
             rollbackSteps,
             failureMessage);
     }
+
+    private StateValue ReadOrUnknown(SettingTarget target)
+    {
+        try
+        {
+            return _store.Read(target);
+        }
+        catch (Exception ex)
+        {
+            return StateValue.Unknown(ex.Message);
+        }
+    }
+
+    // The planner compares masks numerically. A committed write or rollback
+    // must also retain the exact registry representation that was requested.
+    private static bool MatchesExactly(StateValue actual, StateValue expected) =>
+        actual.Kind == StateValueKind.Binary && expected.Kind == StateValueKind.Binary
+            ? actual.BinaryValue.AsSpan().SequenceEqual(expected.BinaryValue)
+            : actual.Equals(expected);
 }

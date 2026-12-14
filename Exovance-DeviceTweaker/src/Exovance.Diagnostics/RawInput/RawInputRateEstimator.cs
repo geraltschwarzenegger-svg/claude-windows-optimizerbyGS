@@ -98,6 +98,12 @@ public sealed class RawInputRateEstimator
         }
 
         double hz = ComputeCurrentWindowHz(nowTimestampSec);
+        if (_windowBatches.Count == 0)
+        {
+            StableTier = PollingRateTier.Idle;
+            _ringCount = _ringHead = 0;
+            _lastBatchTimestampSec = null;
+        }
         if (_ringCount == 0)
         {
             return (hz, 0, 0, 0, 0);
@@ -128,7 +134,8 @@ public sealed class RawInputRateEstimator
             return 0.0;
         }
 
-        return (_windowPacketTotal - 1) / span;
+        // The first timestamp marks delivery of the entire oldest batch.
+        return (_windowPacketTotal - _windowBatches.Peek().PacketCount) / span;
     }
 
     private static double Percentile(double[] sorted, double p)

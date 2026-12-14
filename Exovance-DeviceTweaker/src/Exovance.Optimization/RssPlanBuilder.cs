@@ -46,9 +46,23 @@ public static class RssPlanBuilder
         }
 
         var nic = device.NetworkDetails;
-        if (nic.IsVirtual)
+        if (nic.IsVirtual || nic.DriverModel == NetworkDriverModel.Virtual)
         {
             errors.Add($"{device.FriendlyName}: Virtual network adapters do not support RSS modifications.");
+            return (intents, errors, warnings);
+        }
+
+        if (device.Category != DeviceCategory.Network ||
+            !SafetyValidators.ValidatePciInstanceId(device.InstanceId).IsValid ||
+            !string.Equals(device.InstanceId, nic.InstanceId, StringComparison.OrdinalIgnoreCase))
+        {
+            errors.Add($"{device.FriendlyName}: RSS metadata must match the selected PCI network adapter.");
+            return (intents, errors, warnings);
+        }
+
+        if (nic.RegistryRss.Enabled is null && nic.LiveCimRss?.Enabled is null)
+        {
+            errors.Add($"{device.FriendlyName}: Driver does not expose RSS state. Keep current settings.");
             return (intents, errors, warnings);
         }
 
@@ -69,9 +83,13 @@ public static class RssPlanBuilder
             return (intents, errors, warnings);
         }
 
-        // EnabledCustom validation
-        int baseProc = edit.BaseProcessor ?? 0;
-        int maxProc = edit.MaxProcessor ?? baseProc;
+        // Never silently pin to CPU 0 when an incomplete edit reaches this API.
+        if (edit.Mode != RssEditMode.EnabledCustom || edit.BaseProcessor is not int baseProc ||
+            edit.MaxProcessor is not int maxProc || edit.Profile is null)
+        {
+            errors.Add($"{device.FriendlyName}: Custom RSS needs an explicit profile and both processor bounds.");
+            return (intents, errors, warnings);
+        }
         var validation = SafetyValidators.ValidateRssConfiguration(
             baseProc,
             maxProc,

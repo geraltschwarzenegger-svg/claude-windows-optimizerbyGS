@@ -59,7 +59,7 @@ public static class CpuTopologyBuilder
             .Where(id => id >= 0)
             .ToHashSet();
 
-        // Assign CCD indices ONLY for AMD (fixes Arsenza's bug where Intel LP-E triggered Dual-CCD!).
+        // AMD cache domains are a topology heuristic, not a physical CCD identifier.
         var distinctL3Domains = ordered
             .Where(c => c.L3CacheDomainId >= 0)
             .GroupBy(c => c.L3CacheDomainId)
@@ -82,6 +82,7 @@ public static class CpuTopologyBuilder
             }
         }
 
+        bool knownPerformanceCache = ordered.Any(c => c.L3CacheBytes > 0 && c.EfficiencyClass == maxEffClass);
         bool hasLowPowerECores = false;
         var logicalCpus = new List<LogicalCpuInfo>(ordered.Count);
 
@@ -100,17 +101,8 @@ public static class CpuTopologyBuilder
             CoreTier tier;
             if (!hasMultipleEfficiencyClasses)
             {
-                // Even if EfficiencyClass is uniform, on Intel check if L3 is completely missing (0 bytes / -1) while other cores have L3
-                bool otherHasL3 = pCoreL3Domains.Count > 0;
-                if (vendor == CpuVendor.Intel && otherHasL3 && (raw.L3CacheDomainId < 0 || raw.L3CacheBytes <= 0))
-                {
-                    tier = CoreTier.EfficiencyLowPower;
-                    hasLowPowerECores = true;
-                }
-                else
-                {
-                    tier = CoreTier.Homogeneous;
-                }
+                // Missing cache data alone cannot establish hybrid topology.
+                tier = CoreTier.Homogeneous;
             }
             else if (raw.EfficiencyClass == maxEffClass)
             {
@@ -120,7 +112,7 @@ public static class CpuTopologyBuilder
             {
                 // Efficiency core: check if it shares an L3 cache domain with P-cores (Ring-E) or sits off-ring (LP-E)
                 bool sharesPcoreL3 = raw.L3CacheDomainId >= 0 && pCoreL3Domains.Contains(raw.L3CacheDomainId);
-                if (vendor == CpuVendor.Intel && (!sharesPcoreL3 || raw.L3CacheBytes <= 0))
+                if (vendor == CpuVendor.Intel && knownPerformanceCache && (!sharesPcoreL3 || raw.L3CacheBytes <= 0))
                 {
                     tier = CoreTier.EfficiencyLowPower;
                     hasLowPowerECores = true;

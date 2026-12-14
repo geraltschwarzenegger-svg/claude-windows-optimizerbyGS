@@ -56,8 +56,8 @@ public sealed class XhciVisualCardControl : Panel
         _portList.Items.Clear();
         if (_controller.RootPortDevices.Count == 0)
         {
-            var empty = new ListViewItem(["—", "Root Hub", "Idle", "Free controller — zero USB traffic / ready for dedicated gaming mouse", "—", "Available"]);
-            empty.ForeColor = _theme.StatusOk;
+            var empty = new ListViewItem(["—", "Root Hub", "—", "No USB devices detected", "—", "—"]);
+            empty.ForeColor = _theme.TextSecondary;
             _portList.Items.Add(empty);
         }
         else
@@ -74,7 +74,7 @@ public sealed class XhciVisualCardControl : Panel
                         : speedLabel;
 
                 var item = new ListViewItem([
-                    $"#{ep.PortNumber.ToString(CultureInfo.InvariantCulture)}",
+                    ep.PortNumber > 0 ? $"#{ep.PortNumber.ToString(CultureInfo.InvariantCulture)}" : "—",
                     ep.HubDepth == 0 ? "Direct Root" : $"Hub Depth +{ep.HubDepth}",
                     ep.Role.ToString(),
                     ep.DeviceName,
@@ -145,11 +145,11 @@ public sealed class XhciVisualCardControl : Panel
 
         int listTop = _theme.Px(64);
         int rows = Math.Clamp(Math.Max(1, _portList.Items.Count), 1, 8);
-        int listH = _theme.Px(28) + (rows * _theme.Px(25)) + _theme.Px(8);
+        int listH = _theme.Px(36) + (rows * _theme.Px(32)) + _theme.Px(8);
         _portList.SetBounds(left, listTop, usableW, listH);
 
-        int lineCount = Math.Max(1, _controller.Findings.Count);
-        int findingsH = _theme.Px(14) + (lineCount * _theme.Px(19));
+        int findingsH = _theme.Px(14) + TextRenderer.MeasureText(_findingsText, _theme.FontSmall,
+            new Size(usableW - _theme.Px(20), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
         _findingsRect = new Rectangle(left, _portList.Bottom + _theme.Px(10), usableW, findingsH);
 
         int totalH = _findingsRect.Bottom + _theme.Px(14);
@@ -185,19 +185,19 @@ public sealed class XhciVisualCardControl : Panel
 
         PushBadge(
             $"POWER: {_controller.PowerSavingState.ToString().ToUpperInvariant()}",
-            _controller.PowerSavingState == PowerSavingSupportState.Enabled ? _theme.StatusWarn : _theme.StatusOk,
+            _theme.TextSecondary,
             Color.FromArgb(15, 28, 34),
             _controller.PowerSavingState == PowerSavingSupportState.Enabled ? _theme.StatusWarn : _theme.AccentPrimaryDim);
 
         PushBadge(
-            _controller.MsiEnabled ? "MSI ENABLED" : "INTx LEGACY",
+            _controller.MsiEnabled ? "MSI CONFIGURED" : "MSI NOT SET",
             _controller.MsiEnabled ? _theme.StatusOk : _theme.StatusWarn,
             Color.FromArgb(14, 34, 32),
             _controller.MsiEnabled ? _theme.AccentPrimaryDim : _theme.StatusWarn);
 
         PushBadge(_controller.Origin.ToString().ToUpperInvariant(), accent, Color.FromArgb(15, 24, 40), accent);
 
-        var titleRect = new Rectangle(left, _theme.Px(11), Math.Max(_theme.Px(200), bx - left - _theme.Px(8)), _theme.Px(24));
+        var titleRect = new Rectangle(left, _theme.Px(11), Math.Max(_theme.Px(40), bx - left - _theme.Px(8)), _theme.Px(24));
         TextRenderer.DrawText(
             g,
             $"{_controller.FriendlyName}  ({_controller.VendorId:X4}:{_controller.ProductId:X4})",

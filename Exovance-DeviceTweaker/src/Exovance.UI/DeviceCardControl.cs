@@ -5,22 +5,52 @@ using Exovance.Optimization;
 namespace Exovance.UI;
 
 /// <summary>
-/// Luxury custom-painted Boutique Hardware PCI device card.
-/// Features compact vertical 2-column Physical-Core Pod CPU grid on the left,
-/// balanced Settings Well on the right, structured per-port USB peripheral mini-cards
-/// grouped by speed (3.2 / 2.0 / 1.1) on xHCI cards, and inline RSS tuning on physical NICs.
+/// Displays IRQ affinity by physical core, per-device settings, USB ports and physical NIC RSS options.
 /// </summary>
 public sealed class DeviceCardControl : Panel
 {
-    private static readonly int?[] MsiLimitOptions = [null, 1, 2, 4, 8, 16, 32];
+    private readonly int?[] _msiLimitOptions;
     private static readonly (string Label, int Value)[] RssProfileOptions =
     [
-        ("ClosestProcessorStatic (4) [Hybrid]", 4),
-        ("ClosestProcessor (1)", 1),
-        ("NUMAScaling (2)", 2),
-        ("NUMAScalingStatic (3)", 3),
-        ("Balanced (5)", 5)
+        ("Closest (1)", 1),
+        ("Closest Static (2)", 2),
+        ("NUMA (3)", 3),
+        ("NUMA Static (4)", 4),
+        ("Conservative (5)", 5)
     ];
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool MatchesFilter { get; set; } = true;
+    private UiLanguage _language;
+    private string L(string ru, string en) => _language == UiLanguage.Ru ? ru : en;
+    internal void SetLanguage(UiLanguage language)
+    {
+        _language = language;
+        _btnRevert.Text = L("Отменить правки", "Undo edits");
+        _tglMsi.OnText = L("Включено", "Enabled");
+        _tglMsi.OffText = L("Не задано / выкл.", "Unset / off");
+        _cmbMsiLimit.Items[0] = L("По умолчанию", "Driver default");
+        _cmbPriority.FormatItem = item => item switch
+        {
+            IrqPriority.High => L("Высокий", "High"),
+            IrqPriority.Normal => L("Обычный", "Normal"),
+            IrqPriority.Low => L("Низкий", "Low"),
+            _ => L("По умолчанию", "Default")
+        };
+        _cmbPolicy.FormatItem = item => item switch
+        {
+            IrqPolicy.SpecifiedProcessors => L("Выбранные CPU", "Selected CPUs"),
+            IrqPolicy.MachineDefault => L("По умолчанию", "System default"),
+            IrqPolicy.AllCloseProcessors => L("Все близкие CPU", "All close CPUs"),
+            IrqPolicy.OneCloseProcessor => L("Один близкий CPU", "One close CPU"),
+            IrqPolicy.AllProcessorsInMachine => L("Все CPU", "All CPUs"),
+            _ => L("Распределять по CPU", "Spread across CPUs")
+        };
+        if (_cmbRssMode is not null)
+        {
+            _cmbRssMode.SetItems([L("Без изменений", "Keep current"), L("Настроить RSS", "Custom RSS"), L("Отключить RSS", "Disable RSS")], _cmbRssMode.SelectedIndex);
+        }
+        Invalidate(true);
+    }
 
     private DpiTheme _theme;
     private readonly PciDeviceSnapshot _device;
@@ -28,6 +58,8 @@ public sealed class DeviceCardControl : Panel
     private readonly bool _hasRssEditor;
     private readonly IReadOnlyList<UsbEndpointNode> _sortedUsbEndpoints;
     private bool _suppressEvents;
+    private ulong InitialMask => _device.IrqPolicy == IrqPolicy.SpecifiedProcessors
+        ? _device.AffinityMask ?? 0UL : 0UL;
 
     private Rectangle _settingsWellRect;
     private Rectangle _usbDeckRect;
@@ -57,14 +89,18 @@ public sealed class DeviceCardControl : Panel
     public bool HasRssEditor => _hasRssEditor;
     public bool HasPendingChanges { get; private set; }
 
-    public DeviceCardControl(DpiTheme theme, PciDeviceSnapshot device, IReadOnlyList<LogicalCpuInfo> group0Cpus)
+    public DeviceCardControl(DpiTheme theme, PciDeviceSnapshot device, IReadOnlyList<LogicalCpuInfo> group0Cpus, bool readOnly = false)
     {
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         _device = device ?? throw new ArgumentNullException(nameof(device));
         ArgumentNullException.ThrowIfNull(group0Cpus);
 
-        _isReadOnly = device.NetworkDetails?.IsVirtual == true || device.GpuClass == GpuClass.Virtual;
-        _hasRssEditor = device.Category == DeviceCategory.Network &&
+        _msiLimitOptions = new int?[] { null, 1, 2, 4, 8, 16, 32 }
+            .Where(n => n is null || device.MsiMaxSupported is null || n <= device.MsiMaxSupported)
+            .Append(device.MsiLimit).Distinct().Order().ToArray();
+        _isReadOnly = readOnly || device.AffinityGroup != 0 || !SafetyValidators.ValidatePciInstanceId(device.InstanceId).IsValid ||
+                      device.NetworkDetails?.IsVirtual == true || device.GpuClass == GpuClass.Virtual;
+        _hasRssEditor = !_isReadOnly && device.Category == DeviceCategory.Network &&
                         device.NetworkDetails is { IsVirtual: false, ClassRegistryPath: not null };
 
         _sortedUsbEndpoints = device.XhciDetails is { } xhci
@@ -81,16 +117,16 @@ public sealed class DeviceCardControl : Panel
             ControlStyles.OptimizedDoubleBuffer |
             ControlStyles.ResizeRedraw,
             true);
-        BackColor = theme.BgRoot;
+        BackColor = theme.BgCard;
 
         _affinityGrid = new CpuAffinityGridControl(theme) { Enabled = !_isReadOnly };
-        _affinityGrid.BindTopology(group0Cpus, device.AffinityMask ?? 0UL);
+        _affinityGrid.BindTopology(group0Cpus, InitialMask);
 
         _tglMsi = new ExovanceToggle(theme, device.MsiEnabled)
         {
             Enabled = !_isReadOnly && device.MsiCapability != MsiCapability.None,
-            OnText = device.MsiCapability == MsiCapability.MsiX ? "Enabled (MSI-X)" : "Enabled (MSI)",
-            OffText = "Disabled (INTx)"
+            OnText = "Enabled",
+            OffText = "Not enabled"
         };
         _tglMsi.CheckedChanged += (_, _) => { if (!_suppressEvents) RecomputePending(); };
 
@@ -99,8 +135,8 @@ public sealed class DeviceCardControl : Panel
             Enabled = !_isReadOnly && device.MsiCapability != MsiCapability.None
         };
         _cmbMsiLimit.SetItems(
-            MsiLimitOptions.Select(o => (object)(o.HasValue ? o.Value.ToString(CultureInfo.InvariantCulture) : "Unlimited (Driver Default)")),
-            Math.Max(0, Array.IndexOf(MsiLimitOptions, device.MsiLimit)));
+            _msiLimitOptions.Select(o => (object)(o.HasValue ? o.Value.ToString(CultureInfo.InvariantCulture) : "Driver default")),
+            Math.Max(0, Array.IndexOf(_msiLimitOptions, device.MsiLimit)));
         _cmbMsiLimit.SelectedIndexChanged += (_, _) => { if (!_suppressEvents) RecomputePending(); };
 
         _cmbPolicy = new ExovanceDropdown(theme) { Enabled = !_isReadOnly };
@@ -108,11 +144,19 @@ public sealed class DeviceCardControl : Panel
         _cmbPolicy.SetItems(policies, Math.Max(0, policies.IndexOf(device.IrqPolicy)));
         _cmbPolicy.SelectedIndexChanged += (_, _) =>
         {
-            if (!_suppressEvents)
+            if (_suppressEvents) return;
+            // Non-specific policies remove the mask. Keep the CPU selection in sync with the preview.
+            _suppressEvents = true;
+            try
             {
-                Invalidate();
-                RecomputePending();
+                _affinityGrid.AffinityMask = GetSelectedPolicy() == IrqPolicy.SpecifiedProcessors
+                    ? InitialMask : 0UL;
             }
+            finally
+            {
+                _suppressEvents = false;
+            }
+            RecomputePending();
         };
 
         _cmbPriority = new ExovanceDropdown(theme) { Enabled = !_isReadOnly };
@@ -152,6 +196,7 @@ public sealed class DeviceCardControl : Panel
             BuildRssEditorSection(Math.Max(1, group0Cpus.Count));
         }
 
+        SetLanguage(_language);
         UpdateTheme(theme);
     }
 
@@ -164,11 +209,11 @@ public sealed class DeviceCardControl : Panel
         _rssPanel = new Panel();
         _rssPanel.Paint += PaintRssPanel;
 
-        _cmbRssMode = new ExovanceDropdown(_theme);
+        _cmbRssMode = new ExovanceDropdown(_theme) { Enabled = rss.Enabled.HasValue || nic.LiveCimRss?.Enabled.HasValue == true };
         _cmbRssMode.SetItems(["Keep Current (Safe)", "Custom RSS Bounds", "Disable RSS (*RSS=0)"], 0);
 
         _cmbRssProfile = new ExovanceDropdown(_theme);
-        int profIdx = Array.FindIndex(RssProfileOptions, p => p.Value == (rss.Profile ?? 4));
+        int profIdx = Array.FindIndex(RssProfileOptions, p => p.Value == (rss.Profile ?? nic.LiveCimRss?.Profile ?? 4));
         _cmbRssProfile.SetItems(RssProfileOptions.Select(p => (object)p.Label), Math.Max(0, profIdx));
 
         var cpuOptions = Enumerable.Range(0, group0CpuCount).Select(i => (object)$"CPU {i}").ToList();
@@ -217,7 +262,7 @@ public sealed class DeviceCardControl : Panel
         DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(9), _theme.BgInset, nic.HasRssDrift ? _theme.StatusWarn : _theme.BorderInset, 1f);
 
         int p = _theme.Px(12);
-        string title = $"RSS Receive-Side Scaling  •  Driver: {nic.DriverFileName} ({nic.DriverModel})";
+        string title = $"RSS   /   {L("Драйвер", "Driver")}  {nic.DriverFileName} ({nic.DriverModel})";
         TextRenderer.DrawText(g, title, _theme.FontBodyBold, new Point(p, _theme.Px(8)), _theme.AccentSecondary, TextFormatFlags.NoPrefix);
 
         if (nic.HasRssDrift)
@@ -227,17 +272,18 @@ public sealed class DeviceCardControl : Panel
             TextRenderer.DrawText(g, drift, _theme.FontSmall, driftRect, _theme.StatusWarn, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
-        int lblY = (nic.HasRssDrift ? _theme.Px(52) : _theme.Px(34)) + _theme.Px(5);
-        DrawInlineLabel(g, "Action:", _cmbRssMode!, lblY);
-        DrawInlineLabel(g, "Profile:", _cmbRssProfile!, lblY);
-        DrawInlineLabel(g, "Base:", _cmbRssBase!, lblY);
-        DrawInlineLabel(g, "Max:", _cmbRssMax!, lblY);
-        DrawInlineLabel(g, "Q:", _cmbRssQueues!, lblY);
-        DrawInlineLabel(g, "P:", _cmbRssMaxProcs!, lblY);
+
+        DrawInlineLabel(g, L("Режим", "Mode"), _cmbRssMode!);
+        DrawInlineLabel(g, L("Профиль", "Profile"), _cmbRssProfile!);
+        DrawInlineLabel(g, L("С CPU", "First CPU"), _cmbRssBase!);
+        DrawInlineLabel(g, L("По CPU", "Last CPU"), _cmbRssMax!);
+        DrawInlineLabel(g, L("Очереди", "Queues"), _cmbRssQueues!);
+        DrawInlineLabel(g, L("Лимит CPU", "CPU limit"), _cmbRssMaxProcs!);
     }
 
-    private void DrawInlineLabel(Graphics g, string label, Control target, int y)
+    private void DrawInlineLabel(Graphics g, string label, Control target)
     {
+        int y = target.Top + _theme.Px(5);
         int w = TextRenderer.MeasureText(label, _theme.FontSmall).Width;
         TextRenderer.DrawText(g, label, _theme.FontSmall, new Point(Math.Max(4, target.Left - w - _theme.Px(4)), y), _theme.TextSecondary, TextFormatFlags.NoPrefix);
     }
@@ -296,10 +342,10 @@ public sealed class DeviceCardControl : Panel
         try
         {
             _tglMsi.Checked = _device.MsiEnabled;
-            _cmbMsiLimit.SelectedIndex = Math.Max(0, Array.IndexOf(MsiLimitOptions, _device.MsiLimit));
+            _cmbMsiLimit.SelectedIndex = Math.Max(0, Array.IndexOf(_msiLimitOptions, _device.MsiLimit));
             _cmbPolicy.SelectedItem = _device.IrqPolicy;
             _cmbPriority.SelectedItem = _device.IrqPriority;
-            _affinityGrid.AffinityMask = _device.AffinityMask ?? 0UL;
+            _affinityGrid.AffinityMask = InitialMask;
             if (_hasRssEditor && _cmbRssMode is not null)
             {
                 _cmbRssMode.SelectedIndex = 0;
@@ -320,7 +366,7 @@ public sealed class DeviceCardControl : Panel
         SuspendLayout();
         try
         {
-            BackColor = _theme.BgRoot;
+            BackColor = _theme.BgCard;
             _affinityGrid.UpdateTheme(_theme);
             _tglMsi.UpdateTheme(_theme);
             _cmbMsiLimit.UpdateTheme(_theme);
@@ -363,11 +409,11 @@ public sealed class DeviceCardControl : Panel
         int innerLeft = pad + _theme.Px(4);
         int usableW = Math.Max(_theme.Px(540), ClientSize.Width - innerLeft - pad);
 
-        int bodyTop = _theme.Px(46);
+        int bodyTop = _theme.Px(72);
 
-        // 1. Compact Vertical 2-Column CPU Affinity Grid on the Left (hugs its exact 2-column width!)
+        // Reserve enough space for the settings before choosing the grid column count.
         _affinityGrid.Location = new Point(innerLeft, bodyTop);
-        _affinityGrid.RecalculateLayout();
+        _affinityGrid.FitWidth(Math.Max(_theme.Px(240), usableW - _theme.Px(342)));
         int gridW = _affinityGrid.PreferredCompactWidth;
 
         // 2. Balanced Settings Well on the Right (fills remaining width cleanly without awkward dead gap)
@@ -377,9 +423,9 @@ public sealed class DeviceCardControl : Panel
         int labelW = _theme.Px(96);
         int ctrlLeft = swLeft + swPad + labelW;
         int ctrlW = Math.Max(_theme.Px(150), settingsWellW - (swPad * 2) - labelW);
-        int ctrlH = _theme.Px(29);
-        int rowStep = _theme.Px(37);
-        int ry = bodyTop + _theme.Px(14);
+        int ctrlH = _theme.Px(32);
+        int rowStep = _theme.Px(40);
+        int ry = bodyTop + _theme.Px(2);
 
         _tglMsi.SetBounds(ctrlLeft, ry, ctrlW, ctrlH);
         ry += rowStep;
@@ -390,8 +436,8 @@ public sealed class DeviceCardControl : Panel
         _cmbPriority.SetBounds(ctrlLeft, ry, ctrlW, ctrlH);
         ry += rowStep;
 
-        int wellContentH = (ry - bodyTop) + (_btnRevert.Visible ? _theme.Px(36) : _theme.Px(8));
-        if (_btnRevert.Visible)
+        int wellContentH = (ry - bodyTop) + (HasPendingChanges ? _theme.Px(36) : 0);
+        if (HasPendingChanges)
         {
             _btnRevert.SetBounds(ctrlLeft, ry, ctrlW, _theme.Px(29));
         }
@@ -404,7 +450,7 @@ public sealed class DeviceCardControl : Panel
         _usbPortCardRects.Clear();
         _usbDeckRect = Rectangle.Empty;
 
-        if (_device.XhciDetails is { } xhci)
+        if (_device.XhciDetails is not null)
         {
             int deckPad = _theme.Px(10);
             int headerH = _theme.Px(26);
@@ -443,22 +489,22 @@ public sealed class DeviceCardControl : Panel
         if (_hasRssEditor && _rssPanel is not null && _device.NetworkDetails is { } nic)
         {
             int rssTopRow = nic.HasRssDrift ? _theme.Px(52) : _theme.Px(34);
-            int ch = _theme.Px(26);
-            int rx = _theme.Px(54);
-
-            _cmbRssMode!.SetBounds(rx, rssTopRow, _theme.Px(148), ch);
-            rx = _cmbRssMode.Right + _theme.Px(50);
-            _cmbRssProfile!.SetBounds(rx, rssTopRow, _theme.Px(185), ch);
-            rx = _cmbRssProfile.Right + _theme.Px(42);
-            _cmbRssBase!.SetBounds(rx, rssTopRow, _theme.Px(72), ch);
-            rx = _cmbRssBase.Right + _theme.Px(38);
-            _cmbRssMax!.SetBounds(rx, rssTopRow, _theme.Px(72), ch);
-            rx = _cmbRssMax.Right + _theme.Px(26);
-            _cmbRssQueues!.SetBounds(rx, rssTopRow, _theme.Px(52), ch);
-            rx = _cmbRssQueues.Right + _theme.Px(24);
-            _cmbRssMaxProcs!.SetBounds(rx, rssTopRow, _theme.Px(52), ch);
-
-            int rssH = rssTopRow + ch + _theme.Px(12);
+            int ch = _theme.Px(30);
+            int half = usableW / 2;
+            int baseX = _theme.Px(88);
+            int columns = usableW < _theme.Px(800) ? 2 : 4;
+            int slot = usableW / columns;
+            int second = rssTopRow + ch + _theme.Px(8);
+            _cmbRssMode!.SetBounds(baseX, rssTopRow, half - baseX - _theme.Px(8), ch);
+            _cmbRssProfile!.SetBounds(half + baseX, rssTopRow, half - baseX - _theme.Px(12), ch);
+            int j = 0;
+            foreach (var control in new[] { _cmbRssBase!, _cmbRssMax!, _cmbRssQueues!, _cmbRssMaxProcs! })
+            {
+                control.SetBounds(baseX + slot * (j % columns), second + (j / columns) * (ch + _theme.Px(8)),
+                    slot - baseX - _theme.Px(12), ch);
+                j++;
+            }
+            int rssH = _cmbRssMaxProcs!.Bottom + _theme.Px(12);
             _rssPanel.SetBounds(innerLeft, bottomY, usableW, rssH);
             bottomY = _rssPanel.Bottom + _theme.Px(8);
         }
@@ -481,105 +527,77 @@ public sealed class DeviceCardControl : Panel
         Color borderCol = HasPendingChanges ? _theme.AccentSecondary : _theme.BorderSubtle;
         DpiTheme.FillAndDrawRounded(g, cardRect, _theme.Px(12), _theme.BgCard, borderCol, HasPendingChanges ? Math.Max(1.6f, 1.5f * _theme.Scale) : Math.Max(1f, _theme.Scale));
 
-        // Left category vertical accent bar
-        var accentStrip = new Rectangle(_theme.Px(7), _theme.Px(14), _theme.Px(4), Height - _theme.Px(28));
-        DpiTheme.FillAndDrawRounded(g, accentStrip, _theme.Px(2), GetCategoryAccentColor(), Color.Transparent, 0f);
-
-        int innerLeft = _theme.Px(22);
-        int rightEdge = Width - _theme.Px(18);
-
-        // 2. Right-aligned Pill Badges
-        int bx = rightEdge;
-        int by = _theme.Px(13);
-
-        void PushBadgeRight(string text, Color fg, Color bg, Color border)
+        int P(int n) => _theme.Px(n);
+        int innerLeft = P(22);
+        int right = Width - P(22);
+        var symbol = _device.Category switch
         {
-            int w = TextRenderer.MeasureText(text, _theme.FontBadge).Width + _theme.Px(14);
-            bx -= w;
-            _theme.DrawPillBadge(g, text, bx, by, fg, bg, border);
-            bx -= _theme.Px(6);
-        }
-
-        if (HasPendingChanges)
+            DeviceCategory.Gpu => Symbol.Gpu,
+            DeviceCategory.UsbXhci => Symbol.Usb,
+            DeviceCategory.Audio => Symbol.Audio,
+            DeviceCategory.Storage => Symbol.Storage,
+            DeviceCategory.Network => Symbol.Network,
+            _ => Symbol.Devices
+        };
+        var color = GetCategoryAccentColor();
+        DpiTheme.FillAndDrawRounded(g, new Rectangle(innerLeft, P(16), P(40), P(40)), P(9), Color.FromArgb(25, color), Color.Transparent, 0);
+        Symbols.Draw(g, symbol, new Rectangle(innerLeft + P(8), P(24), P(24), P(24)), color);
+        const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+        string status = HasPendingChanges ? L("Изменено", "Edited") : _isReadOnly ? L("Только чтение", "Read only") :
+            _device.LiveIrqVectors.Count == 0 ? L("IRQ неизвестны", "IRQ unknown") : $"IRQ   × {_device.LiveIrqVectors.Count}";
+        int statusWidth = TextRenderer.MeasureText(status, _theme.FontBodyBold).Width;
+        TextRenderer.DrawText(g, status, _theme.FontBodyBold, new Rectangle(right - statusWidth, P(15), statusWidth, P(40)),
+            HasPendingChanges ? _theme.AccentSecondary : _theme.TextSecondary, flags | TextFormatFlags.Right);
+        int left = innerLeft + P(54);
+        int width = Math.Max(1, right - statusWidth - left - P(14));
+        TextRenderer.DrawText(g, _device.FriendlyName, _theme.FontTitle, new Rectangle(left, P(12), width, P(26)), _theme.TextPrimary, flags);
+        string kind = _device.NetworkDetails?.DriverModel.ToString() ?? _device.XhciDetails?.Origin switch
         {
-            PushBadgeRight("MODIFIED", Color.FromArgb(18, 14, 6), _theme.AccentSecondary, _theme.AccentSecondary);
-        }
-
+            XhciControllerOrigin.ChipsetPch => L("Чипсет", "Chipset"),
+            XhciControllerOrigin.CpuDirect => "CPU",
+            _ when _device.GpuClass == GpuClass.Discrete => L("Дискретная", "Discrete"),
+            _ when _device.GpuClass == GpuClass.Integrated => L("Встроенная", "Integrated"),
+            _ => _device.XhciDetails?.Origin.ToString() ?? string.Empty
+        };
+        string subtitle = FormatCategoryShort(_device.Category);
+        if (!string.IsNullOrEmpty(kind)) subtitle += "    /    " + kind;
         if (_device.MsiCapability != MsiCapability.None)
-        {
-            string msiTag = _tglMsi.Checked
-                ? (_device.LiveIrqVectors.Count > 0 ? $"MSI ({_device.LiveIrqVectors.Count})" : _device.MsiCapability.ToString().ToUpperInvariant())
-                : "INTx";
-            PushBadgeRight(msiTag, _tglMsi.Checked ? _theme.StatusOk : _theme.StatusWarn, _theme.BgInset, _tglMsi.Checked ? _theme.StatusOk : _theme.StatusWarn);
-        }
+            subtitle += "    /    " + L("Поддержка ", "Supports ") + (_device.MsiCapability == MsiCapability.MsiX ? "MSI-X" : "MSI");
+        TextRenderer.DrawText(g, subtitle, _theme.FontSmall, new Rectangle(left, P(38), width, P(20)), _theme.TextMuted, flags);
 
-        if (_device.XhciDetails is not null)
-        {
-            bool cpuDirect = _device.XhciDetails.Origin == XhciControllerOrigin.CpuDirect;
-            Color origColor = cpuDirect ? _theme.AccentSecondary : _theme.AccentPrimary;
-            PushBadgeRight(cpuDirect ? "CPU-DIRECT" : _device.XhciDetails.Origin.ToString().ToUpperInvariant(), origColor, _theme.BgInset, origColor);
-            if (_device.XhciDetails.HasHighRateGamingMouse)
-            {
-                PushBadgeRight("2K–8K HZ", Color.FromArgb(18, 14, 6), _theme.AccentSecondary, _theme.AccentSecondary);
-            }
-        }
-        else if (_device.NetworkDetails is not null)
-        {
-            string drvTag = _device.NetworkDetails.IsVirtual ? "VIRTUAL READ-ONLY" : _device.NetworkDetails.DriverModel.ToString().ToUpperInvariant();
-            Color nc = _device.NetworkDetails.IsVirtual ? _theme.StatusWarn : _theme.AccentPrimary;
-            PushBadgeRight(drvTag, nc, _theme.BgInset, nc);
-        }
-        else if (_device.Category == DeviceCategory.Gpu)
-        {
-            PushBadgeRight(_device.GpuClass.ToString().ToUpperInvariant(), _theme.TierECore, _theme.BgInset, _theme.TierECore);
-        }
-
-        Color catColor = GetCategoryAccentColor();
-        PushBadgeRight(FormatCategoryShort(_device.Category), catColor, _theme.BgInset, catColor);
-
-        // 3. Device Title (NoPrefix prevents '&' corruption!)
-        var titleRect = new Rectangle(innerLeft, _theme.Px(12), Math.Max(_theme.Px(180), bx - innerLeft - _theme.Px(8)), _theme.Px(24));
-        TextRenderer.DrawText(
-            g, _device.FriendlyName, _theme.FontTitle, titleRect, _theme.TextPrimary,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-
-        // 4. Rounded Settings Well on the Right
-        DpiTheme.FillAndDrawRounded(g, _settingsWellRect, _theme.Px(10), _theme.BgInset, _theme.BorderInset, Math.Max(1f, _theme.Scale));
-
-        int swLabelX = _settingsWellRect.X + _theme.Px(16);
-        DrawSettingLabel(g, "MSI Mode:", swLabelX, _tglMsi);
-        DrawSettingLabel(g, "MSI Limit:", swLabelX, _cmbMsiLimit);
-        DrawSettingLabel(g, "IRQ Policy:", swLabelX, _cmbPolicy);
-        DrawSettingLabel(g, "IRQ Priority:", swLabelX, _cmbPriority);
+        int swLabelX = _settingsWellRect.X + P(16);
+        DrawSettingLabel(g, "MSI", swLabelX, _tglMsi);
+        DrawSettingLabel(g, L("Лимит MSI", "MSI limit"), swLabelX, _cmbMsiLimit);
+        DrawSettingLabel(g, L("Политика", "IRQ policy"), swLabelX, _cmbPolicy);
+        DrawSettingLabel(g, L("Приоритет", "IRQ priority"), swLabelX, _cmbPriority);
 
         // 5. Visual Connected USB Peripherals Deck (Mice, Keyboards, Mics, Audio, Cameras grouped by speed!)
-        if (_device.XhciDetails is { } xhciDetails && _usbDeckRect.Width > 0)
+        if (_device.XhciDetails is not null && _usbDeckRect.Width > 0)
         {
-            PaintUsbPeripheralsDeck(g, xhciDetails);
+            PaintUsbPeripheralsDeck(g);
         }
 
         // 6. Crisp Monospace Footer Strip (Mask + BDF + exact PNP Instance ID with intact '&'!)
         ulong curMask = _affinityGrid.AffinityMask;
-        string maskHex = curMask > 0 ? $"0x{curMask:X}" : "Default";
-        string bdf = _device.Location.Bus >= 0 ? _device.Location.FormatBdf() : "Virtual";
+        string maskHex = GetSelectedPolicy() == IrqPolicy.SpecifiedProcessors ? $"0x{curMask:X}" : L("Авто", "Auto");
+        string bdf = _device.Location.Bus >= 0 ? _device.Location.FormatBdf() : "—";
         string footer = $"IRQ Mask: {maskHex}   •   {bdf}   •   PNP: {_device.InstanceId}";
         TextRenderer.DrawText(
             g, footer, _theme.FontMono, _footerRect, _theme.TextSecondary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 
-    private void PaintUsbPeripheralsDeck(Graphics g, XhciControllerSnapshot xhci)
+    private void PaintUsbPeripheralsDeck(Graphics g)
     {
         if (_sortedUsbEndpoints.Count == 0)
         {
-            bool isCpuDirect = xhci.Origin == XhciControllerOrigin.CpuDirect;
+            bool isCpuDirect = _device.XhciDetails?.Origin == XhciControllerOrigin.CpuDirect;
             Color bannerColor = isCpuDirect ? _theme.AccentSecondary : _theme.TextSecondary;
             Color bannerBg = isCpuDirect ? Color.FromArgb(30, 24, 14) : _theme.BgInset;
             DpiTheme.FillAndDrawRounded(g, _usbDeckRect, _theme.Px(8), bannerBg, isCpuDirect ? _theme.AccentSecondary : _theme.BorderInset, 1f);
 
-            string msg = isCpuDirect
-                ? "★  Свободный CPU-Direct xHCI контроллер — 0 активных устройств (лучший прямой порт процессора для игровой мыши)"
-                : "○  Нет подключённых USB-устройств на этом контроллере";
+            string msg = L("На этом контроллере устройства не обнаружены.", "No devices detected on this controller.");
             var textRect = Rectangle.Inflate(_usbDeckRect, -_theme.Px(12), 0);
             TextRenderer.DrawText(g, msg, _theme.FontSmall, textRect, bannerColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -588,74 +606,34 @@ public sealed class DeviceCardControl : Panel
 
         DpiTheme.FillAndDrawRounded(g, _usbDeckRect, _theme.Px(10), _theme.BgInset, _theme.BorderInset, 1f);
 
-        string deckTitle = $"ПОДКЛЮЧЁННЫЕ USB-УСТРОЙСТВА ({_sortedUsbEndpoints.Count})   •   СОРТИРОВКА ПО РОЛИ И СКОРОСТИ ПОРТА (3.2 / 2.0 / 1.1)";
+        string deckTitle = $"{L("Подключённые устройства", "Connected devices")}  ·  {_sortedUsbEndpoints.Count}";
         var hdrRect = new Rectangle(_usbDeckRect.X + _theme.Px(12), _usbDeckRect.Y + _theme.Px(4), _usbDeckRect.Width - _theme.Px(24), _theme.Px(20));
         TextRenderer.DrawText(g, deckTitle, _theme.FontBadge, hdrRect, _theme.TextSecondary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
         foreach (var (ep, rect) in _usbPortCardRects)
         {
-            Color roleColor = GetUsbRoleColor(ep.Role);
             Color border = ep.IsSpeedDowngraded ? _theme.StatusCritical : _theme.BorderSubtle;
             DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(8), _theme.BgCard, border, 1f);
 
-            // Role color pip on left of mini-card
-            var pip = new Rectangle(rect.X + _theme.Px(5), rect.Y + _theme.Px(8), _theme.Px(3), rect.Height - _theme.Px(16));
-            DpiTheme.FillAndDrawRounded(g, pip, _theme.Px(2), roleColor, Color.Transparent, 0f);
-
-            int rightX = rect.Right - _theme.Px(8);
-            int pillY = rect.Y + _theme.Px(6);
-
-            // Speed / Polling pill on top-right of mini-card (only show Hz for HID input devices!)
-            bool isHidInput = ep.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle or UsbDeviceRole.Keyboard or UsbDeviceRole.GameController;
-            string speedTag = ep.IsSpeedDowngraded
-                ? "DOWNGRADED!"
-                : (isHidInput && ep.LivePollingHz is >= 500)
-                    ? $"{FormatShortSpeed(ep.NegotiatedSpeed)} • {ep.LivePollingHz.Value:0} Hz"
-                    : FormatShortSpeed(ep.NegotiatedSpeed);
-            Color speedColor = ep.IsSpeedDowngraded
-                ? _theme.StatusCritical
-                : (ep.NegotiatedSpeed >= UsbNegotiatedSpeed.SuperSpeed5Gbps ? _theme.AccentSecondary : _theme.TextSecondary);
-            int sw = TextRenderer.MeasureText(speedTag, _theme.FontBadge).Width + _theme.Px(12);
-            rightX -= sw;
-            _theme.DrawPillBadge(g, speedTag, rightX, pillY, speedColor, _theme.BgInset, speedColor);
-            rightX -= _theme.Px(5);
-
-            // Role pill next to speed pill
-            string roleTag = FormatUsbRoleTag(ep.Role);
-            int rw = TextRenderer.MeasureText(roleTag, _theme.FontBadge).Width + _theme.Px(12);
-            rightX -= rw;
-            _theme.DrawPillBadge(g, roleTag, rightX, pillY, roleColor, _theme.BgInset, roleColor);
-
-            // Product name (Line 1)
-            int textLeft = rect.X + _theme.Px(14);
-            var nameRect = new Rectangle(textLeft, rect.Y + _theme.Px(5), Math.Max(_theme.Px(80), rightX - textLeft - _theme.Px(6)), _theme.Px(20));
+            int textLeft = rect.X + _theme.Px(12);
+            var nameRect = new Rectangle(textLeft, rect.Y + _theme.Px(4), rect.Width - _theme.Px(24), _theme.Px(20));
             TextRenderer.DrawText(g, ep.DeviceName, _theme.FontBodyBold, nameRect, _theme.TextPrimary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-
-            // Port # + Hub depth + VID:PID (Line 2)
-            string topo = ep.HubDepth == 0 ? "Direct Root Port" : $"⚠ External Hub (+{ep.HubDepth})";
-            string subLine = $"Port #{ep.PortNumber}   •   {topo}   •   {ep.VidPid}";
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            string port = ep.PortNumber > 0 ? $"#{ep.PortNumber}" : "—";
+            string role = _language == UiLanguage.Ru ? FormatUsbRoleTag(ep.Role) : ep.Role.ToString();
+            string subLine = $"{role}  ·  {port}  ·  {FormatShortSpeed(ep.NegotiatedSpeed)}  ·  {ep.VidPid}";
+            if (ep.LivePollingHz is > 0) subLine += $"  ·  {ep.LivePollingHz:0} Hz";
             var subRect = new Rectangle(textLeft, rect.Y + _theme.Px(25), rect.Width - _theme.Px(22), _theme.Px(18));
-            TextRenderer.DrawText(g, subLine, _theme.FontMono, subRect, ep.HubDepth > 0 ? _theme.StatusWarn : _theme.TextMuted,
+            TextRenderer.DrawText(g, subLine, _theme.FontMono, subRect, ep.IsSpeedDowngraded ? _theme.StatusWarn : _theme.TextSecondary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
     }
 
-    private Color GetUsbRoleColor(UsbDeviceRole role) => role switch
-    {
-        UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle => _theme.AccentSecondary,
-        UsbDeviceRole.Keyboard => _theme.AccentPrimary,
-        UsbDeviceRole.Microphone or UsbDeviceRole.Audio => _theme.TierECore,
-        UsbDeviceRole.Camera => _theme.StatusOk,
-        UsbDeviceRole.GameController => _theme.TierLpECore,
-        _ => _theme.TextSecondary
-    };
-
     private static string FormatUsbRoleTag(UsbDeviceRole role) => role switch
     {
         UsbDeviceRole.Mouse => "МЫШЬ",
-        UsbDeviceRole.GamingDongle => "РЕСИВЕР 4K/8K",
+        UsbDeviceRole.GamingDongle => "РЕСИВЕР",
         UsbDeviceRole.Keyboard => "КЛАВИАТУРА",
         UsbDeviceRole.Microphone => "МИКРОФОН",
         UsbDeviceRole.Audio => "НАУШНИКИ / DAC",
@@ -688,14 +666,14 @@ public sealed class DeviceCardControl : Panel
             GetSelectedMsiLimit() != _device.MsiLimit ||
             GetSelectedPolicy() != _device.IrqPolicy ||
             GetSelectedPriority() != _device.IrqPriority ||
-            (_affinityGrid.AffinityMask == 0 ? (ulong?)null : _affinityGrid.AffinityMask) != _device.AffinityMask;
+            _affinityGrid.AffinityMask != InitialMask;
 
+        Invalidate();
         if (HasPendingChanges != changed)
         {
             HasPendingChanges = changed;
             _btnRevert.Visible = changed;
             PerformCardLayout();
-            Invalidate();
             PendingStateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -703,7 +681,7 @@ public sealed class DeviceCardControl : Panel
     private int? GetSelectedMsiLimit()
     {
         int idx = _cmbMsiLimit.SelectedIndex;
-        return idx >= 0 && idx < MsiLimitOptions.Length ? MsiLimitOptions[idx] : null;
+        return idx >= 0 && idx < _msiLimitOptions.Length ? _msiLimitOptions[idx] : null;
     }
 
     private IrqPolicy GetSelectedPolicy() =>

@@ -26,32 +26,11 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
         var controllers = new List<XhciControllerSnapshot>();
         var ioctlPorts = ProbeAllUsbHubPortsViaIoctl();
 
-        try
+        var usbDevices = NativeCfgMgrAndUsbApi.EnumeratePresentDevices("USB");
+        foreach (var dev in NativeCfgMgrAndUsbApi.EnumeratePresentDevices("PCI"))
         {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, Name, Service, PNPClass FROM Win32_PnPEntity WHERE Service='USBXHCI'");
-            using var results = searcher.Get();
-
-            foreach (ManagementObject obj in results)
-            {
-                using (obj)
-                {
-                    var instanceId = obj["DeviceID"]?.ToString();
-                    if (string.IsNullOrWhiteSpace(instanceId) ||
-                        !instanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var friendlyName = obj["Name"]?.ToString() ?? "USB xHCI Host Controller";
-                    var snapshot = InspectSingleController(instanceId, friendlyName, ioctlPorts);
-                    controllers.Add(snapshot);
-                }
-            }
-        }
-        catch
-        {
-            // Fallback to empty controller list if WMI is restricted
+            if (!dev.Service.Equals("USBXHCI", StringComparison.OrdinalIgnoreCase)) continue;
+            controllers.Add(InspectSingleController(dev.Id, dev.Name, ioctlPorts, usbDevices));
         }
 
         var (enriched, globalFindings) = XhciDiagnosticsAnalyzer.Analyze(controllers);
@@ -82,7 +61,7 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
                     continue;
                 }
 
-                int portCount = Math.Clamp((int)nodeInfo[6], 0, 32);
+                int portCount = nodeInfo[6];
                 for (int port = 1; port <= portCount; port++)
                 {
                     var v1Buf = new byte[512];
@@ -173,7 +152,8 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
         }
 
         int charBytes = Math.Min((int)ret - 8, buf.Length - 8);
-        if (charBytes <= 2) return null;
+        uint actualLength = BitConverter.ToUInt32(buf, 4);
+        if (actualLength > ret || actualLength <= 10 || charBytes <= 2) return null;
         var s = Encoding.Unicode.GetString(buf, 8, charBytes).TrimEnd('\0').Trim();
         return string.IsNullOrWhiteSpace(s) ? null : s;
     }
@@ -260,7 +240,8 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
     private static XhciControllerSnapshot InspectSingleController(
         string instanceId,
         string friendlyName,
-        List<(string XhciInstanceId, HubPortIoctlInfo Info)> ioctlPorts)
+        List<(string XhciInstanceId, HubPortIoctlInfo Info)> ioctlPorts,
+        IReadOnlyList<NativeCfgMgrAndUsbApi.PresentDevice> usbDevices)
     {
         var (ven, dev, subsys) = XhciInstanceIdParser.ParsePciIds(instanceId);
         var location = ReadPciLocation(instanceId);
@@ -286,13 +267,9 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
             ? (IrqPriority)prioVal.DwordValue.Value
             : IrqPriority.Undefined;
 
-        var rootPorts = EnumerateConnectedDevicesViaPnp(instanceId, ioctlPorts);
+        var rootPorts = EnumerateConnectedDevicesViaPnp(instanceId, ioctlPorts, usbDevices);
         bool isUnused = rootPorts.Count == 0 || rootPorts.All(p => p.IsHub && p.Children.Count == 0);
-        double? maxMouseHz = rootPorts
-            .Where(p => p.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle && p.LivePollingHz.HasValue)
-            .Select(p => p.LivePollingHz)
-            .Max();
-
+        var caps = NativeCfgMgrAndUsbApi.ReadInterruptCapabilities(instanceId);
         return new XhciControllerSnapshot(
             instanceId.ToUpperInvariant(),
             friendlyName,
@@ -305,11 +282,11 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
             origin.Origin,
             origin.Evidence,
             origin.TypicalMaxSpeed,
-            MsiCapability.MsiX, // xHCI 1.0+ controllers natively support MSI/MSI-X
+            caps.Capability,
             msiEnabled,
             msiLimit,
-            null,
-            SupportsIntx: true,
+            caps.Maximum,
+            caps.SupportsIntx,
             Array.Empty<int>(),
             AffinityGroup: 0,
             maskVal.TryAsAffinityMask(),
@@ -320,7 +297,7 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
             XhciDiagnosticsAnalyzer.ImodUserModeHonestNote,
             TotalRootPorts: Math.Max(rootPorts.Count, 0),
             RootPortDevices: rootPorts,
-            DetectedMaxPollingHz: maxMouseHz,
+            DetectedMaxPollingHz: null,
             IsUnused: isUnused,
             Findings: Array.Empty<XhciDiagnosticFinding>());
     }
@@ -423,7 +400,8 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
 
     private static List<UsbEndpointNode> EnumerateConnectedDevicesViaPnp(
         string xhciInstanceId,
-        List<(string XhciInstanceId, HubPortIoctlInfo Info)> ioctlPorts)
+        List<(string XhciInstanceId, HubPortIoctlInfo Info)> ioctlPorts,
+        IReadOnlyList<NativeCfgMgrAndUsbApi.PresentDevice> usbDevices)
     {
         var nodes = new List<UsbEndpointNode>();
         var controllerPorts = ioctlPorts
@@ -431,86 +409,84 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
             .Select(x => x.Info)
             .ToList();
 
-        try
+        foreach (var dev in usbDevices)
         {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, Name, Manufacturer, Service FROM Win32_PnPEntity WHERE DeviceID LIKE 'USB\\\\VID_%'");
-            using var results = searcher.Get();
-            int portIndex = 1;
+            var devId = dev.Id;
+            if (!devId.StartsWith(@"USB\VID_", StringComparison.OrdinalIgnoreCase)) continue;
+            if (devId.Contains("&MI_", StringComparison.OrdinalIgnoreCase)) continue;
 
-            foreach (ManagementObject obj in results)
+            var ancestors = NativeCfgMgrAndUsbApi.WalkAncestorChain(devId, maxDepth: 12);
+            if (!ancestors.Any(a => a.Equals(xhciInstanceId, StringComparison.OrdinalIgnoreCase)))
             {
-                using (obj)
-                {
-                    var devId = obj["DeviceID"]?.ToString();
-                    if (string.IsNullOrWhiteSpace(devId)) continue;
-                    if (devId.Contains("&MI_", StringComparison.OrdinalIgnoreCase)) continue;
-
-                    var ancestors = NativeCfgMgrAndUsbApi.WalkAncestorChain(devId, maxDepth: 12);
-                    if (!ancestors.Any(a => a.Equals(xhciInstanceId, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        continue;
-                    }
-
-                    int hubDepth = Math.Max(0, ancestors.Count(a =>
-                        a.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) &&
-                        !a.StartsWith("USB\\ROOT_HUB", StringComparison.OrdinalIgnoreCase) &&
-                        !a.Equals(devId, StringComparison.OrdinalIgnoreCase)));
-
-                    var wmiName = obj["Name"]?.ToString() ?? devId;
-                    var mfg = obj["Manufacturer"]?.ToString() ?? string.Empty;
-                    var svc = obj["Service"]?.ToString() ?? string.Empty;
-                    var (vid, pid) = XhciInstanceIdParser.ParseUsbIds(devId);
-
-                    // 1:1 DriverKeyName match first (eliminates duplicate VID:PID port collisions), falling back to VID:PID
-                    string? devDriverKey = NativeCfgMgrAndUsbApi.TryGetDevNodeStringProperty(devId, in NativeCfgMgrAndUsbApi.DevPkeyDriver);
-                    var ioctlInfo = (!string.IsNullOrWhiteSpace(devDriverKey)
-                        ? controllerPorts.FirstOrDefault(p => string.Equals(p.DriverKeyName, devDriverKey, StringComparison.OrdinalIgnoreCase))
-                        : null)
-                        ?? controllerPorts.FirstOrDefault(p => p.VendorId == vid && p.ProductId == pid);
-
-                    // Tier 1 + Tier 2 + Tier 3 USB hardware name & role resolution!
-                    string? busReported = NativeCfgMgrAndUsbApi.TryGetDevNodeStringProperty(devId, in NativeCfgMgrAndUsbApi.DevPkeyBusReportedDeviceDesc);
-                    var descendants = NativeCfgMgrAndUsbApi.WalkDescendants(devId, maxDepth: 4);
-                    var resolved = UsbCompositeDeviceResolver.Resolve(
-                        wmiName,
-                        busReported,
-                        ioctlInfo?.IoctlProductString,
-                        svc,
-                        ioctlInfo?.DescriptorMaxPollingHz,
-                        descendants);
-
-                    int actualPort = ioctlInfo?.PortNumber ?? portIndex++;
-                    var opSpeed = ioctlInfo?.OperatingSpeed ?? UsbNegotiatedSpeed.Unknown;
-                    var maxSpeed = ioctlInfo?.MaxCapableSpeed ?? UsbNegotiatedSpeed.Unknown;
-                    bool isDowngraded = ioctlInfo?.IsDowngraded ?? false;
-
-                    nodes.Add(new UsbEndpointNode(
-                        actualPort,
-                        hubDepth,
-                        resolved.DisplayName,
-                        mfg,
-                        vid,
-                        pid,
-                        devId.ToUpperInvariant(),
-                        resolved.Role,
-                        opSpeed,
-                        maxSpeed,
-                        IsSpeedDowngraded: isDowngraded,
-                        IsHub: resolved.Role == UsbDeviceRole.Hub,
-                        IsComposite: svc.Equals("usbccgp", StringComparison.OrdinalIgnoreCase),
-                        LivePollingHz: ioctlInfo?.DescriptorMaxPollingHz,
-                        PowerSavingState: PowerSavingSupportState.Unknown,
-                        Children: Array.Empty<UsbEndpointNode>()));
-                }
+                continue;
             }
-        }
-        catch
-        {
-            // Return partial findings cleanly
+
+            int hubDepth = Math.Max(0, ancestors.Count(a =>
+                a.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) &&
+                !a.StartsWith("USB\\ROOT_HUB", StringComparison.OrdinalIgnoreCase) &&
+                !a.Equals(devId, StringComparison.OrdinalIgnoreCase)));
+
+            var deviceName = dev.Name;
+            var mfg = dev.Manufacturer;
+            var svc = dev.Service;
+            var (vid, pid) = XhciInstanceIdParser.ParseUsbIds(devId);
+
+            // VID/PID alone cannot distinguish multiple instances of one product.
+            string? devDriverKey = NativeCfgMgrAndUsbApi.TryGetDevNodeStringProperty(devId, in NativeCfgMgrAndUsbApi.DevPkeyDriver);
+            var ioctlInfo = MatchPort(controllerPorts, devDriverKey, vid, pid);
+
+            // Tier 1 + Tier 2 + Tier 3 USB hardware name & role resolution!
+            string? busReported = NativeCfgMgrAndUsbApi.TryGetDevNodeStringProperty(devId, in NativeCfgMgrAndUsbApi.DevPkeyBusReportedDeviceDesc);
+            var descendants = NativeCfgMgrAndUsbApi.WalkDescendants(devId, maxDepth: 4);
+            var resolved = UsbCompositeDeviceResolver.Resolve(
+                deviceName,
+                busReported,
+                ioctlInfo?.IoctlProductString,
+                svc,
+                ioctlInfo?.DescriptorMaxPollingHz,
+                descendants);
+
+            int actualPort = ioctlInfo?.PortNumber ?? 0;
+            var opSpeed = ioctlInfo?.OperatingSpeed ?? UsbNegotiatedSpeed.Unknown;
+            var maxSpeed = ioctlInfo?.MaxCapableSpeed ?? UsbNegotiatedSpeed.Unknown;
+            bool isDowngraded = ioctlInfo?.IsDowngraded ?? false;
+
+            nodes.Add(new UsbEndpointNode(
+                actualPort,
+                hubDepth,
+                resolved.DisplayName,
+                mfg,
+                vid,
+                pid,
+                devId.ToUpperInvariant(),
+                resolved.Role,
+                opSpeed,
+                maxSpeed,
+                IsSpeedDowngraded: isDowngraded,
+                IsHub: resolved.Role == UsbDeviceRole.Hub,
+                IsComposite: svc.Equals("usbccgp", StringComparison.OrdinalIgnoreCase),
+                LivePollingHz: null, // Endpoint interval describes capability, not measured input.
+                PowerSavingState: PowerSavingSupportState.Unknown,
+                Children: Array.Empty<UsbEndpointNode>()));
         }
 
         return nodes;
+    }
+
+    public static HubPortIoctlInfo? MatchPort(
+        IReadOnlyList<HubPortIoctlInfo> ports, string? driverKey, ushort vendorId, ushort productId)
+    {
+        ArgumentNullException.ThrowIfNull(ports);
+        if (string.IsNullOrWhiteSpace(driverKey)) return null;
+        HubPortIoctlInfo? match = null;
+        foreach (var port in ports)
+        {
+            if (port.VendorId != vendorId || port.ProductId != productId ||
+                !string.Equals(port.DriverKeyName, driverKey, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match is not null) return null;
+            match = port;
+        }
+        return match;
     }
 
     private static PciLocationInfo ReadPciLocation(string instanceId)

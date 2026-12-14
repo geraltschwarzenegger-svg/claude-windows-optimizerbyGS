@@ -61,7 +61,8 @@ public static class CoreMapAnalyzer
         var perCpu = new Dictionary<int, List<CoreMapDeviceAssignment>>();
         foreach (var d in devices)
         {
-            if (d.NetworkDetails?.IsVirtual == true || d.GpuClass == GpuClass.Virtual) continue;
+            if (d.AffinityGroup != 0 || d.NetworkDetails?.IsVirtual == true || d.GpuClass == GpuClass.Virtual ||
+                !SafetyValidators.ValidatePciInstanceId(d.InstanceId).IsValid) continue;
             if (d.IrqPolicy != IrqPolicy.SpecifiedProcessors || d.AffinityMask is not ulong mask || mask == 0) continue;
 
             for (int bit = 0; bit < 64; bit++)
@@ -89,15 +90,20 @@ public static class CoreMapAnalyzer
         var perCpu = new Dictionary<int, List<CoreMapDeviceAssignment>>();
         foreach (var d in planResult.Decisions)
         {
-            if (d.Skipped || d.AssignedLogicalCpus.Count == 0) continue;
-            foreach (int idx in d.AssignedLogicalCpus)
+            // The preview must retain pre-existing assignments on untouched devices.
+            if (d.AffinityGroup != 0 || d.Policy != IrqPolicy.SpecifiedProcessors ||
+                !SafetyValidators.ValidatePciInstanceId(d.DeviceInstanceId).IsValid) continue;
+            var cpus = d.Skipped && d.AffinityMask is ulong preserved
+                ? Enumerable.Range(0, 64).Where(bit => (preserved & (1UL << bit)) != 0)
+                : d.AssignedLogicalCpus;
+            foreach (int idx in cpus)
             {
                 if (!perCpu.TryGetValue(idx, out var list))
                 {
                     list = new List<CoreMapDeviceAssignment>();
                     perCpu[idx] = list;
                 }
-                list.Add(new CoreMapDeviceAssignment(d.DeviceInstanceId, d.FriendlyName, d.Category, d.Priority, IsPlannedOverlay: true));
+                list.Add(new CoreMapDeviceAssignment(d.DeviceInstanceId, d.FriendlyName, d.Category, d.Priority, IsPlannedOverlay: !d.Skipped));
             }
         }
 

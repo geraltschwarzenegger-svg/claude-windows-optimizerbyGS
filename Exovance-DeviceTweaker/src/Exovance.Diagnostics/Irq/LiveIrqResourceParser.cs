@@ -1,4 +1,3 @@
-using Exovance.Core;
 using Exovance.Windows;
 
 namespace Exovance.Diagnostics.Irq;
@@ -11,121 +10,94 @@ public sealed record LiveIrqAllocation(
     int DescriptorCount,
     string SourceNote);
 
-/// <summary>
-/// Pure parser for Windows CM_RESOURCE_LIST binary blobs stored under
-/// HKLM\SYSTEM\CurrentControlSet\Enum\&lt;InstanceId&gt;\Control\AllocConfig (or PnPResourceMap).
-/// Safely separates MSI/MSI-X negative/message vectors from legacy INTx lines without mislabeling rebalance transients.
-/// </summary>
+/// <summary>Reads x64 CM_RESOURCE_LIST snapshots. Message allocation does not prove the PCI MSI-X enable bit.</summary>
 public static class LiveIrqResourceParser
 {
-    private const byte CmResourceTypeInterrupt = 2;
-    private const ushort CmResourceInterruptMessage = 0x0002;
+    private static LiveIrqAllocation Unavailable(string reason) => new(false, false, false, [], 0, reason);
 
-    public static LiveIrqAllocation ParseCmResourceList(ReadOnlySpan<byte> blob)
+    public static LiveIrqAllocation ParseCmResourceList(ReadOnlySpan<byte> blob, bool translated = false)
     {
-        if (blob.Length < 20)
-        {
-            return new LiveIrqAllocation(false, false, false, Array.Empty<int>(), 0, "Empty or truncated CM_RESOURCE_LIST");
-        }
-
-        uint listCount = BitConverter.ToUInt32(blob.Slice(0, 4));
-        if (listCount == 0 || listCount > 16)
-        {
-            return new LiveIrqAllocation(false, false, false, Array.Empty<int>(), 0, $"Invalid CM_RESOURCE_LIST count ({listCount})");
-        }
+        const int descriptorSize = 20; // x64, four-byte packing
+        if (blob.Length < 20) return Unavailable("CM_RESOURCE_LIST truncated");
+        uint fullCount = BitConverter.ToUInt32(blob);
+        if (fullCount is 0 or > 64) return Unavailable("Invalid CM_RESOURCE_LIST count");
 
         var vectors = new List<int>();
-        bool hasMsi = false;
-        bool hasIntx = false;
-        int descriptorCount = 0;
-
         int offset = 4;
-        for (uint listIdx = 0; listIdx < listCount; listIdx++)
+        int descriptors = 0;
+        bool messages = false, lines = false;
+
+        for (int list = 0; list < fullCount; list++)
         {
-            // CM_FULL_RESOURCE_DESCRIPTOR header:
-            // InterfaceType(4) + BusNumber(4) + PartialResourceList.Version(2) + Revision(2) + Count(4) = 16 bytes
-            if (offset + 16 > blob.Length)
-            {
-                break;
-            }
-
-            uint partialCount = BitConverter.ToUInt32(blob.Slice(offset + 12, 4));
+            if (blob.Length - offset < 16) return Unavailable("Truncated resource header");
+            uint count = BitConverter.ToUInt32(blob[(offset + 12)..]);
             offset += 16;
+            if (count > (blob.Length - offset) / descriptorSize) return Unavailable("Truncated descriptors");
 
-            if (partialCount > 4096)
+            for (int index = 0; index < count; index++)
             {
-                break;
-            }
-
-            for (uint i = 0; i < partialCount; i++)
-            {
-                // CM_PARTIAL_RESOURCE_DESCRIPTOR on x64 is 20 bytes:
-                // Type(1) + ShareDisposition(1) + Flags(2) + Union(16)
-                if (offset + 20 > blob.Length)
+                var desc = blob.Slice(offset, descriptorSize);
+                offset += descriptorSize;
+                if (desc[0] == 5) // CmResourceTypeDeviceSpecific has trailing variable-length data.
                 {
-                    break;
+                    uint extra = BitConverter.ToUInt32(desc[4..]);
+                    if (index + 1 != count || extra > blob.Length - offset)
+                        return Unavailable("Invalid device-specific data");
+                    offset += (int)extra;
+                    continue;
                 }
 
-                byte type = blob[offset];
-                ushort flags = BitConverter.ToUInt16(blob.Slice(offset + 2, 2));
+                if (desc[0] != 2) continue;
+                descriptors++;
+                bool message = (BitConverter.ToUInt16(desc[2..]) & 2) != 0;
+                messages |= message;
+                lines |= !message;
+                // +6 is Raw.MessageCount or Translated.Group. The latter is never a count.
+                int slots = message && !translated ? BitConverter.ToUInt16(desc[6..]) : 1;
+                if (slots is < 1 or > 32 || (slots & (slots - 1)) != 0 || vectors.Count + slots > 2048)
+                    return Unavailable("Invalid message count");
 
-                if (type == CmResourceTypeInterrupt)
-                {
-                    descriptorCount++;
-                    bool isMessage = (flags & CmResourceInterruptMessage) != 0;
-
-                    if (isMessage)
-                    {
-                        hasMsi = true;
-                        // CM_PARTIAL_RESOURCE_DESCRIPTOR.u.MessageInterrupt.Translated:
-                        // Level(2) + MessageCount(2) + Vector(4) + Affinity(8) OR Raw: MessageCount(2)+Reserved(2)+Vector(4)
-                        ushort msgCount = BitConverter.ToUInt16(blob.Slice(offset + 6, 2));
-                        int baseVec = BitConverter.ToInt32(blob.Slice(offset + 8, 4));
-                        int count = Math.Clamp((int)msgCount, 1, 64);
-                        for (int m = 0; m < count; m++)
-                        {
-                            vectors.Add(baseVec - m);
-                        }
-                    }
-                    else
-                    {
-                        hasIntx = true;
-                        // Interrupt.Level(4) + Interrupt.Vector(4) + Affinity(8)
-                        int vec = BitConverter.ToInt32(blob.Slice(offset + 8, 4));
-                        vectors.Add(vec);
-                    }
-                }
-
-                offset += 20;
+                // One entry per slot. Multi-message raw descriptors share a token, not N
+                // individually observable CPU vector IDs. Do not invent sequential IDs.
+                int vector = BitConverter.ToInt32(desc[8..]);
+                for (int i = 0; i < slots; i++) vectors.Add(vector);
             }
         }
 
-        return new LiveIrqAllocation(
-            IsStarted: descriptorCount > 0,
-            HasMsiVectors: hasMsi,
-            HasLegacyIntx: hasIntx,
-            Vectors: vectors,
-            DescriptorCount: descriptorCount,
-            SourceNote: descriptorCount > 0
-                ? $"Parsed {descriptorCount} interrupt descriptor(s) ({vectors.Count} vector(s))"
-                : "No interrupt descriptors found in resource list");
+        if (offset != blob.Length || descriptors == 0) return Unavailable("Invalid or empty interrupt list");
+        return new LiveIrqAllocation(true, messages, lines, vectors, descriptors,
+            translated ? "PnP translated descriptors" : "PnP raw interrupt slots");
+    }
+
+    public static LiveIrqAllocation ParseResourcePair(byte[]? raw, byte[]? translated)
+    {
+        var a = raw is null ? null : ParseCmResourceList(raw);
+        var b = translated is null ? null : ParseCmResourceList(translated, translated: true);
+        if (a is not null && b is not null &&
+            (a.DescriptorCount != b.DescriptorCount || a.HasMsiVectors != b.HasMsiVectors))
+            return Unavailable("PnP resource snapshots disagree");
+
+        var allocation = a ?? b;
+        if (allocation is null || !allocation.IsStarted || (allocation.HasLegacyIntx && allocation.HasMsiVectors))
+            return Unavailable("No consistent resource assignment");
+        if (allocation.HasMsiVectors && allocation.DescriptorCount > 1 &&
+            allocation.DescriptorCount != allocation.Vectors.Count)
+            return Unavailable("Inconsistent multiple message descriptors");
+        if (a is null && b is { HasMsiVectors: true, DescriptorCount: 1 })
+            return Unavailable("Message count requires the raw descriptor");
+        return b is not null && allocation.Vectors.Count == b.Vectors.Count ? b : allocation;
     }
 
     public static LiveIrqAllocation ReadForDevice(string deviceInstanceId)
     {
-        if (string.IsNullOrWhiteSpace(deviceInstanceId))
+        try
         {
-            return new LiveIrqAllocation(false, false, false, Array.Empty<int>(), 0, "Empty instance ID");
+            var (raw, translated) = NativeCfgMgrAndUsbApi.ReadInterruptResources(deviceInstanceId);
+            return ParseResourcePair(raw, translated);
         }
-
-        // Try AllocConfig under Control subkey (populated by PnP manager for running devices)
-        var allocKey = $@"SYSTEM\CurrentControlSet\Enum\{deviceInstanceId}\Control";
-        var allocVal = WindowsRegistryStateStore.ReadHklmValue(allocKey, "AllocConfig");
-        if (allocVal.Kind == StateValueKind.Binary && allocVal.BinaryValue is { Length: >= 20 })
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
-            return ParseCmResourceList(allocVal.BinaryValue);
+            return Unavailable("PnP resource map inaccessible");
         }
-
-        return new LiveIrqAllocation(false, false, false, Array.Empty<int>(), 0, "AllocConfig unavailable (device idle or non-elevated)");
     }
 }

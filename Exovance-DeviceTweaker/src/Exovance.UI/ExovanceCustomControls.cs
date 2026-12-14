@@ -82,7 +82,7 @@ public sealed class ExovanceButton : Control
         g.Clear(parentBg);
 
         var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-        int radius = _variant == ExovanceButtonVariant.FilterChip ? _theme.Px(13) : _theme.Px(8);
+        int radius = _theme.Px(6);
 
         Color fill;
         Color border;
@@ -94,7 +94,13 @@ public sealed class ExovanceButton : Control
             border = _theme.BorderInset;
             fg = _theme.TextMuted;
         }
-        else if (_variant == ExovanceButtonVariant.PrimaryAccent || (_variant == ExovanceButtonVariant.FilterChip && _isActiveChip))
+        else if (_variant == ExovanceButtonVariant.FilterChip)
+        {
+            fill = _isActiveChip ? _theme.BgSelected : _hovered ? _theme.BgCardHover : parentBg;
+            border = Color.Transparent;
+            fg = _isActiveChip ? _theme.AccentPrimary : _hovered ? _theme.TextPrimary : _theme.TextSecondary;
+        }
+        else if (_variant == ExovanceButtonVariant.PrimaryAccent)
         {
             fill = _pressed
                 ? _theme.AccentPrimaryDim
@@ -250,7 +256,7 @@ public sealed class ExovanceToggle : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         try
         {
-            using var knobBrush = new SolidBrush(!Enabled ? _theme.TextMuted : _theme.AccentOnPrimaryText);
+            using var knobBrush = new SolidBrush(!Enabled ? _theme.TextMuted : _checked ? _theme.AccentOnPrimaryText : _theme.TextPrimary);
             g.FillEllipse(knobBrush, knobRect);
         }
         finally
@@ -260,7 +266,7 @@ public sealed class ExovanceToggle : Control
 
         string status = !Enabled ? "Unavailable" : (_checked ? _onText : _offText);
         var textRect = new Rectangle(trackRect.Right + _theme.Px(8), 0, Math.Max(10, Width - trackRect.Right - _theme.Px(8)), Height);
-        Color fg = !Enabled ? _theme.TextMuted : (_checked ? _theme.AccentSecondary : _theme.TextSecondary);
+        Color fg = !Enabled ? _theme.TextMuted : (_checked ? _theme.AccentPrimary : _theme.TextSecondary);
         TextRenderer.DrawText(
             g, status, _theme.FontBodyBold, textRect, fg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
@@ -300,6 +306,8 @@ public sealed class ExovanceDropdown : Control
     private int _selectedIndex = -1;
     private bool _hovered;
     private ToolStripDropDown? _activePopup;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<object, string> FormatItem { get; set; } = item => item.ToString() ?? string.Empty;
 
     public event EventHandler? SelectedIndexChanged;
 
@@ -384,7 +392,7 @@ public sealed class ExovanceDropdown : Control
 
         DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(7), fill, border, Math.Max(1f, _theme.Scale));
 
-        string display = SelectedItem?.ToString() ?? "—";
+        string display = SelectedItem is { } item ? FormatItem(item) : "—";
         int arrowAreaW = _theme.Px(24);
         var textRect = new Rectangle(_theme.Px(10), 0, Math.Max(10, Width - arrowAreaW - _theme.Px(12)), Height);
         TextRenderer.DrawText(
@@ -471,14 +479,14 @@ public sealed class ExovanceDropdown : Control
             DropShadowEnabled = true
         };
 
-        var listBox = new DarkPopupListBox(_theme, _items, _selectedIndex)
+        var listBox = new DarkPopupListBox(_theme, _items.Select(FormatItem).ToArray(), _selectedIndex)
         {
             BorderStyle = BorderStyle.None
         };
 
         int itemH = _theme.Px(28);
         int visibleRows = Math.Clamp(_items.Count, 1, 10);
-        int popupW = Math.Max(Width, _theme.Px(160));
+        int popupW = Math.Max(Width, _items.Max(item => TextRenderer.MeasureText(FormatItem(item), _theme.FontBodyBold).Width) + _theme.Px(40));
         int popupH = (visibleRows * itemH) + _theme.Px(6);
         listBox.Size = new Size(popupW - 4, popupH - 4);
 
@@ -668,16 +676,16 @@ public sealed class ExovanceTabStrip : Control
 
     private void RecalculateTabBounds()
     {
-        int x = _theme.Px(16);
-        int h = Math.Max(_theme.Px(30), Height - _theme.Px(10));
-        int y = (Height - h) / 2;
-
+        if (_tabs.Count == 0) return;
+        int x = _theme.MarginX(Width);
+        int available = Math.Max(1, Width - 2 * x);
+        int[] widths = _tabs.Select(t => TextRenderer.MeasureText(t.Title, _theme.FontBodyBold).Width + _theme.Px(52)).ToArray();
+        int total = widths.Sum();
         for (int i = 0; i < _tabs.Count; i++)
         {
-            var title = _tabs[i].Title;
-            int w = TextRenderer.MeasureText(title, _theme.FontBodyBold).Width + _theme.Px(28);
-            _tabs[i] = (title, new Rectangle(x, y, w, h));
-            x += w + _theme.Px(8);
+            int w = total > available ? (int)((long)widths[i] * available / total) : widths[i];
+            _tabs[i] = (_tabs[i].Title, new Rectangle(x, 0, w, Height));
+            x += w;
         }
     }
 
@@ -685,32 +693,26 @@ public sealed class ExovanceTabStrip : Control
     {
         var g = e.Graphics;
         g.Clear(_theme.BgSurface);
-
-        // Subtle bottom divider line across the full navigation bar
         g.DrawLine(_theme.PenBorder, 0, Height - 1, Width, Height - 1);
-
         for (int i = 0; i < _tabs.Count; i++)
         {
             var (title, rect) = _tabs[i];
             bool active = i == _selectedIndex;
             bool hover = i == _hoverIndex;
-
+            var fg = active ? _theme.AccentPrimary : hover ? _theme.TextPrimary : _theme.TextSecondary;
+            if (hover || (active && Focused))
+                g.FillRectangle(_theme.BrushBgCellHover, Rectangle.Inflate(rect, 0, -_theme.Px(2)));
             if (active)
+                g.FillRectangle(_theme.BrushAccent, rect.X + _theme.Px(6), Height - _theme.Px(3),
+                    Math.Max(1, rect.Width - _theme.Px(12)), _theme.Px(3));
+            if (rect.Width >= TextRenderer.MeasureText(title, _theme.FontBodyBold).Width + _theme.Px(30))
             {
-                DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(8), _theme.BgSelected, _theme.AccentPrimary, Math.Max(1.2f, _theme.Scale));
+                Symbols.Draw(g, (Symbol)i, new Rectangle(rect.X + _theme.Px(11), rect.Y + (Height - _theme.Px(18)) / 2, _theme.Px(18), _theme.Px(18)), fg);
+                rect.X += _theme.Px(24);
+                rect.Width -= _theme.Px(24);
             }
-            else if (hover)
-            {
-                DpiTheme.FillAndDrawRounded(g, rect, _theme.Px(8), _theme.BgCardHover, _theme.BorderHover, 1f);
-            }
-
-            TextRenderer.DrawText(
-                g,
-                title,
-                active ? _theme.FontBodyBold : _theme.FontBody,
-                rect,
-                active ? _theme.AccentPrimary : (hover ? _theme.TextPrimary : _theme.TextSecondary),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, title, active ? _theme.FontBodyBold : _theme.FontBody, rect, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
     }
 
@@ -829,6 +831,7 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
 
     public ExovanceDarkListView(DpiTheme theme)
     {
+        SetStyle(ControlStyles.StandardDoubleClick, true);
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         Columns = new ColumnCollection(this);
         Items = new ItemCollection(this);
@@ -867,8 +870,8 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
         RecalculateVirtualSize();
     }
 
-    private int HeaderHeight => _theme.Px(28);
-    private int RowHeight => _theme.Px(25);
+    private int HeaderHeight => _theme.Px(36);
+    private int RowHeight => _theme.Px(32);
 
     private void RecalculateVirtualSize()
     {
@@ -916,7 +919,7 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
 
         // 1. Draw Data Rows first (clipped below sticky header)
         var rowsClip = new Rectangle(1, headerH, Math.Max(1, ClientSize.Width - 2), Math.Max(1, ClientSize.Height - headerH - 1));
-        var oldClip = g.Clip;
+        using var oldClip = g.Clip;
         g.SetClip(rowsClip);
 
         for (int i = 0; i < Items.Count; i++)
@@ -1019,6 +1022,16 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
             _selectedIndex = hit;
             Invalidate();
         }
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        int row = HitTestRow(e.Y);
+        if (row < 0 || e.Button != MouseButtons.Left) return;
+        string details = string.Join(Environment.NewLine + Environment.NewLine,
+            Items[row].SubItems.Cast<ListViewItem.ListViewSubItem>().Zip(Columns, (value, column) => $"{column.Text}   {value.Text}"));
+        MessageBox.Show(this, details, "Exovance", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private int HitTestRow(int y)

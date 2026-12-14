@@ -76,17 +76,26 @@ public sealed class CpuAffinityGridControl : Control
 
     public int PreferredCompactWidth => Math.Max(_theme.Px(220), _layout.TotalWidth);
 
+    private int _availableWidth;
+    internal void FitWidth(int availableWidth)
+    {
+        if (_availableWidth == availableWidth) return;
+        _availableWidth = availableWidth;
+        RecalculateLayout();
+        Invalidate();
+    }
+
     public void RecalculateLayout()
     {
-        var sampleSize = TextRenderer.MeasureText("CPU 63 LP", _theme.FontMonoBold);
-        // Strictly 2 vertical pod columns inside device cards — compact vertical layout, zero giant horizontal sprawl!
+        var sampleSize = TextRenderer.MeasureText("CPU 63 LP", _theme.FontMonoBold, Size.Empty, TextFormatFlags.NoPadding);
+        // Do not split SMT siblings across columns.
         _layout = CpuAffinityGridLayoutEngine.Compute(
             _cpus,
-            _theme.Px(370),
+            _availableWidth > 0 ? _availableWidth : _theme.Px(370),
             _theme.Dpi,
-            sampleSize.Width,
+            sampleSize.Width + _theme.Px(6),
             sampleSize.Height,
-            maxColumns: 2);
+            maxColumns: 4);
 
         if (Width != _layout.TotalWidth)
         {
@@ -117,7 +126,7 @@ public sealed class CpuAffinityGridControl : Control
                 CoreTier.EfficiencyLowPower => Color.FromArgb(68, 34, 58),
                 _ => _theme.BorderSubtle
             };
-            DpiTheme.FillAndDrawRounded(g, pod.Bounds, _theme.Px(7), Color.FromArgb(13, 19, 30), podBorder, 1f);
+            DpiTheme.FillAndDrawRounded(g, pod.Bounds, _theme.Px(7), _theme.BgControl, podBorder, 1f);
 
             // Draw subtle "#0" physical core number on right edge of pod when space permits
             int tagW = _theme.Px(22);
@@ -144,11 +153,11 @@ public sealed class CpuAffinityGridControl : Control
 
             Color slotFill = selected
                 ? _theme.BgSelectedStrong
-                : hovered ? _theme.BgControlHover : Color.FromArgb(18, 26, 40);
+                : hovered ? _theme.BgControlHover : _theme.BgControl;
 
             Color slotBorder = selected
                 ? _theme.AccentPrimary
-                : hovered ? _theme.BorderHover : Color.FromArgb(30, 42, 62);
+                : hovered ? _theme.BorderHover : Color.Transparent;
 
             DpiTheme.FillAndDrawRounded(g, cell.Bounds, _theme.Px(5), slotFill, slotBorder, selected ? Math.Max(1.4f, 1.3f * _theme.Scale) : 1f);
 
@@ -173,11 +182,9 @@ public sealed class CpuAffinityGridControl : Control
 
             if (selected)
             {
-                TextRenderer.DrawText(
-                    g, "✓", _theme.FontBadge,
-                    new Rectangle(boxX - _theme.Px(2), boxY - _theme.Px(2), boxSize + _theme.Px(4), boxSize + _theme.Px(4)),
-                    _theme.AccentOnPrimaryText,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                using var check = new Pen(_theme.AccentOnPrimaryText, Math.Max(1.5f, _theme.Scale * 1.5f));
+                g.DrawLines(check, [new Point(boxX + _theme.Px(2), boxY + _theme.Px(5)),
+                    new(boxX + _theme.Px(5), boxY + _theme.Px(8)), new(boxX + _theme.Px(9), boxY + _theme.Px(3))]);
             }
 
             string tierSuffix = cell.Tier switch
@@ -236,7 +243,7 @@ public sealed class CpuAffinityGridControl : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if (!Enabled) return;
+        if (!Enabled || e.Button != MouseButtons.Left) return;
         Focus();
         int hit = HitTest(e.Location);
         if (hit >= 0)
@@ -255,26 +262,13 @@ public sealed class CpuAffinityGridControl : Control
         base.OnKeyDown(e);
         if (!Enabled || _layout.Cells.Count == 0) return;
 
-        int step = Math.Max(1, _layout.Columns);
         switch (e.KeyCode)
         {
             case Keys.Right:
-                _focusedIndex = Math.Min(_layout.Cells.Count - 1, _focusedIndex + 1);
-                Invalidate();
-                e.Handled = true;
-                break;
             case Keys.Left:
-                _focusedIndex = Math.Max(0, _focusedIndex - 1);
-                Invalidate();
-                e.Handled = true;
-                break;
             case Keys.Down:
-                _focusedIndex = Math.Min(_layout.Cells.Count - 1, _focusedIndex + step);
-                Invalidate();
-                e.Handled = true;
-                break;
             case Keys.Up:
-                _focusedIndex = Math.Max(0, _focusedIndex - step);
+                _focusedIndex = CpuAffinityGridLayoutEngine.Neighbor(_layout.Cells, _focusedIndex, e.KeyCode);
                 Invalidate();
                 e.Handled = true;
                 break;
@@ -310,7 +304,7 @@ public sealed class CpuAffinityGridControl : Control
 
     private void ToggleIndex(int cellIndex)
     {
-        if (cellIndex < 0 || cellIndex >= _layout.Cells.Count) return;
+        if (!Enabled || cellIndex < 0 || cellIndex >= _layout.Cells.Count) return;
         int cpu = _layout.Cells[cellIndex].IndexInGroup;
         if (cpu is < 0 or >= 64) return;
         AffinityMask = _mask ^ (1UL << cpu);
@@ -358,7 +352,7 @@ public sealed class CpuAffinityGridControl : Control
         {
             get
             {
-                var st = AccessibleStates.Focusable;
+                var st = _owner.Enabled ? AccessibleStates.Focusable : AccessibleStates.Unavailable;
                 if (_index < _owner._layout.Cells.Count)
                 {
                     int cpu = _owner._layout.Cells[_index].IndexInGroup;

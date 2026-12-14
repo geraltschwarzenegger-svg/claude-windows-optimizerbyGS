@@ -43,7 +43,7 @@ public static class XhciDiagnosticsAnalyzer
                     isHighRate
                         ? "High-polling mouse shares xHCI controller with heavy I/O devices"
                         : "Mouse shares xHCI controller with audio/camera/storage traffic",
-                    $"Controller '{ctrl.FriendlyName}' services mouse/dongle alongside: {contenderNames}. Isochronous/bulk transfers share the same xHCI ring, schedule, and IRQ line.",
+                    $"Controller '{ctrl.FriendlyName}' services mouse/dongle alongside: {contenderNames}. Shared hardware alone does not establish a latency problem.",
                     unusedCpuDirect.Count > 0
                         ? $"Move your mouse/dongle to unused CPU-Direct xHCI '{unusedCpuDirect[0].FriendlyName}' ({unusedCpuDirect[0].Location.FormatBdf()})."
                         : "Move audio, microphone, webcam, or USB drives to a different xHCI controller (e.g., front-panel or secondary chipset ports)."));
@@ -107,9 +107,9 @@ public static class XhciDiagnosticsAnalyzer
                 findings.Add(new XhciDiagnosticFinding(
                     "XHCI_MSI_DISABLED",
                     XhciFindingSeverity.Warning,
-                    "xHCI controller is using legacy INTx instead of MSI/MSI-X",
-                    $"'{ctrl.FriendlyName}' advertises {ctrl.MsiCapability} but MSI Mode is currently disabled.",
-                    "Enable MSI Mode (MessageNumberLimit = driver default or supported limit) to eliminate shared INTx line contention."));
+                    "MSI is not confirmed in the controller settings",
+                    $"'{ctrl.FriendlyName}' advertises {ctrl.MsiCapability} but the registry has no readable MSI enable flag.",
+                    "Check the active resource allocation and driver settings before making changes."));
             }
 
             // 6. Active gaming xHCI pinned to Core 0

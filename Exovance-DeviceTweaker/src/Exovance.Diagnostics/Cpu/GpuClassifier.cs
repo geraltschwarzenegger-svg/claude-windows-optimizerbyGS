@@ -19,7 +19,7 @@ public static partial class GpuClassifier
     [GeneratedRegex(@"\b(610M|660M|680M|740M|760M|780M|880M|890M|Radeon\(TM\)\s+Graphics|Radeon\s+Graphics|Vega\s+(3|6|7|8|9|10|11))\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AmdIntegratedRegex();
 
-    [GeneratedRegex(@"\b(RX\s+\d|Radeon\s+Pro\s+W|Instinct|FirePro)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(RX\s+\d+\w*|Radeon\s+Pro\s+W\d+\w*|Instinct|FirePro)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AmdDiscreteRegex();
 
     [GeneratedRegex(@"\b(Microsoft\s+Basic|Parsec|VMware|VirtualBox|DisplayLink|Indirect\s+Display|Meta\s+Virtual|Citrix|LuminonCore)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -70,8 +70,8 @@ public static partial class GpuClassifier
                 return GpuClass.Integrated;
             }
 
-            // Discrete Radeon cards sit behind downstream PCIe bridges (Bus >= 1), though APUs can sit on internal bus too.
-            return GpuClass.Discrete;
+            // A PCI vendor ID alone cannot distinguish an AMD APU from a discrete Radeon.
+            return GpuClass.Unknown;
         }
 
         return GpuClass.Unknown;

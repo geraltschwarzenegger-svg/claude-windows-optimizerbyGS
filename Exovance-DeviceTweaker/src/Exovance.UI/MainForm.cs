@@ -21,6 +21,16 @@ public sealed class MainForm : Form
     private readonly UnifiedOptimizationPlanner _planner = new();
 
     private HardwareSystemSnapshot? _snapshot;
+    private bool _refreshing;
+    private bool _rescanRequested;
+    private bool _previewOpen;
+    private bool _applyingLayout;
+    private bool _needsRefresh;
+    private UsbTopologySnapshot? _baselineUsb;
+    private readonly bool _elevated = IsProcessElevated();
+    private readonly Panel _empty = new();
+    private string L(string ru, string en) => _language == UiLanguage.Ru ? ru : en;
+
     private CoreMapSnapshot? _liveCoreMap;
     private RawInputMonitorWorker? _rawWorker;
     private DeviceCategory? _activeCategoryFilter;
@@ -79,6 +89,9 @@ public sealed class MainForm : Form
     private Panel _footerBar = null!;
     private string _footerText = string.Empty;
 
+    private static Size FitScreen(Size requested, Size available) =>
+        new(Math.Min(requested.Width, available.Width), Math.Min(requested.Height, available.Height));
+
     public MainForm(IHardwareSystemScanner? scanner = null, IStateStore? stateStore = null)
     {
         AutoScaleMode = AutoScaleMode.None;
@@ -94,14 +107,16 @@ public sealed class MainForm : Form
         };
 
         Text = UiStrings.Get("AppTitle", _language);
-        MinimumSize = new Size(940, 660);
-        Size = new Size(_theme.Px(1240), _theme.Px(860));
+        MinimumSize = new Size(_theme.Px(740), _theme.Px(480));
+        Size = FitScreen(new Size(_theme.Px(1240), _theme.Px(900)), Screen.FromPoint(Cursor.Position).WorkingArea.Size);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = _theme.BgRoot;
         ForeColor = _theme.TextPrimary;
         KeyPreview = true;
 
         BuildShell();
+        ActiveControl = _tabStrip;
+        SetEditingEnabled(false);
         ApplyThemeAndLayout();
     }
 
@@ -122,7 +137,7 @@ public sealed class MainForm : Form
         _btnApplyPending = new ExovanceButton(_theme, "APPLY", ExovanceButtonVariant.PrimaryAccent) { Enabled = false };
         _btnApplyPending.Click += (_, _) => PreviewAndApplyManualEdits();
 
-        _btnAutoPreview = new ExovanceButton(_theme, "AUTO OPTIMIZATION");
+        _btnAutoPreview = new ExovanceButton(_theme, "AUTO OPTIMIZATION", ExovanceButtonVariant.PrimaryAccent);
         _btnAutoPreview.Click += (_, _) => ShowAutoPlanPreview();
 
         _btnAudit = new ExovanceButton(_theme, "AUDIT");
@@ -143,7 +158,7 @@ public sealed class MainForm : Form
         _btnRefresh = new ExovanceButton(_theme, "REFRESH");
         _btnRefresh.Click += async (_, _) => await RefreshHardwareAsync();
 
-        _btnTheme = new ExovanceButton(_theme, "Тема: Royal Gold");
+        _btnTheme = new ExovanceButton(_theme, "Theme");
         _btnTheme.Click += (_, _) =>
         {
             _palette = _palette == ExovanceColorPalette.RoyalCarbonGold
@@ -151,7 +166,6 @@ public sealed class MainForm : Form
                 : ExovanceColorPalette.RoyalCarbonGold;
             var old = _theme;
             _theme = new DpiTheme(DeviceDpi, _palette);
-            _btnTheme.Text = _palette == ExovanceColorPalette.RoyalCarbonGold ? "Тема: Royal Gold" : "Тема: Cobalt";
             ApplyThemeAndLayout();
             old.Dispose();
         };
@@ -170,7 +184,7 @@ public sealed class MainForm : Form
         ]);
 
         // 2. Dark Segmented Tab Bar + Page Deck
-        _tabStrip = new ExovanceTabStrip(_theme) { Dock = DockStyle.Top };
+        _tabStrip = new ExovanceTabStrip(_theme) { Dock = DockStyle.Top, TabIndex = 0 };
         _tabStrip.SelectedIndexChanged += (_, idx) => SwitchActivePage(idx);
 
         _pageDeck = new Panel { Dock = DockStyle.Fill, BackColor = _theme.BgRoot };
@@ -211,12 +225,10 @@ public sealed class MainForm : Form
         _searchFrame = new Panel();
         _searchFrame.Paint += (_, pe) =>
         {
-            pe.Graphics.Clear(_theme.BgSurface);
+            pe.Graphics.Clear(_theme.BgRoot);
             DpiTheme.FillAndDrawRounded(pe.Graphics, new Rectangle(0, 0, _searchFrame.Width - 1, _searchFrame.Height - 1),
                 _theme.Px(7), _theme.BgControl, _theme.BorderSubtle, 1f);
-            TextRenderer.DrawText(pe.Graphics, "⌕", _theme.FontBodyBold,
-                new Rectangle(_theme.Px(6), 0, _theme.Px(20), _searchFrame.Height), _theme.TextSecondary,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            Symbols.Draw(pe.Graphics, Symbol.Search, new Rectangle(_theme.Px(10), _theme.Px(8), _theme.Px(16), _theme.Px(16)), _theme.TextSecondary);
         };
         _searchBox = new TextBox
         {
@@ -228,7 +240,19 @@ public sealed class MainForm : Form
         _filterBar.Controls.Add(_searchFrame);
 
         _devicesScrollHost = new ExovanceDarkScrollPanel { Dock = DockStyle.Fill };
-        _devicesScrollHost.Resize += (_, _) => LayoutDeviceCards();
+        _devicesScrollHost.ClientSizeChanged += (_, _) => LayoutDeviceCards();
+        _empty.Dock = DockStyle.Fill;
+        _empty.Paint += (_, e) =>
+        {
+            e.Graphics.Clear(_theme.BgRoot);
+            string message = _refreshing ? UiStrings.Get("StatusScanning", _language)
+                : _snapshot is null || _snapshot.Devices.Count == 0
+                    ? L("Устройства не обнаружены. Обновите список (F5).", "No devices found. Refresh with F5.")
+                    : L("Нет совпадений. Измените фильтр или запрос.", "No matches. Change the filter or search.");
+            TextRenderer.DrawText(e.Graphics, message, _theme.FontBody, _empty.ClientRectangle,
+                _theme.TextSecondary, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        };
+        _devicesScrollHost.Controls.Add(_empty);
         _pageDevices.Controls.Add(_devicesScrollHost);
         _pageDevices.Controls.Add(_filterBar);
 
@@ -259,16 +283,23 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             UseMnemonic = false,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "   🛡  " + XhciDiagnosticsAnalyzer.ImodUserModeHonestNote
+            Text = "    " + XhciDiagnosticsAnalyzer.ImodUserModeHonestNote
         };
         _xhciScrollHost = new ExovanceDarkScrollPanel { Dock = DockStyle.Fill };
-        _xhciScrollHost.Resize += (_, _) => LayoutXhciCards();
+        _xhciScrollHost.ClientSizeChanged += (_, _) => LayoutXhciCards();
         _pageXhci.Controls.Add(_xhciScrollHost);
         _pageXhci.Controls.Add(_xhciImodBanner);
 
         // Page 3: Raw Input Worker (structured ExovanceDarkListView!)
         _rawTopPanel = new Panel { Dock = DockStyle.Top };
         _btnToggleRaw = new ExovanceButton(_theme, "START RAW INPUT", ExovanceButtonVariant.PrimaryAccent);
+        _rawTopPanel.Paint += (_, e) =>
+        {
+            var r = new Rectangle(_btnToggleRaw.Right + _theme.Px(16), 0,
+                Math.Max(1, _rawTopPanel.Width - _btnToggleRaw.Right - _theme.Px(32)), _rawTopPanel.Height);
+            TextRenderer.DrawText(e.Graphics, L("Двигайте мышь. Интервалы оценены по пакетам Windows.", "Move the mouse. Intervals are estimated from Windows batches."),
+                _theme.FontSmall, r, _theme.TextSecondary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        };
         _btnToggleRaw.Click += (_, _) => ToggleRawInput();
         _rawTopPanel.Controls.Add(_btnToggleRaw);
 
@@ -335,11 +366,19 @@ public sealed class MainForm : Form
         {
             pages[i].Visible = i == index;
         }
+        if (index == 0) LayoutDeviceCards();
+        if (index == 2 && _snapshot is not null) RebuildXhciCards(_snapshot);
     }
 
     private void ApplyLocalizedText()
     {
         Text = UiStrings.Get("AppTitle", _language);
+        _btnTheme.Text = L("Тема", "Theme");
+        _btnLang.Text = L("EN", "RU");
+        string[] labels = [L("Все", "All"), "GPU", "USB", L("Сеть", "Network"), L("Аудио", "Audio"), L("Диски", "Storage")];
+        for (int i = 0; i < _filterButtons.Count; i++) _filterButtons[i].Btn.Text = labels[i];
+        foreach (var card in _deviceCards) card.SetLanguage(_language);
+        _empty.Invalidate();
         _btnAutoPreview.Text = UiStrings.Get("BtnAuto", _language);
         _btnAudit.Text = UiStrings.Get("BtnAudit", _language);
         _btnBackup.Text = UiStrings.Get("BtnBackup", _language);
@@ -372,11 +411,7 @@ public sealed class MainForm : Form
             UiStrings.Get("ProfileCompact", _language)
         ], prevIdx);
 
-        if (_snapshot is null)
-        {
-            _footerText = UiStrings.Get("StatusReady", _language);
-            _footerBar.Invalidate();
-        }
+        if (!_refreshing && !_needsRefresh) UpdateSummary();
         _headerPanel.Invalidate();
     }
 
@@ -385,137 +420,107 @@ public sealed class MainForm : Form
         var g = e.Graphics;
         g.Clear(_theme.BgSurface);
 
-        int pad = _theme.Px(18);
-        // Brand emblem bar + Wordmark
-        var markRect = new Rectangle(pad, _theme.Px(14), _theme.Px(10), _theme.Px(22));
-        DpiTheme.FillAndDrawRounded(g, markRect, _theme.Px(3), _theme.AccentSecondary, Color.Transparent, 0f);
-
-        TextRenderer.DrawText(g, "EXOVANCE", _theme.FontHero, new Point(pad + _theme.Px(16), _theme.Px(12)), _theme.TextPrimary, TextFormatFlags.NoPrefix);
-        int exoW = TextRenderer.MeasureText("EXOVANCE", _theme.FontHero).Width;
-        TextRenderer.DrawText(g, "DEVICE TWEAKER  /  3.0", _theme.FontBodyBold, new Point(pad + _theme.Px(24) + exoW, _theme.Px(17)), _theme.AccentSecondary, TextFormatFlags.NoPrefix);
-
-        TextRenderer.DrawText(g, UiStrings.Get("Subtitle", _language), _theme.FontSmall, new Point(pad, _theme.Px(40)), _theme.TextSecondary, TextFormatFlags.NoPrefix);
-
-        // Right-aligned PMv2 & Elevation Badges
-        bool isPmV2 = IsHandleCreated && NativeUserAndDpiApi.IsWindowPerMonitorV2(Handle);
-        bool isAdmin = IsProcessElevated();
-        int dpiPct = (int)Math.Round(DeviceDpi * 100.0 / 96.0);
-        int bx = _headerPanel.Width - pad;
-
-        string adminTxt = isAdmin ? UiStrings.Get("AdminBadge", _language).ToUpperInvariant() : UiStrings.Get("ReadOnlyBadge", _language).ToUpperInvariant();
-        int aw = TextRenderer.MeasureText(adminTxt, _theme.FontBadge).Width + _theme.Px(14);
-        bx -= aw;
-        _theme.DrawPillBadge(g, adminTxt, bx, _theme.Px(15), isAdmin ? _theme.StatusOk : _theme.StatusWarn,
-            isAdmin ? Color.FromArgb(14, 42, 34) : Color.FromArgb(42, 28, 12), isAdmin ? _theme.AccentPrimaryDim : _theme.StatusWarn);
-        bx -= _theme.Px(8);
-
-        string dpiTxt = $"{(isPmV2 ? "PMv2" : "DPI")} {dpiPct}%  •  .NET 10";
-        int dw = TextRenderer.MeasureText(dpiTxt, _theme.FontBadge).Width + _theme.Px(14);
-        bx -= dw;
-        _theme.DrawPillBadge(g, dpiTxt, bx, _theme.Px(15), _theme.AccentSecondary, Color.FromArgb(14, 28, 46), _theme.AccentSecondary);
-
-        // Hardware Telemetry Strip (SMT | Hybrid | CPPC | Dual CCD | Core 0 | Collisions | MSI)
-        if (_snapshot is not null)
+        int P(int n) => _theme.Px(n);
+        int x = _theme.MarginX(_headerPanel.Width);
+        const TextFormatFlags line = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
+        Symbols.Draw(g, Symbol.Brand, new Rectangle(x, P(16), P(32), P(32)), _theme.AccentPrimary);
+        TextRenderer.DrawText(g, "Exovance", _theme.FontHero, new Rectangle(x + P(43), 0, P(122), P(64)), _theme.TextPrimary, line);
+        int cpuX = x + P(164);
+        g.DrawLine(_theme.PenBorder, cpuX - P(14), P(17), cpuX - P(14), P(47));
+        int right = _btnTheme.Left - P(15);
+        string access = UiStrings.Get(_elevated ? "AdminBadge" : "ReadOnlyBadge", _language);
+        int accessW = TextRenderer.MeasureText(access, _theme.FontSmall).Width + P(16);
+        if (right - accessW > cpuX + P(245))
         {
-            var cpu = _snapshot.Cpu;
-            int ty = _theme.Px(64);
-            int tx = pad;
-
-            void DrawStat(string key, string val, Color valColor)
-            {
-                TextRenderer.DrawText(g, key, _theme.FontSmall, new Point(tx, ty), _theme.TextSecondary, TextFormatFlags.NoPrefix);
-                tx += TextRenderer.MeasureText(key, _theme.FontSmall).Width + _theme.Px(2);
-                TextRenderer.DrawText(g, val, _theme.FontBodyBold, new Point(tx, ty - _theme.Px(1)), valColor, TextFormatFlags.NoPrefix);
-                tx += TextRenderer.MeasureText(val, _theme.FontBodyBold).Width + _theme.Px(16);
-            }
-
-            DrawStat("CPU:", $"{cpu.BrandName} ({cpu.TotalPhysicalCores}C/{cpu.TotalLogicalCount}T)", _theme.TextPrimary);
-            DrawStat("SMT:", cpu.HasSmt ? "On" : "Off", cpu.HasSmt ? _theme.AccentPrimary : _theme.TextSecondary);
-            DrawStat("Hybrid:", cpu.IsHybrid ? (cpu.HasLowPowerECores ? "P+E+LP-E" : "P+E") : "Off", cpu.IsHybrid ? _theme.TierPCore : _theme.TextSecondary);
-            DrawStat("Dual CCD:", cpu.IsDualCcd || cpu.IsMultiCcd ? $"On ({cpu.CcdDomains.Count})" : "Off", (cpu.IsDualCcd || cpu.IsMultiCcd) ? _theme.AccentPrimary : _theme.TextSecondary);
-
-            if (_liveCoreMap is not null)
-            {
-                DrawStat("Core 0:", $"{_liveCoreMap.Core0DeviceCount} pinned", _liveCoreMap.Core0DeviceCount == 0 ? _theme.StatusOk : _theme.StatusWarn);
-                DrawStat("Collisions:", $"{_liveCoreMap.CollisionCoreCount} core(s)", _liveCoreMap.CollisionCoreCount == 0 ? _theme.StatusOk : _theme.StatusCritical);
-            }
+            right -= accessW;
+            using var brush = new SolidBrush(_elevated ? _theme.StatusOk : _theme.StatusWarn);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.FillEllipse(brush, right, P(29), P(7), P(7));
+            TextRenderer.DrawText(g, access, _theme.FontSmall, new Rectangle(right + P(14), 0, accessW, P(64)), _theme.TextSecondary, line);
+            right -= P(16);
         }
+        var cpu = _snapshot?.Cpu;
+        string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
+        string details = cpu is null ? "Device Tweaker 3.0" :
+            $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
+            $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
+        int w = Math.Max(1, right - cpuX);
+        if (w < P(360) && cpu is not null) details = $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    Core 0  {_liveCoreMap?.Core0DeviceCount}";
+        TextRenderer.DrawText(g, processor, _theme.FontBodyBold, new Rectangle(cpuX, P(11), w, P(21)), _theme.TextPrimary, line);
+        TextRenderer.DrawText(g, details, _theme.FontSmall, new Rectangle(cpuX, P(32), w, P(21)), _theme.TextMuted, line);
     }
 
-    private void PaintFilterBarHud(object? sender, PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.Clear(_theme.BgRoot);
-        int maxW = _theme.Px(960);
-        int barW = Math.Clamp(_filterBar.Width - _theme.Px(28), _theme.Px(580), maxW);
-        int barX = Math.Max(_theme.Px(14), (_filterBar.Width - barW) / 2);
-        var well = new Rectangle(barX, _theme.Px(6), barW, _filterBar.Height - _theme.Px(10));
-        DpiTheme.FillAndDrawRounded(g, well, _theme.Px(10), _theme.BgSurface, _theme.BorderInset, 1f);
-    }
+    private void PaintFilterBarHud(object? sender, PaintEventArgs e) => e.Graphics.Clear(_theme.BgRoot);
 
     private void ApplyThemeAndLayout()
     {
+        if (_applyingLayout || _footerBar is null) return;
+        _applyingLayout = true;
         SuspendLayout();
         try
         {
             BackColor = _theme.BgRoot;
             ForeColor = _theme.TextPrimary;
             _pageDeck.BackColor = _theme.BgRoot;
-
-            int pad = _theme.Px(18);
-            int maxRight = Math.Max(_theme.Px(780), ClientSize.Width - pad);
-            int btnH = _theme.Px(31);
-            int gap = _theme.Px(8);
-            int curX = pad;
-            int curY = _theme.Px(90);
-
-            _profileSelector.UpdateTheme(_theme);
-            _profileSelector.SetBounds(curX, curY, _theme.Px(245), btnH);
-            curX += _profileSelector.Width + _theme.Px(6);
-
-            ExovanceButton[] toolbarBtns = [_btnApplyPending, _btnAutoPreview, _btnAudit, _btnBackup, _btnRestore, _btnReset, _btnExport, _btnRefresh, _btnTheme, _btnLang];
-            foreach (var btn in toolbarBtns)
+            _headerPanel.BackColor = _theme.BgSurface;
+            _filterBar.BackColor = _theme.BgRoot;
+            int P(int n) => _theme.Px(n);
+            int pad = _theme.MarginX(ClientSize.Width);
+            int right = ClientSize.Width - pad;
+            int gap = P(8);
+            int btnH = P(34);
+            int x = right;
+            foreach (var btn in new[] { _btnLang, _btnTheme })
             {
                 btn.UpdateTheme(_theme);
-                int w = Math.Max(_theme.Px(64), TextRenderer.MeasureText(btn.Text, _theme.FontBodyBold).Width + _theme.Px(18));
-                if (curX + w > maxRight && curX > pad)
-                {
-                    curX = pad;
-                    curY += btnH + _theme.Px(6);
-                }
-                btn.SetBounds(curX, curY, w, btnH);
-                curX += w + _theme.Px(6);
+                int w = btn == _btnLang ? P(48) : P(76);
+                btn.SetBounds(x - w, P(16), w, P(32));
+                x -= w + gap;
             }
-
-            _headerPanel.Height = curY + btnH + _theme.Px(12);
+            int y = P(66);
+            _profileSelector.UpdateTheme(_theme);
+            _profileSelector.SetBounds(pad, y, P(158), btnH);
+            x = _profileSelector.Right + gap;
+            foreach (var btn in new[] { _btnAutoPreview, _btnApplyPending, _btnAudit, _btnBackup, _btnRestore, _btnReset, _btnExport, _btnRefresh })
+            {
+                btn.UpdateTheme(_theme);
+                string label = btn == _btnApplyPending ? UiStrings.Get("BtnApply", _language) + " (99)" : btn.Text;
+                int width = Math.Max(P(58), TextRenderer.MeasureText(label, _theme.FontBodyBold).Width + P(16));
+                if (x + width > right)
+                {
+                    x = pad;
+                    y += btnH + gap;
+                }
+                if (btn == _btnRefresh) x = right - width;
+                btn.SetBounds(x, y, width, btnH);
+                x += width + gap;
+            }
+            _headerPanel.Height = y + btnH + P(6);
             _headerPanel.Invalidate();
-
-            _tabStrip.Height = _theme.Px(44);
+            _tabStrip.Height = P(46);
             _tabStrip.UpdateTheme(_theme);
 
-            // Centered Filter bar aligned to the exact MaxCardWidth spine!
-            _filterBar.Height = _theme.Px(48);
-            int maxSpineW = _theme.Px(960);
-            int spineW = Math.Clamp(ClientSize.Width - _theme.Px(28), _theme.Px(580), maxSpineW);
-            int spineLeft = Math.Max(_theme.Px(14), (ClientSize.Width - spineW) / 2);
-            int fx = spineLeft + _theme.Px(12);
+            int fx = pad;
             foreach (var (b, cat) in _filterButtons)
             {
                 b.UpdateTheme(_theme);
                 b.IsActiveChip = _activeCategoryFilter == cat;
-                int bw = Math.Max(_theme.Px(58), TextRenderer.MeasureText(b.Text, _theme.FontSmall).Width + _theme.Px(22));
-                b.SetBounds(fx, _theme.Px(12), bw, _theme.Px(26));
-                fx += bw + _theme.Px(6);
+                int bw = Math.Max(P(54), TextRenderer.MeasureText(b.Text, _theme.FontSmall).Width + P(18));
+                b.SetBounds(fx, P(14), bw, P(30));
+                fx += bw + P(4);
             }
-
             _searchBox.Font = _theme.FontBody;
             _searchBox.BackColor = _theme.BgControl;
             _searchBox.ForeColor = _theme.TextPrimary;
-            int searchW = Math.Max(_theme.Px(180), spineLeft + spineW - fx - _theme.Px(22));
-            _searchFrame.SetBounds(fx + _theme.Px(10), _theme.Px(11), searchW, _theme.Px(28));
-            _searchBox.SetBounds(_theme.Px(26), _theme.Px(5), searchW - _theme.Px(34), _theme.Px(18));
+            bool wrap = right - fx < P(216);
+            int searchW = Math.Min(P(310), right - (wrap ? pad : fx));
+            searchW = Math.Max(P(160), searchW);
+            _filterBar.Height = P(wrap ? 96 : 58);
+            _searchFrame.SetBounds(wrap ? pad : right - searchW, P(wrap ? 54 : 13), searchW, P(32));
+            _searchBox.SetBounds(P(32), (P(32) - _searchBox.PreferredHeight) / 2, searchW - P(40), _searchBox.PreferredHeight);
+            _searchFrame.Invalidate();
             _filterBar.Invalidate();
-
             _devicesScrollHost.BackColor = _theme.BgRoot;
             _xhciScrollHost.BackColor = _theme.BgRoot;
 
@@ -541,6 +546,7 @@ public sealed class MainForm : Form
 
             // Raw Input & Network ListViews
             _rawTopPanel.BackColor = _theme.BgRoot;
+            _rawTopPanel.Invalidate();
             _rawTopPanel.Height = _theme.Px(48);
             _btnToggleRaw.UpdateTheme(_theme);
             _btnToggleRaw.SetBounds(_theme.Px(16), _theme.Px(9), _theme.Px(185), _theme.Px(30));
@@ -559,6 +565,7 @@ public sealed class MainForm : Form
         finally
         {
             ResumeLayout(performLayout: true);
+            _applyingLayout = false;
         }
     }
 
@@ -577,8 +584,10 @@ public sealed class MainForm : Form
         base.OnDpiChanged(e);
         var oldTheme = _theme;
         _theme = new DpiTheme(e.DeviceDpiNew, _palette);
+        MinimumSize = FitScreen(new Size(_theme.Px(740), _theme.Px(480)), Screen.FromControl(this).WorkingArea.Size);
         ApplyThemeAndLayout();
         oldTheme.Dispose();
+        if (!_refreshing && !_needsRefresh) UpdateSummary();
     }
 
     protected override void OnResize(EventArgs e)
@@ -603,6 +612,13 @@ public sealed class MainForm : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (e.Control && e.KeyCode == Keys.F)
+        {
+            _tabStrip.SelectedIndex = 0;
+            _searchBox.Focus();
+            _searchBox.SelectAll();
+            e.SuppressKeyPress = true;
+        }
         if (e.KeyCode == Keys.F5)
         {
             _ = RefreshHardwareAsync();
@@ -612,24 +628,70 @@ public sealed class MainForm : Form
 
     public async Task RefreshHardwareAsync()
     {
+        if (IsDisposed || Disposing) return;
+        if (_refreshing || _previewOpen)
+        {
+            _rescanRequested = true;
+            return;
+        }
+        if (!_needsRefresh && _deviceCards.Any(c => c.HasPendingChanges))
+        {
+            _footerText = L("Обновление отложено. Примените или отмените правки.", "Refresh paused. Apply or revert your edits.");
+            _footerBar.Invalidate();
+            return;
+        }
+        _refreshing = true;
         _footerText = UiStrings.Get("StatusScanning", _language);
         _footerBar.Invalidate();
+        _empty.Invalidate();
         _btnRefresh.Enabled = false;
+        SetEditingEnabled(false);
         try
         {
-            var snap = await Task.Run(() => _scanner.Scan());
-            LoadSnapshotIntoUi(snap);
+            do
+            {
+                _rescanRequested = false;
+                var snap = await Task.Run(() => _scanner.Scan());
+                if (IsDisposed || Disposing) return;
+                if (!_rescanRequested)
+                {
+                    LoadSnapshotIntoUi(snap);
+                    _needsRefresh = false;
+                }
+            } while (_rescanRequested);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (IsDisposed || Disposing) return;
+            _needsRefresh = true;
+            _footerText = L("Сканирование не удалось. F5 для повтора. ", "Scan failed. Press F5 to retry. ") + ex.Message;
+            _footerBar.Invalidate();
         }
         finally
         {
-            _btnRefresh.Enabled = true;
+            _refreshing = false;
+            if (!IsDisposed && !Disposing)
+            {
+                _btnRefresh.Enabled = true;
+                _empty.Invalidate();
+                SetEditingEnabled(!_needsRefresh);
+            }
         }
+    }
+
+    private void SetEditingEnabled(bool enabled)
+    {
+        _devicesScrollHost.Enabled = enabled;
+        _btnAudit.Enabled = _btnExport.Enabled = _btnBackup.Enabled = _btnToggleRaw.Enabled = enabled;
+        UpdatePendingApplyButtonText();
     }
 
     public void LoadSnapshotIntoUi(HardwareSystemSnapshot snap)
     {
         ArgumentNullException.ThrowIfNull(snap);
+        if (_rawWorker is not null) StopRawInput();
         _snapshot = snap;
+        _baselineUsb = snap.Usb;
         _liveCoreMap = CoreMapAnalyzer.BuildFromLiveDevices(snap.Cpu, snap.Devices);
 
         ApplyLocalizedText();
@@ -639,9 +701,21 @@ public sealed class MainForm : Form
         RenderNetworkInspector(snap);
         _headerPanel.Invalidate();
 
-        _footerText =
-            $"Ready — {snap.Devices.Count} hardware endpoints  •  xHCI Controllers: {snap.Usb.Controllers.Count} (Alerts: {snap.Usb.Controllers.Sum(c => c.Findings.Count)})  •  " +
-            $"Physical NICs: {snap.NetworkAdapters.Count(n => !n.IsVirtual)} (Virtual isolated: {snap.NetworkAdapters.Count(n => n.IsVirtual)})";
+        if (!_refreshing) SetEditingEnabled(true);
+        UpdateSummary();
+    }
+
+    private void UpdateSummary()
+    {
+        if (_snapshot is not { } snap)
+        {
+            _footerText = UiStrings.Get("StatusReady", _language);
+            _footerBar.Invalidate();
+            return;
+        }
+        _footerText = L($"Устройств  {snap.Devices.Count}     /     USB-контроллеров  {snap.Usb.Controllers.Count}     /     Физических адаптеров  {snap.NetworkAdapters.Count(n => !n.IsVirtual)}",
+            $"Devices  {snap.Devices.Count}     /     USB controllers  {snap.Usb.Controllers.Count}     /     Physical adapters  {snap.NetworkAdapters.Count(n => !n.IsVirtual)}")
+            + $"      ·      {(_elevated ? UiStrings.Get("AdminBadge", _language) : UiStrings.Get("ReadOnlyBadge", _language))}     ·     {DeviceDpi * 100 / 96}%";
         _footerBar.Invalidate();
     }
 
@@ -663,7 +737,8 @@ public sealed class MainForm : Form
 
             foreach (var dev in snap.Devices)
             {
-                var card = new DeviceCardControl(_theme, dev, snap.Cpu.Group0Cpus);
+                var card = new DeviceCardControl(_theme, dev, snap.Cpu.Group0Cpus, snap.Cpu.IsMultiGroup || snap.Cpu.TopologySource == "Environment.ProcessorCount fallback");
+                card.SetLanguage(_language);
                 card.PendingStateChanged += (_, _) =>
                 {
                     UpdatePendingApplyButtonText();
@@ -698,35 +773,41 @@ public sealed class MainForm : Form
         }
 
         _devicesScrollHost.AutoScrollPosition = Point.Empty;
+        bool any = false;
         foreach (var card in _deviceCards)
         {
             bool catOk = !_activeCategoryFilter.HasValue || card.Device.Category == _activeCategoryFilter.Value;
             bool textOk = string.IsNullOrEmpty(q) ||
                           card.Device.FriendlyName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                           card.Device.InstanceId.Contains(q, StringComparison.OrdinalIgnoreCase);
-            card.Visible = catOk && textOk;
+            card.MatchesFilter = catOk && textOk;
+            card.Visible = card.MatchesFilter;
+            any |= card.MatchesFilter;
         }
+        _empty.Visible = !any;
+        _empty.Invalidate();
 
         LayoutDeviceCards();
     }
 
     private void LayoutDeviceCards()
     {
-        int pad = _theme.Px(14);
-        int availW = Math.Max(_theme.Px(600), _devicesScrollHost.ClientSize.Width - (pad * 2));
-        int cardW = Math.Min(_theme.Px(960), availW);
+        int pad = _theme.MarginX(ClientSize.Width);
+        int hostWidth = _devicesScrollHost.ClientSize.Width;
+        int availW = Math.Max(_theme.Px(600), hostWidth - (pad * 2));
+        int cardW = Math.Min(_theme.Px(1220), availW);
         int cardX = Math.Max(pad, (_devicesScrollHost.ClientSize.Width - cardW) / 2);
 
-        // Unshifted logical content height + negative scroll offset = rock-solid WinForms AutoScroll that NEVER disappears!
+        // Always position from logical content coordinates and the current scroll offset.
         int scrollOffset = _devicesScrollHost.AutoScrollPosition.Y;
-        int logicalY = _theme.Px(10);
+        int logicalY = 0;
 
         _devicesScrollHost.SuspendLayout();
         try
         {
             foreach (var card in _deviceCards)
             {
-                if (!card.Visible) continue;
+                if (!card.MatchesFilter) continue;
                 if (card.Width != cardW)
                 {
                     card.Width = cardW;
@@ -739,7 +820,10 @@ public sealed class MainForm : Form
         }
         finally
         {
-            _devicesScrollHost.ResumeLayout(performLayout: false);
+            _devicesScrollHost.ResumeLayout(performLayout: true);
+            // WinForms can keep the virtual width from before a resize when only Y changed.
+            if (_devicesScrollHost.DisplayRectangle.Width > _devicesScrollHost.ClientSize.Width)
+                _devicesScrollHost.PerformLayout();
         }
     }
 
@@ -782,9 +866,9 @@ public sealed class MainForm : Form
 
     private void LayoutXhciCards()
     {
-        int pad = _theme.Px(14);
+        int pad = _theme.MarginX(ClientSize.Width);
         int availW = Math.Max(_theme.Px(600), _xhciScrollHost.ClientSize.Width - (pad * 2));
-        int cardW = Math.Min(_theme.Px(960), availW);
+        int cardW = Math.Min(_theme.Px(1220), availW);
         int cardX = Math.Max(pad, (_xhciScrollHost.ClientSize.Width - cardW) / 2);
 
         int scrollOffset = _xhciScrollHost.AutoScrollPosition.Y;
@@ -807,7 +891,10 @@ public sealed class MainForm : Form
         }
         finally
         {
-            _xhciScrollHost.ResumeLayout(performLayout: false);
+            _xhciScrollHost.ResumeLayout(performLayout: true);
+            // WinForms can keep the virtual width from before a resize when only Y changed.
+            if (_xhciScrollHost.DisplayRectangle.Width > _xhciScrollHost.ClientSize.Width)
+                _xhciScrollHost.PerformLayout();
         }
     }
 
@@ -829,7 +916,7 @@ public sealed class MainForm : Form
                     ? $"Virtual isolated ({nic.VirtualReason})"
                     : nic.HasRssDrift
                         ? "⚠ " + string.Join(" | ", nic.RssDriftDetails)
-                        : (nic.IsModdedDriverLikely ? "✓ Modded NetAdapterCx" : "✓ Aligned");
+                        : (nic.LiveCimRss is null ? L("Нет данных", "Unknown") : L("Нет расхождений", "No drift detected"));
 
                 var item = new ListViewItem([
                     nic.IsVirtual ? "VIRTUAL" : nic.DriverModel.ToString(),
@@ -858,7 +945,12 @@ public sealed class MainForm : Form
         _btnApplyPending.Text = pendingCount > 0
             ? $"{UiStrings.Get("BtnApply", _language)} ({pendingCount})"
             : UiStrings.Get("BtnApply", _language);
-        _btnApplyPending.Enabled = pendingCount > 0;
+        _btnApplyPending.Enabled = pendingCount > 0 && !_refreshing && !_needsRefresh;
+        _btnAutoPreview.Variant = pendingCount > 0 ? ExovanceButtonVariant.Secondary : ExovanceButtonVariant.PrimaryAccent;
+        bool available = _snapshot is not null && pendingCount == 0 && !_refreshing && !_needsRefresh;
+        _btnAutoPreview.Enabled = available && _snapshot!.Devices.Count > 0;
+        _btnRestore.Enabled = _btnReset.Enabled = available && !_snapshot!.Cpu.IsMultiGroup &&
+            _snapshot.Cpu.TopologySource != "Environment.ProcessorCount fallback" && _snapshot.CurrentRegistryStates.Count > 0;
     }
 
     private void PreviewAndApplyManualEdits()
@@ -919,10 +1011,17 @@ public sealed class MainForm : Form
 
     private void OpenPlanDiffAndRefreshIfApplied(ExecutionPlan plan, string topoSummary, IReadOnlyList<string> warnings)
     {
-        using var dlg = new PlanDiffPreviewDialog(plan, _stateStore, IsProcessElevated(), topoSummary, warnings);
-        if (dlg.ShowDialog(this) == DialogResult.OK)
+        _previewOpen = true;
+        try
         {
-            _ = RefreshHardwareAsync();
+            using var dlg = new PlanDiffPreviewDialog(plan, _stateStore, _elevated, topoSummary, warnings, _palette);
+            dlg.ShowDialog(this);
+            _needsRefresh = dlg.ApplyResult?.Status is ApplyStatus.Succeeded or ApplyStatus.RollbackPartialFailure;
+        }
+        finally
+        {
+            _previewOpen = false;
+            if (_needsRefresh || _rescanRequested) _ = RefreshHardwareAsync();
         }
     }
 
@@ -962,15 +1061,23 @@ public sealed class MainForm : Form
         };
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
-        var targets = _snapshot.CurrentRegistryStates.Keys
-            .Select(k => k.Split('|'))
-            .Where(p => p.Length >= 5)
-            .Select(p => new SettingTarget(p[1], p[2], p[3], Enum.Parse<OperationKind>(p[0]), int.Parse(p[4][1..], CultureInfo.InvariantCulture)))
-            .ToList();
+        try
+        {
+            var targets = _snapshot.CurrentRegistryStates.Keys
+                .Select(k => k.Split('|'))
+                .Where(p => p.Length >= 5)
+                .Select(p => new SettingTarget(p[1], p[2], p[3], Enum.Parse<OperationKind>(p[0]), int.Parse(p[4][1..], CultureInfo.InvariantCulture)))
+                .ToList();
 
-        var doc = BackupSnapshotSerializer.Capture("ManualBackup", targets, _stateStore);
-        File.WriteAllText(sfd.FileName, BackupSnapshotSerializer.Serialize(doc));
-        MessageBox.Show(this, $"Backup saved ({doc.Entries.Count} entries):\n{sfd.FileName}", "Exovance Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (targets.Count == 0) throw new InvalidDataException("No PCI settings to back up.");
+            var doc = BackupSnapshotSerializer.Capture("ManualBackup", targets, _stateStore);
+            File.WriteAllText(sfd.FileName, BackupSnapshotSerializer.Serialize(doc));
+            MessageBox.Show(this, $"Backup saved ({doc.Entries.Count} entries):\n{sfd.FileName}", "Exovance Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            MessageBox.Show(this, ex.Message, "Backup failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void RestoreFromBackupFile()
@@ -987,6 +1094,8 @@ public sealed class MainForm : Form
             var json = File.ReadAllText(ofd.FileName);
             var doc = BackupSnapshotSerializer.Deserialize(json);
             var plan = BackupSnapshotSerializer.BuildRestorePlan(doc, _stateStore);
+            if (_snapshot is null || _snapshot.Cpu.IsMultiGroup || plan.Entries.Any(e => !_snapshot.CurrentRegistryStates.ContainsKey(e.Target.CanonicalId)))
+                throw new InvalidDataException("A backup target is absent from the current device scan.");
             OpenPlanDiffAndRefreshIfApplied(plan, $"Backup '{doc.Label}' ({doc.CapturedAtUtc:u})", Array.Empty<string>());
         }
         catch (Exception ex)
@@ -1007,25 +1116,66 @@ public sealed class MainForm : Form
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
         var text = RedactedDiagnosticsExporter.ExportSummary(_snapshot);
-        File.WriteAllText(sfd.FileName, text, Encoding.UTF8);
+        try { File.WriteAllText(sfd.FileName, text, Encoding.UTF8); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, ex.Message, "Export failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
         MessageBox.Show(this, $"Redacted report exported:\n{sfd.FileName}", "Exovance Diagnostics", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void StopRawInput()
+    {
+        var old = _rawWorker;
+        _rawWorker = null;
+        old?.Dispose();
+        _btnToggleRaw.Text = UiStrings.Get("BtnStartRaw", _language);
+        _rawListView.Items.Clear();
+        if (_snapshot is not null && _baselineUsb is not null)
+        {
+            _snapshot = _snapshot with { Usb = _baselineUsb };
+            if (_pageXhci.Visible) RebuildXhciCards(_snapshot);
+        }
     }
 
     private void ToggleRawInput()
     {
         if (_rawWorker?.IsRunning == true)
         {
-            _rawWorker.StopMonitoring();
-            _btnToggleRaw.Text = UiStrings.Get("BtnStartRaw", _language);
+            StopRawInput();
             return;
         }
 
         _rawWorker?.Dispose();
         _rawWorker = new RawInputMonitorWorker(_snapshot?.Usb.Controllers);
-        _rawWorker.SnapshotUpdated += snap =>
+        var worker = _rawWorker;
+        worker.SnapshotUpdated += snap =>
         {
             if (IsDisposed || !IsHandleCreated) return;
-            BeginInvoke(() => RenderRawInputSnapshot(snap));
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && worker == _rawWorker) RenderRawInputSnapshot(snap);
+                });
+            }
+            catch (InvalidOperationException) when (!IsHandleCreated || IsDisposed || Disposing) { }
+        };
+        worker.MonitorFailed += error =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (worker != _rawWorker || IsDisposed) return;
+                    StopRawInput();
+                    _footerText = L("Ошибка Raw Input. ", "Raw Input failed. ") + error;
+                    _footerBar.Invalidate();
+                });
+            }
+            catch (InvalidOperationException) when (!IsHandleCreated || IsDisposed || Disposing) { }
         };
         _rawWorker.StartMonitoring();
         _btnToggleRaw.Text = UiStrings.Get("BtnStopRaw", _language);
@@ -1033,34 +1183,36 @@ public sealed class MainForm : Form
 
     private void RenderRawInputSnapshot(RawInputSnapshot snap)
     {
-        _rawListView.BeginUpdate();
-        try
+        if (_pageRawInput.Visible)
         {
-            _rawListView.Items.Clear();
-            foreach (var d in snap.Devices)
+            _rawListView.BeginUpdate();
+            try
             {
-                var item = new ListViewItem([
-                    d.FriendlyName,
-                    d.StableTier.ToString(),
-                    $"{d.EffectiveHz:0.0} Hz  (Peak {d.PeakHz:0.0})",
-                    d.IsSourceVerified ? $"✓ {d.BoundXhciName ?? d.BoundXhciInstanceId}" : "Unverified",
-                    $"{d.MedianIntervalMs:0.000} / {d.P95IntervalMs:0.000} / {d.P99IntervalMs:0.000} / ±{d.JitterMs:0.000} ms",
-                    $"{d.TotalSamples} ({d.BatchedPacketsCount} batched, {d.ZeroDeltaFilteredCount} zero)"
-                ]);
-                item.ForeColor = d.EffectiveHz >= 2000 ? _theme.StatusWarn : _theme.AccentPrimary;
-                _rawListView.Items.Add(item);
+                _rawListView.Items.Clear();
+                foreach (var d in snap.Devices)
+                {
+                    var item = new ListViewItem([
+                        d.FriendlyName,
+                        d.StableTier.ToString(),
+                        $"{d.EffectiveHz:0.0} Hz  (Peak {d.PeakHz:0.0})",
+                        d.IsSourceVerified ? $"✓ {d.BoundXhciName ?? d.BoundXhciInstanceId}" : "Unverified",
+                        $"{d.MedianIntervalMs:0.000} / {d.P95IntervalMs:0.000} / {d.P99IntervalMs:0.000} / ±{d.JitterMs:0.000} ms",
+                        $"{d.TotalSamples} ({d.BatchedPacketsCount} batched, {d.ZeroDeltaFilteredCount} zero)"
+                    ]);
+                    item.ForeColor = d.EffectiveHz >= 2000 ? _theme.StatusWarn : _theme.AccentPrimary;
+                    _rawListView.Items.Add(item);
+                }
+            }
+            finally
+            {
+                _rawListView.EndUpdate();
             }
         }
-        finally
+        if (_snapshot is not null && _baselineUsb is not null)
         {
-            _rawListView.EndUpdate();
-        }
-
-        if (_snapshot is not null && snap.Devices.Any(d => d.IsSourceVerified && d.EffectiveHz >= 100.0))
-        {
-            var mergedUsb = XhciLiveTelemetryMerger.MergeAndReanalyze(_snapshot.Usb, snap);
+            var mergedUsb = XhciLiveTelemetryMerger.MergeAndReanalyze(_baselineUsb, snap);
             _snapshot = _snapshot with { Usb = mergedUsb };
-            RebuildXhciCards(_snapshot);
+            if (_pageXhci.Visible) RebuildXhciCards(_snapshot);
         }
     }
 

@@ -31,6 +31,25 @@ public sealed record CpuGridLayoutResult(
 /// </summary>
 public static class CpuAffinityGridLayoutEngine
 {
+    // CPU indices need not be adjacent on screen, especially with SMT or hybrid cores.
+    internal static int Neighbor(IReadOnlyList<CpuCellLayout> cells, int current, Keys key)
+    {
+        var origin = cells[current].Bounds;
+        bool vertical = key is Keys.Up or Keys.Down;
+        int direction = key is Keys.Up or Keys.Left ? -1 : 1;
+        int best = current;
+        long distance = long.MaxValue;
+        for (int i = 0; i < cells.Count; i++)
+        {
+            var rect = cells[i].Bounds;
+            int dx = rect.X - origin.X, dy = rect.Y - origin.Y;
+            if ((vertical ? dy : dx) * direction <= 0) continue;
+            long score = (long)Math.Abs(vertical ? dx : dy) * 100000 + Math.Abs(vertical ? dy : dx);
+            if (score < distance) (best, distance) = (i, score);
+        }
+        return best;
+    }
+
     public static CpuGridLayoutResult Compute(
         IReadOnlyList<LogicalCpuInfo> group0Cpus,
         int availableWidthPx,

@@ -59,19 +59,27 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             return new OptimizationPlanResult(profile, FormatTopologySummary(cpu), "Custom profile uses user-selected manual assignments.", Array.Empty<DeviceAllocationDecision>(), emptyPlan);
         }
 
-        // Work strictly within Group 0 for Windows IRQ affinity safety (multi-group CPUs still visible in full topology)
+        // This backend cannot bind a registry mask to a specific processor group.
+        bool multiGroup = cpu.IsMultiGroup || cpu.ProcessorGroupCount > 1 || cpu.LogicalCpus.Any(c => c.Group != 0);
         var group0 = cpu.Group0Cpus;
-        var primaryThreads = group0.Where(c => !c.IsSmtSibling).OrderBy(c => c.IndexInGroup).ToList();
-        if (primaryThreads.Count == 0)
-        {
-            primaryThreads = group0.OrderBy(c => c.IndexInGroup).ToList();
-        }
+        var nonZeroPrimary = group0
+            .Where(c => !c.IsSmtSibling && c.IndexInGroup != 0 && c.Tier != CoreTier.EfficiencyLowPower)
+            .OrderBy(c => c.IndexInGroup)
+            .ToList();
 
-        // Candidate pools (always excluding CPU 0 unless single-core machine!)
-        var nonZeroPrimary = primaryThreads.Where(c => c.IndexInGroup != 0).ToList();
-        if (nonZeroPrimary.Count == 0)
+        // Do not guess processor numbers when the native topology query failed. A
+        // fallback count does not describe physical cores, SMT or processor groups.
+        if (multiGroup || group0.Count != cpu.Group0LogicalCount || group0.Count is 0 or > 64 ||
+            group0.Any(c => c.IndexInGroup is < 0 or >= 64) ||
+            group0.Select(c => c.IndexInGroup).Distinct().Count() != group0.Count ||
+            nonZeroPrimary.Count == 0 || cpu.TopologySource == "Environment.ProcessorCount fallback")
         {
-            nonZeroPrimary = primaryThreads;
+            string note = multiGroup
+                ? "Multiple processor groups detected. Automatic IRQ affinity is disabled because a mask alone cannot select a group."
+                : "No reliable non-zero primary processor available in group 0. No automatic changes.";
+            var emptyPlan = PlanDiffEngine.Compute(snapshotId, profile.ToString(), currentStatesByCanonicalId, []);
+            return new OptimizationPlanResult(profile, FormatTopologySummary(cpu), note,
+                devices.Select(d => SkipDevice(d, note)).ToArray(), emptyPlan);
         }
 
         var preferredGamingCcd = cpu.PreferredGamingCcd;
@@ -105,7 +113,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 .ToList();
 
             // Never assign latency-sensitive interrupts to off-ring LP-E cores when P/Ring-E exist!
-            gpuPool = (pCores.Count >= 2 ? pCores : nonZeroPrimary)
+            gpuPool = (pCores.Count > 0 ? pCores : nonZeroPrimary)
                 .OrderByDescending(c => c.IndexInGroup)
                 .ToList();
             highPriorityIoPool = (pCores.Count > 0 ? pCores : nonZeroPrimary)
@@ -128,43 +136,52 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         var decisions = new List<DeviceAllocationDecision>();
         var intents = new List<PlanIntent>();
 
+        // A missing virtual marker does not make a USB NIC or a software adapter a PCI target.
+        var candidates = new List<PciDeviceSnapshot>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var device in devices)
+        {
+            if (!seen.Add(device.InstanceId)) continue;
+            if (device.NetworkDetails?.IsVirtual == true || device.NetworkDetails?.DriverModel == NetworkDriverModel.Virtual ||
+                device.GpuClass == GpuClass.Virtual || !SafetyValidators.ValidatePciInstanceId(device.InstanceId).IsValid)
+            {
+                decisions.Add(SkipDevice(device, "Virtual or non-PCI device. No interrupt overrides."));
+            }
+            else if (device.AffinityGroup != 0)
+            {
+                decisions.Add(SkipDevice(device, "Only group 0 can be targeted by this planner."));
+            }
+            else if (device.Category is DeviceCategory.Storage or DeviceCategory.Other)
+            {
+                decisions.Add(SkipDevice(device, "Preserve driver settings and existing interrupt policy."));
+            }
+            else
+            {
+                candidates.Add(device);
+            }
+        }
+        devices = candidates;
         bool hasDiscreteGpu = devices.Any(d => d.Category == DeviceCategory.Gpu && d.GpuClass == GpuClass.Discrete);
 
-        // 1. Allocate GPUs first (each discrete GPU gets its own 2-core pair; sole iGPU on APU also gets pinned properly)
+        // 1. Prefer two physical cores for each GPU where available.
         var gpus = devices.Where(d => d.Category == DeviceCategory.Gpu).OrderBy(d => d.InstanceId, StringComparer.Ordinal).ToList();
         foreach (var gpu in gpus)
         {
-            if (gpu.GpuClass == GpuClass.Virtual)
-            {
-                decisions.Add(new DeviceAllocationDecision(
-                    gpu.InstanceId, gpu.FriendlyName, DeviceCategory.Gpu, true,
-                    "Virtual display adapter skipped.", 0, Array.Empty<int>(), null, IrqPolicy.MachineDefault, IrqPriority.Undefined, false));
-                continue;
-            }
-
             if (gpu.GpuClass == GpuClass.Integrated && hasDiscreteGpu)
             {
-                // Keep MSI enabled on secondary iGPU, but do not steal P-cores or collide with dGPU!
-                decisions.Add(new DeviceAllocationDecision(
-                    gpu.InstanceId, gpu.FriendlyName, DeviceCategory.Gpu, false,
-                    "Secondary iGPU alongside discrete GPU: keep MSI enabled with default affinity (no core collision).",
-                    0, Array.Empty<int>(), null, IrqPolicy.MachineDefault, IrqPriority.Normal, true));
-                AppendDeviceIntents(intents, gpu, enableMsi: true, IrqPolicy.MachineDefault, IrqPriority.Normal, null,
-                    "Secondary iGPU: enable MSI without pinning cores.");
+                decisions.Add(SkipDevice(gpu, "Keep the secondary iGPU's existing settings."));
                 continue;
             }
 
             var pair = PickDistinctCores(gpuPool, usedCores, desiredCount: 2, allowReuseIfExhausted: true);
             pair.Sort();
             ulong mask = BuildMask(pair);
-            string reason = useOffGamingCcd
-                ? $"Primary GPU pinned to 2 cores on off-gaming CCD ({FormatCoreList(pair)}) to protect gaming CCD."
-                : $"Primary GPU pinned to 2 dedicated high-index non-0 P-cores ({FormatCoreList(pair)}).";
+            string reason = $"GPU affinity on {FormatCoreList(pair)}.";
 
             decisions.Add(new DeviceAllocationDecision(
                 gpu.InstanceId, gpu.FriendlyName, DeviceCategory.Gpu, false,
-                reason, 0, pair, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, true));
-            AppendDeviceIntents(intents, gpu, true, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
+                reason, 0, pair, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, gpu.MsiEnabled));
+            AppendDeviceIntents(intents, currentStatesByCanonicalId, gpu, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
         }
 
         // 2. Allocate xHCI USB Controllers (active mouse/gaming xHCI first!)
@@ -183,12 +200,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         {
             if (xhci.XhciDetails?.IsUnused == true)
             {
-                decisions.Add(new DeviceAllocationDecision(
-                    xhci.InstanceId, xhci.FriendlyName, DeviceCategory.UsbXhci, false,
-                    "Unused xHCI controller: keep MSI enabled without reserving a dedicated CPU core.",
-                    0, Array.Empty<int>(), null, IrqPolicy.MachineDefault, IrqPriority.Normal, true));
-                AppendDeviceIntents(intents, xhci, true, IrqPolicy.MachineDefault, IrqPriority.Normal, null,
-                    "Unused xHCI: ensure MSI is enabled with default affinity.");
+                decisions.Add(SkipDevice(xhci, "No active USB endpoints detected. Keep controller settings."));
                 continue;
             }
 
@@ -204,13 +216,13 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 if (profile == OptimizationProfile.Compact && primaryMouseXhciCore.HasValue)
                 {
                     assigned = [primaryMouseXhciCore.Value];
-                    reason = $"Compact profile: shares dedicated mouse xHCI core CPU {primaryMouseXhciCore.Value}.";
+                    reason = $"Compact profile: shares mouse xHCI core CPU {primaryMouseXhciCore.Value}.";
                 }
                 else
                 {
                     assigned = PickDistinctCores(highPriorityIoPool, usedCores, 1, allowReuseIfExhausted: true);
                     primaryMouseXhciCore = assigned[0];
-                    reason = $"Primary gaming mouse xHCI isolated on dedicated non-0 core CPU {assigned[0]} (Priority=High).";
+                    reason = $"Primary gaming mouse xHCI assigned to non-0 core CPU {assigned[0]} (Priority=High).";
                 }
                 prio = IrqPriority.High;
             }
@@ -238,8 +250,8 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             ulong mask = BuildMask(assigned);
             decisions.Add(new DeviceAllocationDecision(
                 xhci.InstanceId, xhci.FriendlyName, DeviceCategory.UsbXhci, false,
-                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, prio, true));
-            AppendDeviceIntents(intents, xhci, true, IrqPolicy.SpecifiedProcessors, prio, mask, reason);
+                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, prio, xhci.MsiEnabled));
+            AppendDeviceIntents(intents, currentStatesByCanonicalId, xhci, IrqPolicy.SpecifiedProcessors, prio, mask, reason);
         }
 
         // 3. Allocate Physical Network Adapters (strictly skip virtual VPN/WireGuard/Hyper-V adapters!)
@@ -250,15 +262,6 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
 
         foreach (var nic in nics)
         {
-            if (nic.NetworkDetails?.IsVirtual == true)
-            {
-                decisions.Add(new DeviceAllocationDecision(
-                    nic.InstanceId, nic.FriendlyName, DeviceCategory.Network, true,
-                    $"Virtual adapter skipped ({nic.NetworkDetails.VirtualReason}).",
-                    0, Array.Empty<int>(), null, IrqPolicy.MachineDefault, IrqPriority.Undefined, false));
-                continue;
-            }
-
             List<int> assigned;
             string reason;
             if (profile == OptimizationProfile.Compact && compactSharedPeripheralCore.HasValue)
@@ -275,14 +278,14 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 }
                 reason = cpu.IsHybrid && lowPriorityIoPool.Any(c => c.Tier == CoreTier.EfficiencyRing)
                     ? $"Physical NIC ({nic.NetworkDetails?.DriverModel}) offloaded to Ring-E core CPU {assigned[0]}."
-                    : $"Physical NIC ({nic.NetworkDetails?.DriverModel}) isolated on dedicated non-0 core CPU {assigned[0]}.";
+                    : $"Physical NIC ({nic.NetworkDetails?.DriverModel}) assigned to non-0 core CPU {assigned[0]}.";
             }
 
             ulong mask = BuildMask(assigned);
             decisions.Add(new DeviceAllocationDecision(
                 nic.InstanceId, nic.FriendlyName, DeviceCategory.Network, false,
-                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, true));
-            AppendDeviceIntents(intents, nic, true, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
+                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, nic.MsiEnabled));
+            AppendDeviceIntents(intents, currentStatesByCanonicalId, nic, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
         }
 
         // 4. Audio controllers (separate non-0 core in Standard; consolidated in Compact)
@@ -308,18 +311,8 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             ulong mask = BuildMask(assigned);
             decisions.Add(new DeviceAllocationDecision(
                 audio.InstanceId, audio.FriendlyName, DeviceCategory.Audio, false,
-                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, true));
-            AppendDeviceIntents(intents, audio, true, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
-        }
-
-        // 5. Storage (NVMe/AHCI): NEVER pin to 1 core (NVMe scales across queues), NEVER force Priority=High — only ensure MSI is enabled.
-        foreach (var storage in devices.Where(d => d.Category == DeviceCategory.Storage).OrderBy(d => d.InstanceId, StringComparer.Ordinal))
-        {
-            string reason = "Storage controller: keep MSI enabled with MachineDefault affinity so multi-queue NVMe stays unthrottled.";
-            decisions.Add(new DeviceAllocationDecision(
-                storage.InstanceId, storage.FriendlyName, DeviceCategory.Storage, false,
-                reason, 0, Array.Empty<int>(), null, IrqPolicy.MachineDefault, IrqPriority.Normal, true));
-            AppendDeviceIntents(intents, storage, true, IrqPolicy.MachineDefault, IrqPriority.Normal, null, reason);
+                reason, 0, assigned, mask, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, audio.MsiEnabled));
+            AppendDeviceIntents(intents, currentStatesByCanonicalId, audio, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
         }
 
         string? comparisonNote = null;
@@ -333,13 +326,19 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 .Count();
 
             comparisonNote = nonGpuPinned > distinctNonGpuCores
-                ? $"Compact profile consolidates {nonGpuPinned} I/O devices onto {distinctNonGpuCores} core(s) to preserve maximum clean gaming cores."
-                : "Compact profile produces the same core count as Standard for the currently active devices on this topology.";
+                ? $"Compact profile assigns {nonGpuPinned} I/O devices to {distinctNonGpuCores} core(s)."
+                : "No I/O core sharing in this Compact plan.";
         }
 
         var plan = PlanDiffEngine.Compute(snapshotId, profile.ToString(), currentStatesByCanonicalId, intents);
         return new OptimizationPlanResult(profile, FormatTopologySummary(cpu), comparisonNote, decisions, plan);
     }
+
+    private static DeviceAllocationDecision SkipDevice(PciDeviceSnapshot d, string reason) =>
+        new(d.InstanceId, d.FriendlyName, d.Category, true, reason, d.AffinityGroup,
+            Array.Empty<int>(), d.GpuClass == GpuClass.Virtual || d.NetworkDetails?.IsVirtual == true ||
+                d.NetworkDetails?.DriverModel == NetworkDriverModel.Virtual ? null : d.AffinityMask,
+            d.IrqPolicy, d.IrqPriority, d.MsiEnabled);
 
     private static List<int> PickDistinctCores(
         List<LogicalCpuInfo> pool,
@@ -404,31 +403,24 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         if (cpu.IsHybrid) parts.Add(cpu.HasLowPowerECores ? "Hybrid P+E+LP-E" : "Hybrid P+E");
         if (cpu.IsMultiCcd) parts.Add($"Multi-CCD ({cpu.CcdDomains.Count} CCDs)");
         else if (cpu.IsDualCcd) parts.Add(cpu.PreferredGamingCcd?.IsVCache == true ? "Dual-CCD 3D V-Cache" : "Dual-CCD");
-        if (cpu.IsMultiGroup) parts.Add($"Multi-Group ({cpu.ProcessorGroupCount} groups, Group 0 interactive)");
+        if (cpu.IsMultiGroup) parts.Add($"Multi-Group ({cpu.ProcessorGroupCount} groups, read-only)");
         if (cpu.CppcAvailable) parts.Add(cpu.CppcComplete ? "CPPC Complete" : "CPPC Partial");
         return string.Join(" | ", parts);
     }
 
     private static void AppendDeviceIntents(
         List<PlanIntent> intents,
+        IReadOnlyDictionary<string, StateValue> currentStates,
         PciDeviceSnapshot device,
-        bool enableMsi,
         IrqPolicy policy,
         IrqPriority priority,
         ulong? mask,
         string reason)
     {
         var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{device.InstanceId}";
-        var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+        // PCI capability alone does not establish that the driver opted in
+        // to MSI. Keep MSISupported and MessageNumberLimit for explicit edits.
         var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
-
-        if (device.MsiCapability != MsiCapability.None)
-        {
-            intents.Add(new PlanIntent(
-                new SettingTarget(device.InstanceId, msiKey, "MSISupported"),
-                StateValue.Dword(enableMsi ? 1u : 0u),
-                reason));
-        }
 
         intents.Add(new PlanIntent(
             new SettingTarget(device.InstanceId, affKey, "DevicePolicy"),
@@ -440,9 +432,11 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             priority == IrqPriority.Undefined ? StateValue.Absent() : StateValue.Dword((uint)priority),
             reason));
 
+        var target = new SettingTarget(device.InstanceId, affKey, "AssignmentSetOverride");
+        currentStates.TryGetValue(target.CanonicalId, out var existing);
         intents.Add(new PlanIntent(
-            new SettingTarget(device.InstanceId, affKey, "AssignmentSetOverride"),
-            mask.HasValue ? StateValue.FromAffinityMask(mask.Value) : StateValue.Absent(),
+            target,
+            mask.HasValue ? StateValue.FromAffinityMask(mask.Value, existing) : StateValue.Absent(),
             reason));
     }
 }
@@ -486,20 +480,22 @@ public static class AutoAuditEngine
         {
             if (d.Skipped)
             {
-                findings.Add(new AuditFinding(d.DeviceInstanceId, d.FriendlyName, d.Category.ToString(), "Skipped", "Skipped", true, d.Reason));
+                // Excluded devices were never checked for alignment.
                 continue;
             }
 
-            entriesByDevice.TryGetValue(d.DeviceInstanceId.ToUpperInvariant(), out var devEntries);
-            bool aligned = devEntries is null || devEntries.All(e => !e.RequiresWrite);
+            entriesByDevice.TryGetValue(d.DeviceInstanceId, out var devEntries);
+            bool aligned = devEntries is not null && devEntries.All(e => e.Kind == PlanChangeKind.NoChange);
 
             string currentSummary = devEntries is null
                 ? "Unchanged"
                 : string.Join(", ", devEntries.Select(e => $"{e.Target.ValueName}={e.Current.FormatDisplay()}"));
 
-            string recSummary = d.AssignedLogicalCpus.Count > 0
-                ? $"MSI={(d.EnableMsi ? "On" : "Off")}, Policy={d.Policy}, Prio={d.Priority}, CPUs=[{string.Join(",", d.AssignedLogicalCpus)}]"
-                : $"MSI={(d.EnableMsi ? "On" : "Off")}, Policy={d.Policy}, Prio={d.Priority}";
+            string recSummary = devEntries?.Any(e => e.Kind == PlanChangeKind.BlockedUnknownCurrent) == true
+                ? "Blocked: unreadable current settings."
+                : d.AssignedLogicalCpus.Count > 0
+                ? $"MSI unchanged, Policy={d.Policy}, Prio={d.Priority}, CPUs=[{string.Join(",", d.AssignedLogicalCpus)}]"
+                : $"MSI unchanged, Policy={d.Policy}, Prio={d.Priority}";
 
             findings.Add(new AuditFinding(
                 d.DeviceInstanceId,

@@ -12,6 +12,7 @@ namespace Exovance.UI;
 public sealed class PlanDiffPreviewDialog : Form
 {
     private DpiTheme _theme;
+    private bool _applying;
     private readonly ExecutionPlan _plan;
     private readonly IStateStore _store;
     private readonly bool _isElevated;
@@ -32,7 +33,8 @@ public sealed class PlanDiffPreviewDialog : Form
         IStateStore store,
         bool isElevated,
         string topologySummary,
-        IReadOnlyList<string>? warnings = null)
+        IReadOnlyList<string>? warnings = null,
+        ExovanceColorPalette palette = ExovanceColorPalette.RoyalCarbonGold)
     {
         _plan = plan ?? throw new ArgumentNullException(nameof(plan));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -41,7 +43,7 @@ public sealed class PlanDiffPreviewDialog : Form
         _warnings = warnings ?? Array.Empty<string>();
 
         AutoScaleMode = AutoScaleMode.None;
-        _theme = new DpiTheme(DeviceDpi);
+        _theme = new DpiTheme(DeviceDpi, palette);
 
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Text = $"Exovance PlanDiff Preview — {_plan.ProfileName}";
@@ -53,7 +55,7 @@ public sealed class PlanDiffPreviewDialog : Form
         _diffList.Columns.Add("SETTING", 150);
         _diffList.Columns.Add("CURRENT", 130);
         _diffList.Columns.Add("PROPOSED", 130);
-        _diffList.Columns.Add("ENGINEERING REASON", 275);
+        _diffList.Columns.Add("REASON", 275);
 
         _tglBackup = new ExovanceToggle(_theme, initialChecked: true)
         {
@@ -81,7 +83,7 @@ public sealed class PlanDiffPreviewDialog : Form
 
         Controls.AddRange([_diffList, _tglBackup, _btnApply, _btnRestartAdmin, _btnCancel]);
 
-        MinimumSize = new Size(800, 520);
+        MinimumSize = new Size(_theme.Px(700), _theme.Px(430));
         Size = new Size(_theme.Px(1040), _theme.Px(650));
         PopulateDiff();
         ApplyThemeAndLayout();
@@ -126,8 +128,18 @@ public sealed class PlanDiffPreviewDialog : Form
         }
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (_applying) e.Cancel = true;
+    }
+
     private async Task ExecuteTransactionalApplyAsync()
     {
+        if (_applying || !_btnApply.Enabled) return;
+        _applying = true;
+        _tglBackup.Enabled = false;
+        SavedBackupPath = null;
         _btnApply.Enabled = false;
         _btnCancel.Enabled = false;
         try
@@ -157,6 +169,11 @@ public sealed class PlanDiffPreviewDialog : Form
                     $"ABORTED BEFORE ANY WRITE (Stale Baseline).\n{result.FailureMessage}\nRefresh hardware state and review the updated diff.",
                 ApplyStatus.RolledBackAfterFailure =>
                     $"WRITE FAILED — AUTOMATIC ROLLBACK SUCCEEDED.\nCause: {result.FailureMessage}\nAll {result.RollbackSteps.Count} prior step(s) were restored cleanly.",
+                ApplyStatus.RollbackPartialFailure =>
+                    $"Rollback incomplete. {result.FailureMessage}\n" +
+                    string.Join("\n", result.RollbackSteps.Where(r => !r.Succeeded).Select(r =>
+                        $"{r.Target.DeviceInstanceId} / {r.Target.ValueName}: {r.Error}")) +
+                    $"\nBackup: {SavedBackupPath ?? "not saved"}",
                 _ => $"APPLY ERROR: {result.Status}\n{result.FailureMessage}"
             };
 
@@ -167,6 +184,7 @@ public sealed class PlanDiffPreviewDialog : Form
                 MessageBoxButtons.OK,
                 result.Status is ApplyStatus.Succeeded or ApplyStatus.NoChangesNeeded ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
 
+            _applying = false;
             if (result.Status == ApplyStatus.Succeeded)
             {
                 DialogResult = DialogResult.OK;
@@ -179,8 +197,10 @@ public sealed class PlanDiffPreviewDialog : Form
         }
         finally
         {
+            _applying = false;
+            _tglBackup.Enabled = true;
             _btnCancel.Enabled = true;
-            _btnApply.Enabled = _plan.HasWork && _plan.BlockedCount == 0 && _isElevated;
+            _btnApply.Enabled = ApplyResult?.Status is not (ApplyStatus.RollbackPartialFailure or ApplyStatus.StaleBaselineConflict) && _plan.HasWork && _plan.BlockedCount == 0 && _isElevated;
         }
     }
 
@@ -214,7 +234,8 @@ public sealed class PlanDiffPreviewDialog : Form
             int pad = _theme.Px(18);
             int usableW = Math.Max(_theme.Px(640), ClientSize.Width - (pad * 2));
             int headerBlockH = _theme.Px(_warnings.Count > 0 || !_isElevated ? 84 : 66);
-            int footerH = _theme.Px(54);
+            bool stacked = ClientSize.Width < _theme.Px(864);
+            int footerH = _theme.Px(stacked ? 94 : 54);
             int listH = Math.Max(_theme.Px(180), ClientSize.Height - headerBlockH - footerH - pad);
 
             _diffList.UpdateTheme(_theme);
@@ -224,6 +245,7 @@ public sealed class PlanDiffPreviewDialog : Form
             _tglBackup.UpdateTheme(_theme);
             _tglBackup.SetBounds(pad, fy + _theme.Px(4), _theme.Px(280), _theme.Px(26));
 
+            if (stacked) fy += _theme.Px(40);
             _btnCancel.UpdateTheme(_theme);
             _btnCancel.SetBounds(ClientSize.Width - pad - _theme.Px(104), fy, _theme.Px(104), _theme.Px(34));
 
@@ -248,11 +270,11 @@ public sealed class PlanDiffPreviewDialog : Form
         int pad = _theme.Px(18);
         TextRenderer.DrawText(
             g,
-            $"PLANDIFF PREVIEW  •  {_plan.ProfileName.ToUpperInvariant()}",
+            $"Review changes  /  {_plan.ProfileName}",
             _theme.FontHero,
-            new Point(pad, _theme.Px(12)),
-            _theme.AccentPrimary,
-            TextFormatFlags.NoPrefix);
+            new Rectangle(pad, _theme.Px(10), Math.Max(1, ClientSize.Width - _theme.Px(400)), _theme.Px(28)),
+            _theme.TextPrimary,
+            TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
         int bx = ClientSize.Width - pad;
         void RightPill(string txt, Color fg, Color bg, Color brd)
@@ -267,9 +289,9 @@ public sealed class PlanDiffPreviewDialog : Form
         RightPill($"NO-OP: {_plan.NoOpCount}", _theme.TextSecondary, _theme.BgCard, _theme.BorderSubtle);
         RightPill($"WRITES: {_plan.ActualChangesCount}", _theme.AccentPrimary, _theme.BgSelected, _theme.AccentPrimary);
 
-        string sub = _topologySummary;
+        string sub = _topologySummary + "   ·   Double-click a row for full details.";
         if (!_isElevated && _plan.HasWork) sub += "   •   ⚠ Read-Only Mode (Elevate as Administrator to write)";
-        if (_warnings.Count > 0) sub += "   •   " + string.Join(" | ", _warnings);
+        if (_warnings.Count > 0) sub = string.Join(" | ", _warnings) + "   ·   " + sub;
 
         var subRect = new Rectangle(pad, _theme.Px(40), ClientSize.Width - (pad * 2), _theme.Px(22));
         TextRenderer.DrawText(g, sub, _theme.FontSmall, subRect, !_isElevated && _plan.HasWork ? _theme.StatusWarn : _theme.TextSecondary,
@@ -289,7 +311,8 @@ public sealed class PlanDiffPreviewDialog : Form
     {
         base.OnDpiChanged(e);
         var old = _theme;
-        _theme = new DpiTheme(e.DeviceDpiNew);
+        _theme = new DpiTheme(e.DeviceDpiNew, old.Palette);
+        MinimumSize = new Size(_theme.Px(700), _theme.Px(430));
         ApplyThemeAndLayout();
         old.Dispose();
     }

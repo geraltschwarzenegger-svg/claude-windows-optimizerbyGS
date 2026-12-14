@@ -73,15 +73,14 @@ public sealed record StateValue
     public static StateValue Absent() => new() { Kind = StateValueKind.Absent };
     public static StateValue Dword(uint value) => new() { Kind = StateValueKind.Dword, DwordValue = value };
     public static StateValue Qword(ulong value) => new() { Kind = StateValueKind.Qword, QwordValue = value };
-    public static StateValue Binary(byte[] bytes) => new() { Kind = StateValueKind.Binary, BinaryValue = NormalizeBinaryMask(bytes) };
-    public static StateValue Text(string value) => new() { Kind = StateValueKind.Text, StringValue = value.Trim() };
+    public static StateValue Binary(byte[] bytes) => new() { Kind = StateValueKind.Binary, BinaryValue = bytes.ToArray() };
+    public static StateValue Text(string value) => new() { Kind = StateValueKind.Text, StringValue = value };
     public static StateValue Unknown(string reason) => new() { Kind = StateValueKind.Unknown, UnknownReason = reason.Trim() };
 
     public static byte[] NormalizeBinaryMask(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        // Strip trailing zero bytes above 8 bytes, or canonicalize 4-byte vs 8-byte little-endian masks
-        // into an 8-byte LE representation when length <= 8 so 0x00000004 (4B) == 0x0000000000000004 (8B).
+        // Compare short little-endian masks by value. Keep original bytes for exact backups and rollback.
         if (bytes.Length == 0)
         {
             return Array.Empty<byte>();
@@ -104,8 +103,19 @@ public sealed record StateValue
         return Binary(BitConverter.GetBytes(mask));
     }
 
+    public static StateValue FromAffinityMask(ulong mask, StateValue? existing) =>
+        existing?.Kind switch
+        {
+            StateValueKind.Dword when mask <= uint.MaxValue => Dword((uint)mask),
+            StateValueKind.Qword => Qword(mask),
+            _ => FromAffinityMask(mask)
+        };
+
     public ulong? TryAsAffinityMask()
     {
+        // AssignmentSetOverride can be stored as REG_DWORD, REG_QWORD or REG_BINARY.
+        if (Kind == StateValueKind.Dword) return DwordValue;
+        if (Kind == StateValueKind.Qword) return QwordValue;
         if (Kind != StateValueKind.Binary || BinaryValue is null || BinaryValue.Length == 0)
         {
             return null;
@@ -114,6 +124,7 @@ public sealed record StateValue
         if (BinaryValue.Length <= 8)
         {
             Span<byte> buf = stackalloc byte[8];
+            buf.Clear();
             BinaryValue.CopyTo(buf);
             return BitConverter.ToUInt64(buf);
         }
@@ -146,7 +157,7 @@ public sealed record StateValue
             StateValueKind.Dword => DwordValue == other.DwordValue,
             StateValueKind.Qword => QwordValue == other.QwordValue,
             StateValueKind.Binary => BinaryEquals(BinaryValue, other.BinaryValue),
-            StateValueKind.Text => string.Equals(StringValue, other.StringValue, StringComparison.OrdinalIgnoreCase),
+            StateValueKind.Text => string.Equals(StringValue, other.StringValue, StringComparison.Ordinal),
             StateValueKind.Unknown => string.Equals(UnknownReason, other.UnknownReason, StringComparison.Ordinal),
             _ => false
         };
@@ -160,7 +171,7 @@ public sealed record StateValue
             StateValueKind.Dword => HashCode.Combine(Kind, DwordValue),
             StateValueKind.Qword => HashCode.Combine(Kind, QwordValue),
             StateValueKind.Binary => BinaryHashCode(BinaryValue),
-            StateValueKind.Text => HashCode.Combine(Kind, StringValue?.ToUpperInvariant()),
+            StateValueKind.Text => HashCode.Combine(Kind, StringValue),
             StateValueKind.Unknown => HashCode.Combine(Kind, UnknownReason),
             _ => HashCode.Combine(Kind)
         };

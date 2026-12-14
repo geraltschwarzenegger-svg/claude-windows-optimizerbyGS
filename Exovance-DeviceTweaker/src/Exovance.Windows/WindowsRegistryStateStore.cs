@@ -26,7 +26,11 @@ public sealed class WindowsRegistryStateStore
             var raw = key.GetValue(valueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             if (raw is null)
             {
-                return StateValue.Absent();
+                // GetValue also returns the default for unsupported registry types.
+                // Treat those as unreadable, otherwise rollback would delete an existing value.
+                return key.GetValueNames().Contains(valueName, StringComparer.OrdinalIgnoreCase)
+                    ? StateValue.Unknown("Registry value exists but cannot be read losslessly.")
+                    : StateValue.Absent();
             }
 
             var kind = key.GetValueKind(valueName);
@@ -35,7 +39,11 @@ public sealed class WindowsRegistryStateStore
                 RegistryValueKind.DWord => StateValue.Dword(unchecked((uint)Convert.ToInt32(raw, CultureInfo.InvariantCulture))),
                 RegistryValueKind.QWord => StateValue.Qword(unchecked((ulong)Convert.ToInt64(raw, CultureInfo.InvariantCulture))),
                 RegistryValueKind.Binary when raw is byte[] bytes => StateValue.Binary(bytes),
-                RegistryValueKind.String or RegistryValueKind.ExpandString => StateValue.Text(raw.ToString() ?? string.Empty),
+                RegistryValueKind.String when raw is string text => StateValue.Text(text),
+                // Service ImagePath is read-only diagnostics. REG_EXPAND_SZ cannot be
+                // restored as REG_SZ, so never allow it into a writable snapshot.
+                RegistryValueKind.ExpandString when raw is string path &&
+                    valueName.Equals("ImagePath", StringComparison.OrdinalIgnoreCase) => StateValue.Text(path),
                 _ => StateValue.Unknown($"Unsupported RegistryValueKind: {kind}")
             };
         }

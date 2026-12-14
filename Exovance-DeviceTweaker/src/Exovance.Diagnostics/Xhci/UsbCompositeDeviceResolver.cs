@@ -64,6 +64,14 @@ public static partial class UsbCompositeDeviceResolver
     {
         ArgumentNullException.ThrowIfNull(descendants);
 
+        // A hub owns its downstream devices but must never inherit their identity or role.
+        if (string.Equals(rootService, "USBHUB3", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(rootService, "USBHUB", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ResolvedUsbEndpointIdentity(PickNonGeneric(rootBusReportedDesc) ??
+                PickNonGeneric(ioctlProductString) ?? PickNonGeneric(wmiFallbackName) ?? "USB Hub", UsbDeviceRole.Hub);
+        }
+
         // Short-circuit host Bluetooth radios (e.g. Intel Wireless Bluetooth 8087:0033) so paired BTHENUM children
         // like "Intel Tile Device" or Bluetooth audio endpoints never overwrite the USB Bluetooth controller itself!
         if ((!string.IsNullOrWhiteSpace(rootService) &&
@@ -106,7 +114,7 @@ public static partial class UsbCompositeDeviceResolver
         bool hasCamera = false;
         bool hasBluetooth = false;
         bool hasStorage = false;
-        bool hasHub = string.Equals(rootService, "USBHUB3", StringComparison.OrdinalIgnoreCase);
+
 
         int? earliestMouseMi = null;
         int? earliestKeyboardMi = null;
@@ -189,10 +197,6 @@ public static partial class UsbCompositeDeviceResolver
         else if (hasStorage)
         {
             role = UsbDeviceRole.Storage;
-        }
-        else if (hasHub)
-        {
-            role = UsbDeviceRole.Hub;
         }
         else if (earliestMouseMi.HasValue && earliestKeyboardMi.HasValue)
         {

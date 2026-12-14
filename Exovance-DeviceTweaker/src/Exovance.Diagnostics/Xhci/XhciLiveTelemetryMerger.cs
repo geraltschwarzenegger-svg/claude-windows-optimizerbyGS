@@ -42,18 +42,20 @@ public static class XhciLiveTelemetryMerger
                 continue;
             }
 
-            double maxRate = matchedRaw.Max(r => Math.Max(r.EffectiveHz, (double)r.StableTier));
-            double? mergedControllerMax = maxRate > 0
-                ? Math.Max(ctrl.DetectedMaxPollingHz ?? 0.0, maxRate)
-                : ctrl.DetectedMaxPollingHz;
+            double maxRate = matchedRaw.Max(r => r.EffectiveHz);
+            var unambiguous = ctrl.FlattenEndpoints()
+                .GroupBy(e => (e.VendorId, e.ProductId))
+                .Where(g => g.Count() == 1)
+                .Select(g => g.Key)
+                .ToHashSet();
 
             var vidPidRates = new Dictionary<(ushort Vid, ushort Pid), double>();
             foreach (var r in matchedRaw)
             {
                 var (vid, pid) = XhciInstanceIdParser.ParseUsbIds(r.PnpInstanceId ?? r.DevicePath);
-                if (vid != 0)
+                if (vid != 0 && unambiguous.Contains((vid, pid)))
                 {
-                    double hz = Math.Max(r.EffectiveHz, (double)r.StableTier);
+                    double hz = r.EffectiveHz;
                     if (!vidPidRates.TryGetValue((vid, pid), out double existing) || hz > existing)
                     {
                         vidPidRates[(vid, pid)] = hz;
@@ -62,12 +64,12 @@ public static class XhciLiveTelemetryMerger
             }
 
             var updatedEndpoints = ctrl.RootPortDevices
-                .Select(ep => EnrichEndpoint(ep, vidPidRates, maxRate))
+                .Select(ep => EnrichEndpoint(ep, vidPidRates))
                 .ToList();
 
             updatedControllers.Add(ctrl with
             {
-                DetectedMaxPollingHz = mergedControllerMax,
+                DetectedMaxPollingHz = maxRate > 0 ? maxRate : null,
                 RootPortDevices = updatedEndpoints
             });
         }
@@ -78,22 +80,14 @@ public static class XhciLiveTelemetryMerger
 
     private static UsbEndpointNode EnrichEndpoint(
         UsbEndpointNode ep,
-        Dictionary<(ushort Vid, ushort Pid), double> vidPidRates,
-        double controllerMaxHz)
+        Dictionary<(ushort Vid, ushort Pid), double> vidPidRates)
     {
-        double? rate = ep.LivePollingHz;
-        if (vidPidRates.TryGetValue((ep.VendorId, ep.ProductId), out double exactHz) && exactHz > 0)
-        {
-            rate = Math.Max(rate ?? 0.0, exactHz);
-        }
-        else if (ep.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle && controllerMaxHz > 0)
-        {
-            rate = Math.Max(rate ?? 0.0, controllerMaxHz);
-        }
+        double? rate = vidPidRates.TryGetValue((ep.VendorId, ep.ProductId), out double hz) && hz > 0
+            ? hz : null;
 
         var children = ep.Children.Count == 0
             ? ep.Children
-            : ep.Children.Select(c => EnrichEndpoint(c, vidPidRates, controllerMaxHz)).ToList();
+            : ep.Children.Select(c => EnrichEndpoint(c, vidPidRates)).ToList();
 
         return ep with { LivePollingHz = rate, Children = children };
     }

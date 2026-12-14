@@ -28,7 +28,7 @@ public static partial class SafetyValidators
             return ValidationResult.Fail($"PCI device instance ID contains illegal path characters: '{trimmed}'.");
         }
 
-        if (!PciInstanceRegex().IsMatch(trimmed))
+        if (trimmed.Length != instanceId.Length || !PciInstanceRegex().IsMatch(trimmed))
         {
             return ValidationResult.Fail($"Instance ID '{trimmed}' is not a valid PCI hardware device instance.");
         }
@@ -43,24 +43,20 @@ public static partial class SafetyValidators
         int? maxSupportedMessages,
         bool supportsIntx)
     {
-        if (!enableMsi)
+        if (!enableMsi && !supportsIntx)
         {
-            if (!supportsIntx)
-            {
-                return ValidationResult.Fail("Cannot disable MSI on an MSI-only device (no INTx fallback line).");
-            }
-
-            return ValidationResult.Ok("Disabling MSI forces legacy INTx line-based interrupts.");
+            return ValidationResult.Fail("Cannot disable MSI on an MSI-only device (no INTx fallback line).");
         }
 
-        if (capability == MsiCapability.None)
+        if (capability is not (MsiCapability.Msi or MsiCapability.MsiX))
         {
             return ValidationResult.Fail("Device does not advertise MSI or MSI-X capability.");
         }
 
+        var valid = enableMsi ? ValidationResult.Ok() : ValidationResult.Ok("Disabling MSI forces legacy INTx line-based interrupts.");
         if (requestedLimit is null)
         {
-            return ValidationResult.Ok();
+            return valid;
         }
 
         var limit = requestedLimit.Value;
@@ -86,7 +82,7 @@ public static partial class SafetyValidators
             return ValidationResult.Fail($"Requested MSI limit {limit} exceeds hardware capability ({maxSupportedMessages.Value}).");
         }
 
-        return ValidationResult.Ok();
+        return valid;
     }
 
     public static ValidationResult ValidateAffinityMask(
@@ -133,9 +129,9 @@ public static partial class SafetyValidators
         int? rssProfile,
         bool isHybridCpu)
     {
-        if (logicalCpuCount <= 0)
+        if (logicalCpuCount is <= 0 or > 64)
         {
-            return ValidationResult.Fail("Logical CPU count must be positive.");
+            return ValidationResult.Fail("Logical CPU count must fit processor group 0 (1..64).");
         }
 
         if (baseProcessor < 0 || baseProcessor >= logicalCpuCount)
@@ -158,10 +154,17 @@ public static partial class SafetyValidators
             return ValidationResult.Fail($"*MaxRssProcessors must be positive (got {maxProcessors}).");
         }
 
-        if (isHybridCpu && rssProfile != 4)
+        // Microsoft, "Standardized INF Keywords for RSS": Balanced (6)
+        // does not support *RssBaseProcNumber or *RssMaxProcNumber.
+        if (rssProfile is < 1 or > 5)
+        {
+            return ValidationResult.Fail("Custom RSS bounds require a profile from 1 to 5. Balanced (6) does not accept processor bounds.");
+        }
+
+        if (isHybridCpu && rssProfile is null)
         {
             return ValidationResult.Ok(
-                "Windows 11 Hybrid CPU detected without *RSSProfile=4 (ClosestProcessorStatic); NDIS may ignore base/max bounds and fall back to Balanced.");
+                "On hybrid CPUs the default RSS profile may be Balanced. Select a compatible profile such as *RSSProfile=4 (NUMAScalingStatic) for custom bounds.");
         }
 
         return ValidationResult.Ok();

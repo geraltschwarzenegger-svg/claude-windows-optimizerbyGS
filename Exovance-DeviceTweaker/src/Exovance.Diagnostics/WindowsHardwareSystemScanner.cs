@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Management;
-using System.Text.RegularExpressions;
 using Exovance.Core;
 using Exovance.Diagnostics.Cpu;
 using Exovance.Diagnostics.Irq;
@@ -46,10 +43,12 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
         var seenInstances = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Add xHCI controllers (enriched with live IRQ vectors)
+        var usbControllers = new List<XhciControllerSnapshot>();
         foreach (var xhci in usb.Controllers)
         {
             var liveIrq = LiveIrqResourceParser.ReadForDevice(xhci.InstanceId);
             var enrichedXhci = xhci with { LiveIrqVectors = liveIrq.Vectors };
+            usbControllers.Add(enrichedXhci);
             seenInstances.Add(xhci.InstanceId);
             devices.Add(new PciDeviceSnapshot(
                 xhci.InstanceId,
@@ -72,6 +71,8 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 xhci.PowerSavingState,
                 XhciDetails: enrichedXhci));
         }
+
+        usb = usb with { Controllers = usbControllers };
 
         // 2. Add Network adapters (both physical PCI and virtual for full visibility; virtual strictly read-only)
         foreach (var nic in nics)
@@ -121,90 +122,78 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
 
     private static void ScanAdditionalPciClasses(List<PciDeviceSnapshot> devices, HashSet<string> seenInstances)
     {
-        try
+        foreach (var device in NativeCfgMgrAndUsbApi.EnumeratePresentDevices("PCI"))
         {
-            using var searcher = new ManagementObjectSearcher(
-                "SELECT DeviceID, Name, PNPClass, Service FROM Win32_PnPEntity WHERE DeviceID LIKE 'PCI\\\\VEN_%' AND (PNPClass='Display' OR PNPClass='MEDIA' OR PNPClass='SCSIAdapter' OR PNPClass='HDC')");
-            using var results = searcher.Get();
+            var id = device.Id;
+            var pnpClass = device.Class;
+            bool hdAudio = device.Service.Equals("HDAudBus", StringComparison.OrdinalIgnoreCase);
+            if (!hdAudio && !pnpClass.Equals("Display", StringComparison.OrdinalIgnoreCase) &&
+                !pnpClass.Equals("MEDIA", StringComparison.OrdinalIgnoreCase) &&
+                !pnpClass.Equals("SCSIAdapter", StringComparison.OrdinalIgnoreCase) &&
+                !pnpClass.Equals("HDC", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!seenInstances.Add(id)) continue;
 
-            foreach (ManagementObject obj in results)
+            var name = device.Name;
+            var (ven, dev, _) = XhciInstanceIdParser.ParsePciIds(id);
+            var loc = ReadPciLocation(id);
+
+            DeviceCategory cat;
+            GpuClass gpuClass = GpuClass.Unknown;
+            if (pnpClass.Equals("Display", StringComparison.OrdinalIgnoreCase))
             {
-                using (obj)
-                {
-                    var id = obj["DeviceID"]?.ToString();
-                    if (string.IsNullOrWhiteSpace(id) || !seenInstances.Add(id))
-                    {
-                        continue;
-                    }
-
-                    var name = obj["Name"]?.ToString() ?? id;
-                    var pnpClass = obj["PNPClass"]?.ToString() ?? string.Empty;
-                    var (ven, dev, _) = XhciInstanceIdParser.ParsePciIds(id);
-                    var loc = ReadPciLocation(id);
-
-                    DeviceCategory cat;
-                    GpuClass gpuClass = GpuClass.Unknown;
-                    if (pnpClass.Equals("Display", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cat = DeviceCategory.Gpu;
-                        gpuClass = GpuClassifier.Classify(id, name, ven, loc);
-                    }
-                    else if (pnpClass.Equals("MEDIA", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cat = DeviceCategory.Audio;
-                    }
-                    else
-                    {
-                        cat = DeviceCategory.Storage;
-                    }
-
-                    var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{id}";
-                    var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
-                    var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
-
-                    var msiSupportedVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MSISupported");
-                    var msiLimitVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MessageNumberLimit");
-                    var policyVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePolicy");
-                    var prioVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePriority");
-                    var maskVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "AssignmentSetOverride");
-                    var liveIrq = LiveIrqResourceParser.ReadForDevice(id);
-
-                    bool msiEnabled = msiSupportedVal.Kind == StateValueKind.Dword && msiSupportedVal.DwordValue == 1;
-                    int? msiLimit = msiLimitVal.Kind == StateValueKind.Dword ? (int)msiLimitVal.DwordValue!.Value : null;
-                    var policy = policyVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPolicy), (int)policyVal.DwordValue!.Value)
-                        ? (IrqPolicy)policyVal.DwordValue.Value
-                        : IrqPolicy.MachineDefault;
-                    var prio = prioVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPriority), (int)prioVal.DwordValue!.Value)
-                        ? (IrqPriority)prioVal.DwordValue.Value
-                        : IrqPriority.Undefined;
-
-                    var msiCap = cat == DeviceCategory.Audio ? MsiCapability.Msi : MsiCapability.MsiX;
-
-                    devices.Add(new PciDeviceSnapshot(
-                        id.ToUpperInvariant(),
-                        name,
-                        cat,
-                        gpuClass,
-                        ven,
-                        dev,
-                        loc,
-                        msiCap,
-                        msiEnabled,
-                        msiLimit,
-                        null,
-                        SupportsIntx: true,
-                        liveIrq.Vectors,
-                        AffinityGroup: 0,
-                        maskVal.TryAsAffinityMask(),
-                        policy,
-                        prio,
-                        PowerSavingSupportState.Unsupported));
-                }
+                cat = DeviceCategory.Gpu;
+                gpuClass = GpuClassifier.Classify(id, name, ven, loc);
             }
-        }
-        catch
-        {
-            // Keep partial device scan cleanly if WMI is restricted
+            else if (hdAudio || pnpClass.Equals("MEDIA", StringComparison.OrdinalIgnoreCase))
+            {
+                cat = DeviceCategory.Audio;
+            }
+            else
+            {
+                cat = DeviceCategory.Storage;
+            }
+
+            var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{id}";
+            var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+            var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
+
+            var msiSupportedVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MSISupported");
+            var msiLimitVal = WindowsRegistryStateStore.ReadHklmValue(msiKey, "MessageNumberLimit");
+            var policyVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePolicy");
+            var prioVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "DevicePriority");
+            var maskVal = WindowsRegistryStateStore.ReadHklmValue(affKey, "AssignmentSetOverride");
+            var liveIrq = LiveIrqResourceParser.ReadForDevice(id);
+
+            bool msiEnabled = msiSupportedVal.Kind == StateValueKind.Dword && msiSupportedVal.DwordValue == 1;
+            int? msiLimit = msiLimitVal.Kind == StateValueKind.Dword ? (int)msiLimitVal.DwordValue!.Value : null;
+            var policy = policyVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPolicy), (int)policyVal.DwordValue!.Value)
+                ? (IrqPolicy)policyVal.DwordValue.Value
+                : IrqPolicy.MachineDefault;
+            var prio = prioVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPriority), (int)prioVal.DwordValue!.Value)
+                ? (IrqPriority)prioVal.DwordValue.Value
+                : IrqPriority.Undefined;
+
+            var caps = NativeCfgMgrAndUsbApi.ReadInterruptCapabilities(id);
+
+            devices.Add(new PciDeviceSnapshot(
+                id.ToUpperInvariant(),
+                name,
+                cat,
+                gpuClass,
+                ven,
+                dev,
+                loc,
+                caps.Capability,
+                msiEnabled,
+                msiLimit,
+                caps.Maximum,
+                caps.SupportsIntx,
+                liveIrq.Vectors,
+                AffinityGroup: 0,
+                maskVal.TryAsAffinityMask(),
+                policy,
+                prio,
+                PowerSavingSupportState.Unsupported));
         }
     }
 
