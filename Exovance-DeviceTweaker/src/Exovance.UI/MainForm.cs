@@ -3,6 +3,7 @@ using System.Security.Principal;
 using System.Text;
 using Exovance.Core;
 using Exovance.Diagnostics;
+using Exovance.Diagnostics.Cpu;
 using Exovance.Diagnostics.RawInput;
 using Exovance.Diagnostics.Xhci;
 using Exovance.Optimization;
@@ -32,6 +33,7 @@ public sealed partial class MainForm : Form
     private string L(string ru, string en) => _language == UiLanguage.Ru ? ru : en;
 
     private CoreMapSnapshot? _liveCoreMap;
+    private readonly HashSet<int> _stagedReservedCpus = new();
     private RawInputMonitorWorker? _rawWorker;
     private DeviceCategory? _activeCategoryFilter;
     private readonly System.Windows.Forms.Timer _hotplugDebounceTimer;
@@ -40,7 +42,7 @@ public sealed partial class MainForm : Form
     private readonly List<XhciVisualCardControl> _xhciCards = new();
 
     // Custom-painted Obsidian Studio Header & Action Bar (ZERO classic white Win32 controls!)
-    private Panel _headerPanel = null!;
+    private DoubleBufferedPanel _headerPanel = null!;
     private ExovanceDropdown _profileSelector = null!;
     private ExovanceButton _btnApplyPending = null!;
     private ExovanceButton _btnAutoPreview = null!;
@@ -63,16 +65,22 @@ public sealed partial class MainForm : Form
     private Panel _pageNetwork = null!;
 
     // Devices page
-    private Panel _filterBar = null!;
+    private DoubleBufferedPanel _filterBar = null!;
     private readonly List<(ExovanceButton Btn, DeviceCategory? Cat)> _filterButtons = new();
-    private Panel _searchFrame = null!;
+    private DoubleBufferedPanel _searchFrame = null!;
     private TextBox _searchBox = null!;
     private ExovanceDarkScrollPanel _devicesScrollHost = null!;
 
-    // Core Map page
-    private Panel _coreMapToolbar = null!;
+    // Core Map 2.0 + Embedded ReservedCpuSets Manager section
+    private DoubleBufferedPanel _coreMapToolbar = null!;
     private ExovanceDropdown _coreMapModeSelector = null!;
+    private ExovanceButton _btnCoreMapEtw = null!;
     private Label _coreMapStatsLabel = null!;
+    private DoubleBufferedPanel _reservedBar = null!;
+    private Label _reservedStatusLabel = null!;
+    private ExovanceButton _btnReservedApply = null!;
+    private ExovanceButton _btnReservedClear = null!;
+    private ExovanceButton _btnReservedReset = null!;
     private ExovanceDarkScrollPanel _coreMapScrollHost = null!;
     private CoreMapControl _coreMapControl = null!;
     private TextBox _coreMapInspectorBox = null!;
@@ -82,11 +90,11 @@ public sealed partial class MainForm : Form
     private ExovanceDarkScrollPanel _xhciScrollHost = null!;
 
     // Raw Input & Network pages
-    private Panel _rawTopPanel = null!;
+    private DoubleBufferedPanel _rawTopPanel = null!;
     private ExovanceButton _btnToggleRaw = null!;
     private ExovanceDarkListView _rawListView = null!;
     private ExovanceDarkListView _networkListView = null!;
-    private Panel _footerBar = null!;
+    private DoubleBufferedPanel _footerBar = null!;
     private string _footerText = string.Empty;
 
     private static Size FitScreen(Size requested, Size available) =>
@@ -130,7 +138,7 @@ public sealed partial class MainForm : Form
     private void BuildShell()
     {
         // 1. Custom-Painted Studio Header + Telemetry HUD + Action Row
-        _headerPanel = new Panel { Dock = DockStyle.Top };
+        _headerPanel = new DoubleBufferedPanel { Dock = DockStyle.Top };
         _headerPanel.Paint += PaintStudioHeader;
 
         _profileSelector = new ExovanceDropdown(_theme);
@@ -189,7 +197,7 @@ public sealed partial class MainForm : Form
         _pageNetwork = new Panel { Dock = DockStyle.Fill, Visible = false };
 
         // Page 0: Devices & IRQ Cards
-        _filterBar = new Panel { Dock = DockStyle.Top };
+        _filterBar = new DoubleBufferedPanel { Dock = DockStyle.Top };
         _filterBar.Paint += PaintFilterBarHud;
 
         (string Label, DeviceCategory? Cat)[] filterDefs =
@@ -217,7 +225,7 @@ public sealed partial class MainForm : Form
             _filterBar.Controls.Add(b);
         }
 
-        _searchFrame = new Panel();
+        _searchFrame = new DoubleBufferedPanel();
         _searchFrame.Paint += (_, pe) =>
         {
             pe.Graphics.Clear(_theme.BgRoot);
@@ -251,13 +259,24 @@ public sealed partial class MainForm : Form
         _pageDevices.Controls.Add(_devicesScrollHost);
         _pageDevices.Controls.Add(_filterBar);
 
-        // Page 1: Interactive Core Map
-        _coreMapToolbar = new Panel { Dock = DockStyle.Top };
+        // Page 1: Interactive Core Map 2.0 + ReservedCpuSets Manager
+        _coreMapToolbar = new DoubleBufferedPanel { Dock = DockStyle.Top };
         _coreMapModeSelector = new ExovanceDropdown(_theme);
-        _coreMapModeSelector.SetItems(["Live Current IRQ Layout", "Preview: Standard Auto Plan", "Preview: Compact Auto Plan", "Preview: Competitive · β"], 0);
         _coreMapModeSelector.SelectedIndexChanged += (_, _) => RenderCoreMap();
-        _coreMapStatsLabel = new Label { AutoSize = true, UseMnemonic = false };
-        _coreMapToolbar.Controls.AddRange([_coreMapModeSelector, _coreMapStatsLabel]);
+        _btnCoreMapEtw = new ExovanceButton(_theme, "ISR / DPC · 10 s");
+        _btnCoreMapEtw.Click += (_, _) => ShowDiagnostics();
+        _coreMapStatsLabel = new Label { AutoSize = false, UseMnemonic = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        _coreMapToolbar.Controls.AddRange([_coreMapModeSelector, _btnCoreMapEtw, _coreMapStatsLabel]);
+
+        _reservedBar = new DoubleBufferedPanel { Dock = DockStyle.Top, Visible = false };
+        _reservedStatusLabel = new Label { AutoSize = false, UseMnemonic = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        _btnReservedApply = new ExovanceButton(_theme, "Preview & Apply", ExovanceButtonVariant.PrimaryAccent);
+        _btnReservedApply.Click += (_, _) => PreviewAndApplyReservedCpuSets();
+        _btnReservedClear = new ExovanceButton(_theme, "Clear", ExovanceButtonVariant.Warning);
+        _btnReservedClear.Click += (_, _) => PreviewAndClearReservedCpuSets();
+        _btnReservedReset = new ExovanceButton(_theme, "Reset Selection");
+        _btnReservedReset.Click += (_, _) => ResetStagedReservedCpuSets();
+        _reservedBar.Controls.AddRange([_reservedStatusLabel, _btnReservedApply, _btnReservedClear, _btnReservedReset]);
 
         _coreMapInspectorBox = CreateDarkInspectorBox();
         _coreMapInspectorBox.Dock = DockStyle.Bottom;
@@ -265,11 +284,13 @@ public sealed partial class MainForm : Form
         _coreMapScrollHost = new ExovanceDarkScrollPanel { Dock = DockStyle.Fill };
         _coreMapControl = new CoreMapControl(_theme) { Dock = DockStyle.Top };
         _coreMapControl.SelectedCellChanged += (_, cell) => RenderSelectedCoreDetails(cell);
+        _coreMapControl.ReservedCpuToggled += (_, cpuIdx) => ToggleStagedReservedCpu(cpuIdx);
         _coreMapScrollHost.Controls.Add(_coreMapControl);
-        _coreMapScrollHost.Resize += (_, _) => _coreMapControl.Width = Math.Max(_theme.Px(600), _coreMapScrollHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - _theme.Px(6));
+        _coreMapScrollHost.Resize += (_, _) => _coreMapControl.RecalculateLayout();
 
         _pageCoreMap.Controls.Add(_coreMapScrollHost);
         _pageCoreMap.Controls.Add(_coreMapInspectorBox);
+        _pageCoreMap.Controls.Add(_reservedBar);
         _pageCoreMap.Controls.Add(_coreMapToolbar);
 
         // Page 2: Deep xHCI Inspector
@@ -286,7 +307,7 @@ public sealed partial class MainForm : Form
         _pageXhci.Controls.Add(_xhciImodBanner);
 
         // Page 3: Raw Input Worker (structured ExovanceDarkListView!)
-        _rawTopPanel = new Panel { Dock = DockStyle.Top };
+        _rawTopPanel = new DoubleBufferedPanel { Dock = DockStyle.Top };
         _btnToggleRaw = new ExovanceButton(_theme, "START RAW INPUT", ExovanceButtonVariant.PrimaryAccent);
         _rawTopPanel.Paint += (_, e) =>
         {
@@ -320,7 +341,7 @@ public sealed partial class MainForm : Form
 
         _pageDeck.Controls.AddRange([_pageDevices, _pageCoreMap, _pageXhci, _pageRawInput, _pageNetwork]);
 
-        _footerBar = new Panel { Dock = DockStyle.Bottom };
+        _footerBar = new DoubleBufferedPanel { Dock = DockStyle.Bottom };
         _footerBar.Paint += (_, pe) =>
         {
             pe.Graphics.Clear(_theme.BgSurface);
@@ -407,6 +428,25 @@ public sealed partial class MainForm : Form
 
         UpdatePendingApplyButtonText();
 
+        int prevModeIdx = Math.Max(0, _coreMapModeSelector.SelectedIndex);
+        _coreMapModeSelector.SetItems([
+            L("Текущие IRQ (Current)", "Current IRQ Layout"),
+            L("Предпросмотр: Standard", "Standard Preview"),
+            L("Предпросмотр: Compact", "Compact Preview"),
+            L("Предпросмотр: Competitive · β", "Competitive Preview"),
+            L("Зарезервированные CPU (ReservedCpuSets)", "Reserved CPU Sets"),
+            L("Распределение DPC (ETW)", "DPC Distribution"),
+            L("Распределение ISR (ETW)", "ISR Distribution"),
+            L("Совмещённый вид (Combined)", "Combined View")
+        ], prevModeIdx);
+        _btnCoreMapEtw.Text = L("Замер ISR/DPC (10 с)", "ISR / DPC · 10 s");
+        _btnReservedApply.Text = L("Предпросмотр и запись", "Preview & Apply");
+        _btnReservedClear.Text = L("Очистить резерв", "Clear Reserved");
+        _btnReservedReset.Text = L("Сбросить выбор", "Reset Selection");
+        _hints.SetToolTip(_btnReservedApply, L("Экспериментально: записать ReservedCpuSets через PlanDiff с автобэкапом (требуется перезагрузка).", "Experimental: write ReservedCpuSets via PlanDiff with auto-backup (restart required)."));
+        _hints.SetToolTip(_btnReservedClear, L("Удалить параметр реестра ReservedCpuSets (требуется перезагрузка).", "Delete the ReservedCpuSets registry value (restart required)."));
+        _coreMapControl.SetLanguage(_language);
+
         int prevIdx = Math.Max(0, _profileSelector.SelectedIndex);
         _profileSelector.SetItems([
             UiStrings.Get("ProfileStandard", _language),
@@ -415,6 +455,7 @@ public sealed partial class MainForm : Form
         ], prevIdx);
 
         if (!_refreshing && !_needsRefresh) UpdateSummary();
+        if (_snapshot is not null) RenderCoreMap();
         _headerPanel.Invalidate();
     }
 
@@ -445,7 +486,7 @@ public sealed partial class MainForm : Form
         }
         var cpu = _snapshot?.Cpu;
         string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
-        string details = cpu is null ? "Device Tweaker 0.0.2" :
+        string details = cpu is null ? "Device Tweaker 0.0.3" :
             $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
             $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
         int w = Math.Max(1, right - cpuX);
@@ -552,17 +593,46 @@ public sealed partial class MainForm : Form
             _devicesScrollHost.BackColor = _theme.BgRoot;
             _xhciScrollHost.BackColor = _theme.BgRoot;
 
-            // Core Map page
+            // Core Map 2.0 + ReservedCpuSets bar
             _coreMapToolbar.BackColor = _theme.BgSurface;
-            _coreMapToolbar.Height = _theme.Px(44);
+            _coreMapToolbar.Height = _theme.Px(46);
             _coreMapModeSelector.UpdateTheme(_theme);
-            _coreMapModeSelector.SetBounds(_theme.Px(16), _theme.Px(8), _theme.Px(260), _theme.Px(28));
+            _coreMapModeSelector.SetBounds(_theme.Px(16), _theme.Px(8), _theme.Px(290), _theme.Px(30));
+            _btnCoreMapEtw.UpdateTheme(_theme);
+            int etwW = Math.Max(_theme.Px(120), TextRenderer.MeasureText(_btnCoreMapEtw.Text, _theme.FontBodyBold).Width + _theme.Px(20));
+            _btnCoreMapEtw.SetBounds(_coreMapModeSelector.Right + _theme.Px(10), _theme.Px(8), etwW, _theme.Px(30));
             BindFont(_coreMapStatsLabel, _theme.FontBodyBold);
-            _coreMapStatsLabel.Location = new Point(_coreMapModeSelector.Right + _theme.Px(16), _theme.Px(13));
+            _coreMapStatsLabel.SetBounds(
+                _btnCoreMapEtw.Right + _theme.Px(14),
+                _theme.Px(8),
+                Math.Max(_theme.Px(120), ClientSize.Width - _btnCoreMapEtw.Right - _theme.Px(28)),
+                _theme.Px(30));
+
+            _reservedBar.BackColor = _theme.BgInset;
+            _reservedBar.Height = _theme.Px(46);
+            _btnReservedApply.UpdateTheme(_theme);
+            _btnReservedClear.UpdateTheme(_theme);
+            _btnReservedReset.UpdateTheme(_theme);
+            int rApplyW = Math.Max(_theme.Px(140), TextRenderer.MeasureText(_btnReservedApply.Text, _theme.FontBodyBold).Width + _theme.Px(20));
+            int rClearW = Math.Max(_theme.Px(110), TextRenderer.MeasureText(_btnReservedClear.Text, _theme.FontBodyBold).Width + _theme.Px(18));
+            int rResetW = Math.Max(_theme.Px(110), TextRenderer.MeasureText(_btnReservedReset.Text, _theme.FontBodyBold).Width + _theme.Px(18));
+            int rx = Math.Max(_theme.Px(220), ClientSize.Width - _theme.Px(16));
+            _btnReservedReset.SetBounds(rx - rResetW, _theme.Px(8), rResetW, _theme.Px(30));
+            rx = _btnReservedReset.Left - _theme.Px(8);
+            _btnReservedClear.SetBounds(rx - rClearW, _theme.Px(8), rClearW, _theme.Px(30));
+            rx = _btnReservedClear.Left - _theme.Px(8);
+            _btnReservedApply.SetBounds(rx - rApplyW, _theme.Px(8), rApplyW, _theme.Px(30));
+            BindFont(_reservedStatusLabel, _theme.FontSmall);
+            _reservedStatusLabel.SetBounds(
+                _theme.Px(16),
+                _theme.Px(6),
+                Math.Max(_theme.Px(160), _btnReservedApply.Left - _theme.Px(28)),
+                _theme.Px(34));
+
             BindFont(_coreMapInspectorBox, _theme.FontMono);
             _coreMapInspectorBox.BackColor = _theme.BgInset;
             _coreMapInspectorBox.ForeColor = _theme.TextPrimary;
-            _coreMapInspectorBox.Height = _theme.Px(126);
+            _coreMapInspectorBox.Height = _theme.Px(156);
             _coreMapScrollHost.BackColor = _theme.BgRoot;
             _coreMapControl.UpdateTheme(_theme);
 
@@ -716,6 +786,11 @@ public sealed partial class MainForm : Form
         ArgumentNullException.ThrowIfNull(snap);
         if (_rawWorker is not null) StopRawInput();
         _snapshot = snap;
+        _stagedReservedCpus.Clear();
+        if (snap.ReservedCpuSets is { LogicalProcessors: { Count: > 0 } existingReserved })
+        {
+            foreach (int idx in existingReserved) _stagedReservedCpus.Add(idx);
+        }
         _lastStatus = LastStatus();
         _baselineUsb = snap.Usb;
         _liveCoreMap = CurrentLayout(snap);
@@ -1015,7 +1090,8 @@ public sealed partial class MainForm : Form
             profile,
             _snapshot.Cpu,
             _snapshot.Devices,
-            _snapshot.CurrentRegistryStates);
+            _snapshot.CurrentRegistryStates,
+            _snapshot.ReservedCpuSets);
 
         var warnings = string.IsNullOrWhiteSpace(result.ProfileComparisonNote)
             ? Array.Empty<string>()
@@ -1040,7 +1116,7 @@ public sealed partial class MainForm : Form
         _previewOpen = true;
         try
         {
-            using var dlg = new PlanDiffPreviewDialog(plan, _stateStore, _elevated, topoSummary, warnings, _palette);
+            using var dlg = new PlanDiffPreviewDialog(plan, _stateStore, _elevated, topoSummary, warnings, _palette, _language);
             dlg.ShowDialog(this);
             _needsRefresh = dlg.ApplyResult?.Status is ApplyStatus.Succeeded or ApplyStatus.RollbackPartialFailure;
             if (dlg.ApplyResult is { Status: ApplyStatus.Succeeded } applied)
@@ -1091,16 +1167,48 @@ public sealed partial class MainForm : Form
 
         try
         {
-            var targets = _snapshot.CurrentRegistryStates.Keys
-                .Select(k => k.Split('|'))
-                .Where(p => p.Length >= 5)
-                .Select(p => new SettingTarget(p[1], p[2], p[3], Enum.Parse<OperationKind>(p[0]), int.Parse(p[4][1..], CultureInfo.InvariantCulture)))
+            var targets = new List<SettingTarget>();
+            foreach (var d in _snapshot.Devices)
+            {
+                if (!d.InstanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase) ||
+                    d.AffinityGroup != 0 || d.GpuClass == GpuClass.Virtual ||
+                    d.NetworkDetails is { IsVirtual: true } or { DriverModel: NetworkDriverModel.Virtual })
+                {
+                    continue;
+                }
+
+                var enumBase = $@"SYSTEM\CurrentControlSet\Enum\{d.InstanceId}";
+                var msiKey = $@"{enumBase}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
+                var affKey = $@"{enumBase}\Device Parameters\Interrupt Management\Affinity Policy";
+                targets.Add(new SettingTarget(d.InstanceId, msiKey, "MSISupported"));
+                targets.Add(new SettingTarget(d.InstanceId, msiKey, "MessageNumberLimit"));
+                targets.Add(new SettingTarget(d.InstanceId, affKey, "DevicePolicy"));
+                targets.Add(new SettingTarget(d.InstanceId, affKey, "DevicePriority"));
+                targets.Add(new SettingTarget(d.InstanceId, affKey, "AssignmentSetOverride"));
+
+                if (d.NetworkDetails is { IsVirtual: false, ClassRegistryPath: not null } nic)
+                {
+                    foreach (var rv in new[] { "*RSS", "*RSSProfile", "*RssBaseProcNumber", "*RssMaxProcNumber", "*NumRssQueues", "*MaxRssProcessors" })
+                    {
+                        targets.Add(new SettingTarget(d.InstanceId, nic.ClassRegistryPath, rv, OperationKind.NetworkRssValue));
+                    }
+                }
+            }
+
+            if (_snapshot.ReservedCpuSets is { IsSupported: true })
+            {
+                targets.Add(ReservedCpuSetsCodec.CreateTarget());
+            }
+
+            // Skip targets that are unreadable on the live store rather than aborting the whole backup.
+            var readableTargets = targets.DistinctBy(t => t.CanonicalId)
+                .Where(t => _stateStore.Read(t).Kind != StateValueKind.Unknown)
                 .ToList();
 
-            if (targets.Count == 0) throw new InvalidDataException("No PCI settings to back up.");
-            var doc = BackupSnapshotSerializer.Capture("ManualBackup", targets, _stateStore);
+            if (readableTargets.Count == 0) throw new InvalidDataException(L("Нет доступных параметров для резервной копии.", "No readable settings to back up."));
+            var doc = BackupSnapshotSerializer.Capture("ManualBackup", readableTargets, _stateStore);
             File.WriteAllText(sfd.FileName, BackupSnapshotSerializer.Serialize(doc));
-            MessageBox.Show(this, $"Backup saved ({doc.Entries.Count} entries):\n{sfd.FileName}", "Exovance Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, L($"Копия сохранена ({doc.Entries.Count} параметров):\n{sfd.FileName}", $"Backup saved ({doc.Entries.Count} entries):\n{sfd.FileName}"), "Exovance Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -1119,13 +1227,38 @@ public sealed partial class MainForm : Form
 
         try
         {
+            if (_snapshot is null || _snapshot.Cpu.IsMultiGroup)
+                throw new InvalidDataException(L("Восстановление недоступно на многогрупповой топологии (>64 CPU).", "Restore is unavailable on multi-group (>64 CPU) topologies."));
+
             var json = File.ReadAllText(ofd.FileName);
             var doc = BackupSnapshotSerializer.Deserialize(json);
-            var plan = BackupSnapshotSerializer.BuildRestorePlan(doc, _stateStore);
-            if (_snapshot is null || _snapshot.Cpu.IsMultiGroup || plan.Entries.Any(e => !_snapshot.CurrentRegistryStates.ContainsKey(e.Target.CanonicalId)))
-                throw new InvalidDataException("A backup target is absent from the current device scan.");
-            RestoreGuard.Check(plan, _snapshot.Devices, _snapshot.Cpu.Group0LogicalCount);
-            OpenPlanDiffAndRefreshIfApplied(plan, $"Backup '{doc.Label}' ({doc.CapturedAtUtc:u})", Array.Empty<string>());
+
+            // Allow partial restore if some PCI device was moved/removed after reboot, while warning clearly.
+            var presentEntries = doc.Entries
+                .Where(dto =>
+                {
+                    var t = new SettingTarget(dto.DeviceInstanceId, dto.KeyPath, dto.ValueName, dto.OperationKind, dto.GroupNumber);
+                    return dto.OperationKind == OperationKind.KernelReservedCpuSets ||
+                           _snapshot.CurrentRegistryStates.ContainsKey(t.CanonicalId);
+                })
+                .ToList();
+
+            if (presentEntries.Count == 0)
+                throw new InvalidDataException(L("Ни одно устройство из копии не найдено в текущей конфигурации ПК.", "No backup targets match the current device scan."));
+
+            var warnings = new List<string>();
+            int skippedEntries = doc.Entries.Count - presentEntries.Count;
+            if (skippedEntries > 0)
+            {
+                warnings.Add(L(
+                    $"Пропущено параметров отсутствующих устройств: {skippedEntries} (изменился состав оборудования).",
+                    $"Skipped {skippedEntries} entry(ies) for devices no longer present in the current scan."));
+            }
+
+            var filteredDoc = doc with { Entries = presentEntries };
+            var plan = BackupSnapshotSerializer.BuildRestorePlan(filteredDoc, _stateStore);
+            RestoreGuard.Check(plan, _snapshot.Devices, _snapshot.Cpu.Group0LogicalCount, _snapshot.Cpu);
+            OpenPlanDiffAndRefreshIfApplied(plan, $"Backup '{doc.Label}' ({doc.CapturedAtUtc:u})", warnings);
         }
         catch (Exception ex)
         {
@@ -1245,72 +1378,227 @@ public sealed partial class MainForm : Form
         }
     }
 
+    private CoreMapViewMode SelectedCoreMapMode => (CoreMapViewMode)Math.Clamp(_coreMapModeSelector.SelectedIndex, 0, 7);
+
     private void RenderCoreMap()
     {
         if (_snapshot is null) return;
+        var mode = SelectedCoreMapMode;
+        var telemetry = BuildCoreMapTelemetry(_lastTrace);
         CoreMapSnapshot mapSnap;
-        if (_coreMapModeSelector.SelectedIndex == 1)
+
+        switch (mode)
         {
-            var std = _planner.BuildPlan("preview-std", OptimizationProfile.Standard, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates);
-            mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, std);
-        }
-        else if (_coreMapModeSelector.SelectedIndex == 2)
-        {
-            var cmp = _planner.BuildPlan("preview-cmp", OptimizationProfile.Compact, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates);
-            mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, cmp);
-        }
-        else if (_coreMapModeSelector.SelectedIndex == 3)
-        {
-            var beta = _planner.BuildPlan("preview-beta", OptimizationProfile.Competitive, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates);
-            mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, beta);
-        }
-        else
-        {
-            mapSnap = CurrentLayout(_snapshot);
-            _liveCoreMap = mapSnap;
+            case CoreMapViewMode.StandardPreview:
+            {
+                var std = _planner.BuildPlan("preview-std", OptimizationProfile.Standard, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates, _snapshot.ReservedCpuSets);
+                mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, std, _snapshot.ReservedCpuSets, telemetry, mode);
+                break;
+            }
+            case CoreMapViewMode.CompactPreview:
+            {
+                var cmp = _planner.BuildPlan("preview-cmp", OptimizationProfile.Compact, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates, _snapshot.ReservedCpuSets);
+                mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, cmp, _snapshot.ReservedCpuSets, telemetry, mode);
+                break;
+            }
+            case CoreMapViewMode.CompetitivePreview:
+            {
+                var beta = _planner.BuildPlan("preview-beta", OptimizationProfile.Competitive, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates, _snapshot.ReservedCpuSets);
+                mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, beta, _snapshot.ReservedCpuSets, telemetry, mode);
+                break;
+            }
+            case CoreMapViewMode.ReservedCpuSets:
+                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "Reserved CPU Sets");
+                break;
+            case CoreMapViewMode.DpcDistribution:
+                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "DPC Distribution");
+                break;
+            case CoreMapViewMode.IsrDistribution:
+                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "ISR Distribution");
+                break;
+            case CoreMapViewMode.CombinedView:
+                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "Combined View");
+                break;
+            default:
+                mapSnap = CurrentLayout(_snapshot);
+                _liveCoreMap = mapSnap;
+                break;
         }
 
-        _coreMapControl.Width = Math.Max(_theme.Px(600), _coreMapScrollHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - _theme.Px(6));
+        bool isReservedMode = mode == CoreMapViewMode.ReservedCpuSets;
+        _reservedBar.Visible = isReservedMode;
+        bool canEditReserved = isReservedMode && _snapshot.ReservedCpuSets is { IsSupported: true };
+        _coreMapControl.SetReservedEditState(canEditReserved, _stagedReservedCpus);
+        UpdateReservedBarState();
+
         _coreMapControl.BindSnapshot(mapSnap);
-        _coreMapStatsLabel.Text =
-            $"Pinned CPUs: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   " +
-            $"Core 0: {mapSnap.Core0DeviceCount}   •   " +
-            $"Collisions: {mapSnap.CollisionCoreCount}   •   Issues: {mapSnap.Issues.Count}";
-        if (mapSnap.CompactSharedCount > 0) _coreMapStatsLabel.Text += $"   •   Compact: {mapSnap.CompactSharedCount}";
+        _coreMapStatsLabel.Text = mode switch
+        {
+            CoreMapViewMode.ReservedCpuSets =>
+                L($"Резерв: {_stagedReservedCpus.Count}/{mapSnap.Cells.Count}   •   В реестре: {mapSnap.ReservedCoreCount}   •   {(_snapshot.ReservedCpuSets?.IsSupported == true ? "Экспериментально" : "Только чтение")}",
+                  $"Staged: {_stagedReservedCpus.Count}/{mapSnap.Cells.Count}   •   Registry: {mapSnap.ReservedCoreCount}   •   {(_snapshot.ReservedCpuSets?.IsSupported == true ? "Experimental" : "Read-Only")}"),
+            CoreMapViewMode.DpcDistribution or CoreMapViewMode.IsrDistribution =>
+                _lastTrace is null
+                    ? L("Нет ETW-замера — нажмите «Замер ISR/DPC (10 с)»", "No ETW capture yet — click 'ISR / DPC · 10 s'")
+                    : L($"Событий: {_lastTrace.ProcessedEvents:N0}   •   Потеряно: {_lastTrace.TotalLost}   •   DPC P99: {(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs",
+                        $"Events: {_lastTrace.ProcessedEvents:N0}   •   Lost: {_lastTrace.TotalLost}   •   DPC P99: {(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs"),
+            _ =>
+                L($"Закреплено CPU: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   CPU 0: {mapSnap.Core0DeviceCount}   •   Коллизии: {mapSnap.CollisionCoreCount}   •   Резерв: {mapSnap.ReservedCoreCount}",
+                  $"Pinned CPUs: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   Core 0: {mapSnap.Core0DeviceCount}   •   Collisions: {mapSnap.CollisionCoreCount}   •   Reserved: {mapSnap.ReservedCoreCount}")
+                + (mapSnap.CompactSharedCount > 0 ? $"   •   Compact: {mapSnap.CompactSharedCount}" : "")
+        };
         _coreMapStatsLabel.ForeColor = mapSnap.Issues.Any(i => i.Severity == CoreMapIssueSeverity.Critical)
             ? _theme.StatusCritical
             : mapSnap.Issues.Count > 0 ? _theme.StatusWarn : _theme.StatusOk;
+    }
+
+    private void UpdateReservedBarState()
+    {
+        if (_snapshot?.ReservedCpuSets is not { } rcs)
+        {
+            _reservedStatusLabel.Text = L("ReservedCpuSets: нет данных.", "ReservedCpuSets: unavailable.");
+            _btnReservedApply.Enabled = _btnReservedClear.Enabled = _btnReservedReset.Enabled = false;
+            return;
+        }
+
+        bool editable = rcs.IsSupported;
+        bool dirty = !_stagedReservedCpus.SetEquals(rcs.LogicalProcessors);
+        _btnReservedApply.Enabled = editable && dirty;
+        _btnReservedClear.Enabled = editable && rcs.ValueExists;
+        _btnReservedReset.Enabled = editable && dirty;
+
+        string regTxt = rcs.ValueExists
+            ? $"{rcs.RawHexDisplay} ({ReservedCpuSetsCodec.FormatProcessorList(rcs.LogicalProcessors)})"
+            : L("Отсутствует", "Absent");
+        string apiTxt = $"RealTime={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)}, Alloc={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)}, Parked={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}";
+        string warn = string.IsNullOrWhiteSpace(rcs.Warning) ? "" : $"  |  ⚠ {rcs.Warning}";
+
+        _reservedStatusLabel.Text = L($"Реестр: {regTxt}   •   API: {apiTxt}{warn}", $"Registry: {regTxt}   •   Live API: {apiTxt}{warn}");
+        _reservedStatusLabel.ForeColor = !editable || !string.IsNullOrWhiteSpace(rcs.Warning) ? _theme.StatusWarn : _theme.ReservedCpu;
+    }
+
+    private void ToggleStagedReservedCpu(int globalCpuIndex)
+    {
+        if (_snapshot?.ReservedCpuSets is not { IsSupported: true }) return;
+        if (!_stagedReservedCpus.Add(globalCpuIndex))
+        {
+            _stagedReservedCpus.Remove(globalCpuIndex);
+        }
+        _coreMapControl.SetReservedEditState(true, _stagedReservedCpus);
+        UpdateReservedBarState();
+        RenderCoreMap();
+    }
+
+    private void ResetStagedReservedCpuSets()
+    {
+        if (_snapshot?.ReservedCpuSets is not { } rcs) return;
+        _stagedReservedCpus.Clear();
+        foreach (int idx in rcs.LogicalProcessors) _stagedReservedCpus.Add(idx);
+        RenderCoreMap();
+    }
+
+    private void PreviewAndClearReservedCpuSets()
+    {
+        if (_snapshot?.ReservedCpuSets is not { } rcs) return;
+        PreviewReservedCpuSetsSelection(Array.Empty<int>(), rcs);
+    }
+
+    private void PreviewAndApplyReservedCpuSets()
+    {
+        if (_snapshot?.ReservedCpuSets is not { } rcs) return;
+        PreviewReservedCpuSetsSelection(_stagedReservedCpus.OrderBy(i => i).ToArray(), rcs);
+    }
+
+    private void PreviewReservedCpuSetsSelection(IReadOnlyList<int> selected, ReservedCpuSetSnapshot current)
+    {
+        if (_snapshot is null) return;
+        var provider = new ReservedCpuSetsProvider(_snapshot.Cpu);
+        var plan = provider.BuildPlan(current, selected);
+        var validation = provider.Validate(plan);
+        if (!validation.IsValid)
+        {
+            MessageBox.Show(
+                this,
+                L("Изменение ReservedCpuSets заблокировано проверкой безопасности:\n\n", "ReservedCpuSets write blocked by safety validation:\n\n") +
+                string.Join("\n", validation.Errors),
+                "Exovance ReservedCpuSets",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (plan.ExecutionPlan is null) return;
+        OpenPlanDiffAndRefreshIfApplied(
+            plan.ExecutionPlan,
+            $"{_snapshot.Cpu.BrandName} ({_snapshot.Cpu.TotalPhysicalCores}C/{_snapshot.Cpu.TotalLogicalCount}T) · ReservedCpuSets",
+            validation.Warnings);
     }
 
     private void RenderSelectedCoreDetails(CoreMapCellSummary? cell)
     {
         if (cell is null)
         {
-            _coreMapInspectorBox.Text = "Click any CPU tile above to inspect physical core, SMT partner, CPPC rating, and assigned devices.";
+            _coreMapInspectorBox.Text = L(
+                "Нажмите на любую карточку CPU выше, чтобы увидеть физическое ядро, SMT-соседа, CPPC, ReservedCpuSets и статистику ISR/DPC.",
+                "Click any CPU tile above to inspect physical core, SMT partner, CPPC rating, ReservedCpuSets, and ISR/DPC statistics.");
             return;
         }
 
         var c = cell.Cpu;
         var sb = new StringBuilder();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"CPU {c.IndexInGroup} (Group {c.Group})  •  Physical Core #{c.PhysicalCoreId}  •  Tier: {c.Tier}  •  CCD {c.CcdIndex}  •  NUMA {c.NumaNode}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"SMT Partner: {(c.SmtPartnerGlobalIndex.HasValue ? $"CPU {c.SmtPartnerGlobalIndex.Value} (Secondary={c.IsSmtSibling})" : "None")}  •  CPPC: Nominal={c.CppcNominalPerformance?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}, Highest={c.CppcHighestPerformance?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}");
+        string l3Text = c.L3CacheBytes > 0 ? $"{c.L3CacheBytes / (1024 * 1024)} MB (Domain {c.L3CacheDomainId})" : (c.L3CacheDomainId >= 0 ? $"Domain {c.L3CacheDomainId}" : "N/A");
+        string cpuSetIdText = c.CpuSetId != 0 ? $"0x{c.CpuSetId:X} ({c.CpuSetId})" : "Unknown";
+        string smtText = c.SmtPartnerGlobalIndex.HasValue
+            ? $"CPU {c.SmtPartnerGlobalIndex.Value} ({(c.IsSmtSibling ? L("вторичный поток", "Secondary SMT") : L("основной поток", "Primary"))})"
+            : L("Нет", "None");
+        string cppcText = c.CppcHighestPerformance.HasValue
+            ? $"Nominal={c.CppcNominalPerformance?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}, Highest={c.CppcHighestPerformance.Value}"
+            : "N/A";
+
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"Logical CPU {c.IndexInGroup} (Global #{c.GlobalIndex})  •  Physical Core #{c.PhysicalCoreId}  •  Group {c.Group}  •  CPU Set ID: {cpuSetIdText}");
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"Core Type: {c.Tier}  •  EfficiencyClass: {c.EfficiencyClass}  •  SMT Partner: {smtText}  •  CPPC: {cppcText}");
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"CCD: {c.CcdIndex}  •  NUMA Node: {c.NumaNode}  •  L3 Cache: {l3Text}");
+
+        string regRes = cell.IsReservedInRegistry ? L("Да (реестр)", "Yes (registry)") : L("Нет", "No");
+        string apiRes = $"RealTime={(c.IsRealTime ? "Yes" : "No")}, Allocated={(c.IsSystemAllocated ? "Yes" : "No")}, Parked={(c.IsParked ? "Yes" : "No")}";
+        sb.AppendLine(CultureInfo.InvariantCulture, $"ReservedCpuSets: {regRes}  •  Windows API (GetSystemCpuSetInformation): {apiRes}");
+
         if (cell.Assignments.Count == 0)
         {
-            sb.AppendLine("No explicit device affinity. Windows may still schedule work here.");
+            sb.AppendLine(L("Назначенные устройства: нет явной маски IRQ (планировщик Windows).", "Assigned Devices: No explicit IRQ affinity mask."));
         }
         else
         {
-            sb.AppendLine("Assigned Devices:");
-            foreach (var a in cell.Assignments)
-            {
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  • [{a.Category}] {a.FriendlyName} (Priority={a.Priority}, {(a.IsPlannedOverlay ? "Planned" : "Live")})");
-            }
+            sb.AppendLine(L("Назначенные устройства:", "Assigned Devices:") + " " +
+                string.Join(" | ", cell.Assignments.Select(a => $"[{a.Category}] {a.FriendlyName} (Prio={a.Priority}, {(a.IsPlannedOverlay ? "Planned" : "Live")})")));
+        }
+
+        if (cell.Telemetry is { } tel)
+        {
+            static string FmtV(double? v, string prefix = "") => v.HasValue ? prefix + v.Value.ToString("F2", CultureInfo.InvariantCulture) : "N/A";
+            static string FmtM(CoreMapTelemetryMetric m) => m.Count == 0
+                ? "N/A (0 events)"
+                : string.Create(CultureInfo.InvariantCulture,
+                    $"Count={m.Count:N0}, Mean={FmtV(m.MeanUs)} µs, P50={FmtV(m.MedianUs)}, P95={FmtV(m.P95Us)}, P99={FmtV(m.P99Us, m.IsApproximate ? "~" : "")}, P99.9={(m.IsInsufficientForP999 ? "low-N " : "")}{FmtV(m.P999Us)}, Max={FmtV(m.MaxUs)} µs");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"DPC: {FmtM(tel.Dpc)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"ISR: {FmtM(tel.Isr)}");
+            sb.AppendLine(L(
+                "Примечание: DPC/ISR на этом CPU не доказывают принадлежность конкретному устройству без привязки модуля драйвера; это время обработчика, не полный Input Lag.",
+                "Note: DPC/ISR activity on this CPU does not attribute a driver to a pinned device by CPU match alone; values are handler durations, not full Input Lag."));
+        }
+        else
+        {
+            sb.AppendLine("ISR / DPC: N/A (" + L("запустите 10-секундный замер ETW", "run 10s ETW capture") + ")");
         }
 
         if (cell.CompactShared) sb.AppendLine(L("Compact · Запланировано совместное использование CPU.", "Compact · Intentional shared CPU."));
         if (cell.HasAnyWarning)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"Warnings: DirectCollision={cell.HasDirectCollision}, SmtSiblingCollision={cell.HasSmtSiblingCollision}, Core0={cell.IsCore0Warning}, VCacheCCD={cell.IsVCacheCcdContention}, LP-E={cell.IsLpELatencyWarning}");
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"{L("Конфликты/Предупреждения: ", "Conflicts/Warnings: ")}DirectCollision={cell.HasDirectCollision}, SmtSibling={cell.HasSmtSiblingCollision}, Core0={cell.IsCore0Warning}, VCacheCCD={cell.IsVCacheCcdContention}, LP-E={cell.IsLpELatencyWarning}, IrqOnReserved={cell.HasReservedIrqOverlap}");
         }
 
         _coreMapInspectorBox.Text = sb.ToString();
@@ -1388,8 +1676,8 @@ public sealed partial class MainForm : Form
         if (disposing)
         {
             _hotplugDebounceTimer.Stop();
-            _hints.Dispose();
             _hotplugDebounceTimer.Dispose();
+            _hints.Dispose();
             _rawWorker?.Dispose();
         }
         base.Dispose(disposing);

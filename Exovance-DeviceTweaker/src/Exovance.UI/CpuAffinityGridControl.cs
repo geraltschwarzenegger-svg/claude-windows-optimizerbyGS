@@ -6,7 +6,7 @@ namespace Exovance.UI;
 
 /// <summary>
 /// Single-HWND custom-painted Physical-Core Pod CPU affinity selector.
-/// Renders rounded physical-core pods (#0, #1, ...) with glowing emerald checkboxes,
+/// Renders rounded physical-core pods (#0, #1, ...) with Midnight Violet checkboxes,
 /// P/E/LP-E tier accents, DPI-scaled focus rings, and full UIA AccessibleObject support.
 /// </summary>
 public sealed class CpuAffinityGridControl : Control
@@ -307,7 +307,13 @@ public sealed class CpuAffinityGridControl : Control
         if (!Enabled || cellIndex < 0 || cellIndex >= _layout.Cells.Count) return;
         int cpu = _layout.Cells[cellIndex].IndexInGroup;
         if (cpu is < 0 or >= 64) return;
-        AffinityMask = _mask ^ (1UL << cpu);
+        // Strip out-of-range bits (e.g., leftover after disabling SMT) when toggling a visible CPU.
+        ulong validMask = 0UL;
+        foreach (var c in _cpus)
+        {
+            if (c.IndexInGroup is >= 0 and < 64) validMask |= 1UL << c.IndexInGroup;
+        }
+        AffinityMask = (_mask & validMask) ^ (1UL << cpu);
     }
 
     protected override AccessibleObject CreateAccessibilityInstance() => new CpuGridAccessibleObject(this);

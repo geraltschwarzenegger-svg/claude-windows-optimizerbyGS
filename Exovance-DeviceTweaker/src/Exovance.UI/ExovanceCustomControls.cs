@@ -1063,3 +1063,20 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
         return idx >= 0 && idx < Items.Count ? idx : -1;
     }
 }
+
+/// <summary>
+/// Flicker-free double-buffered panel for custom-painted headers, toolbars, charts, and footers.
+/// </summary>
+public sealed class DoubleBufferedPanel : Panel
+{
+    public DoubleBufferedPanel()
+    {
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.UserPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw,
+            true);
+        DoubleBuffered = true;
+    }
+}

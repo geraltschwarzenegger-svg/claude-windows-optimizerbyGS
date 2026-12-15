@@ -4,7 +4,8 @@ public enum OperationKind
 {
     RegistryValue,
     WmiPowerSaving,
-    NetworkRssValue
+    NetworkRssValue,
+    KernelReservedCpuSets
 }
 
 public sealed record SettingTarget

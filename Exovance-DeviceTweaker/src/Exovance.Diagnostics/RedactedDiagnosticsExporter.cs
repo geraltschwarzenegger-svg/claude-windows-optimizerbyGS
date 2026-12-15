@@ -25,6 +25,10 @@ public static partial class RedactedDiagnosticsExporter
 
         var result = UserPathRegex().Replace(rawText, @"\Users\<REDACTED>");
         result = UsbSerialRegex().Replace(result, "$1<SERIAL_REDACTED>");
+        if (!string.IsNullOrWhiteSpace(Environment.MachineName) && Environment.MachineName.Length >= 3)
+        {
+            result = result.Replace(Environment.MachineName, "<MACHINE>", StringComparison.OrdinalIgnoreCase);
+        }
         return result;
     }
 
@@ -39,11 +43,25 @@ public static partial class RedactedDiagnosticsExporter
     {
         ArgumentNullException.ThrowIfNull(snap);
         var sb = new StringBuilder();
-        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 0.0.2 DIAGNOSTIC REPORT (REDACTED) ===");
+        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 0.0.3 DIAGNOSTIC REPORT (REDACTED) ===");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Captured UTC : {snap.CapturedAtUtc:O}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPU          : {snap.Cpu.BrandName} ({snap.Cpu.TotalPhysicalCores}C/{snap.Cpu.TotalLogicalCount}T)");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Topology     : Hybrid={snap.Cpu.IsHybrid} (LP-E={snap.Cpu.HasLowPowerECores}), DualCCD={snap.Cpu.IsDualCcd}, MultiCCD={snap.Cpu.IsMultiCcd}, MultiGroup={snap.Cpu.IsMultiGroup}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPPC         : Available={snap.Cpu.CppcAvailable}, Complete={snap.Cpu.CppcComplete}");
+        if (snap.ReservedCpuSets is { } rcs)
+        {
+            sb.AppendLine();
+            sb.AppendLine("--- Reserved CPU Sets ---");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Registry source : {rcs.RegistrySource}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Registry value  : Exists={rcs.ValueExists}, Raw={rcs.RawHexDisplay}, Supported={rcs.IsSupported}, RequiresRestart={rcs.RequiresRestart}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Reserved CPUs   : {ReservedCpuSetsCodec.FormatProcessorList(rcs.LogicalProcessors)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Live API source : {rcs.LiveApiSource}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Live RealTime   : {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)} | Allocated: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)} | Parked: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}");
+            if (!string.IsNullOrWhiteSpace(rcs.Warning))
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  Note            : {rcs.Warning}");
+            }
+        }
         sb.AppendLine();
 
         sb.AppendLine("--- PCI devices / configured interrupts ---");

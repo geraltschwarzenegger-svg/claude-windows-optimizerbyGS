@@ -16,8 +16,11 @@ public sealed class PlanDiffPreviewDialog : Form
     private readonly ExecutionPlan _plan;
     private readonly IStateStore _store;
     private readonly bool _isElevated;
+    private readonly UiLanguage _language;
     private readonly string _topologySummary;
     private readonly IReadOnlyList<string> _warnings;
+
+    private string L(string ru, string en) => _language == UiLanguage.Ru ? ru : en;
 
     private readonly ExovanceDarkListView _diffList;
     private readonly ExovanceToggle _tglBackup;
@@ -34,11 +37,13 @@ public sealed class PlanDiffPreviewDialog : Form
         bool isElevated,
         string topologySummary,
         IReadOnlyList<string>? warnings = null,
-        ExovanceColorPalette palette = ExovanceColorPalette.MidnightViolet)
+        ExovanceColorPalette palette = ExovanceColorPalette.MidnightViolet,
+        UiLanguage language = UiLanguage.En)
     {
         _plan = plan ?? throw new ArgumentNullException(nameof(plan));
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _isElevated = isElevated;
+        _language = language;
         _topologySummary = topologySummary ?? string.Empty;
         _warnings = warnings ?? Array.Empty<string>();
 
@@ -47,39 +52,39 @@ public sealed class PlanDiffPreviewDialog : Form
         _theme = new DpiTheme(DeviceDpi, palette);
 
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        Text = $"Exovance PlanDiff Preview — {_plan.ProfileName}";
+        Text = L($"Exovance · Предпросмотр изменений — {_plan.ProfileName}", $"Exovance PlanDiff Preview — {_plan.ProfileName}");
         StartPosition = FormStartPosition.CenterParent;
 
         _diffList = new ExovanceDarkListView(_theme);
-        _diffList.Columns.Add("ACTION", 95);
-        _diffList.Columns.Add("DEVICE INSTANCE", 240);
-        _diffList.Columns.Add("SETTING", 150);
-        _diffList.Columns.Add("CURRENT", 130);
-        _diffList.Columns.Add("PROPOSED", 130);
-        _diffList.Columns.Add("REASON", 275);
+        _diffList.Columns.Add(L("ДЕЙСТВИЕ", "ACTION"), 95);
+        _diffList.Columns.Add(L("УСТРОЙСТВО / ОБЪЕКТ", "TARGET"), 240);
+        _diffList.Columns.Add(L("ПАРАМЕТР", "SETTING"), 150);
+        _diffList.Columns.Add(L("ТЕКУЩЕЕ", "CURRENT"), 130);
+        _diffList.Columns.Add(L("НОВОЕ", "PROPOSED"), 130);
+        _diffList.Columns.Add(L("ПРИЧИНА", "REASON"), 275);
 
         _tglBackup = new ExovanceToggle(_theme, initialChecked: true)
         {
-            OnText = "Auto-Backup JSON Before Apply",
-            OffText = "Skip Pre-Apply Backup"
+            OnText = L("Автобэкап JSON перед записью", "Auto-Backup JSON Before Apply"),
+            OffText = L("Без автобэкапа перед записью", "Skip Pre-Apply Backup")
         };
 
         _btnApply = new ExovanceButton(
             _theme,
-            _plan.HasWork ? $"APPLY {_plan.ActualChangesCount} CHANGE(S)" : "0 WRITES NEEDED",
+            _plan.HasWork ? L($"ПРИМЕНИТЬ ({_plan.ActualChangesCount})", $"APPLY {_plan.ActualChangesCount} CHANGE(S)") : L("ИЗМЕНЕНИЙ НЕТ", "0 WRITES NEEDED"),
             ExovanceButtonVariant.PrimaryAccent)
         {
             Enabled = _plan.HasWork && _plan.BlockedCount == 0 && _isElevated
         };
         _btnApply.Click += async (_, _) => await ExecuteTransactionalApplyAsync();
 
-        _btnRestartAdmin = new ExovanceButton(_theme, "ELEVATE AS ADMIN", ExovanceButtonVariant.Warning)
+        _btnRestartAdmin = new ExovanceButton(_theme, L("ЗАПУСТИТЬ КАК АДМИН", "ELEVATE AS ADMIN"), ExovanceButtonVariant.Warning)
         {
             Visible = !_isElevated && _plan.HasWork
         };
         _btnRestartAdmin.Click += (_, _) => TryRestartAsAdmin();
 
-        _btnCancel = new ExovanceButton(_theme, "CLOSE");
+        _btnCancel = new ExovanceButton(_theme, L("ЗАКРЫТЬ", "CLOSE"));
         _btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
 
         Controls.AddRange([_diffList, _tglBackup, _btnApply, _btnRestartAdmin, _btnCancel]);
@@ -149,7 +154,9 @@ public sealed class PlanDiffPreviewDialog : Form
             {
                 var targets = _plan.Entries.Where(e => e.RequiresWrite).Select(e => e.Target).ToList();
                 var backupDoc = BackupSnapshotSerializer.Capture($"AutoPreApply-{_plan.ProfileName}", targets, _store);
-                var backupDir = Path.Combine(AppContext.BaseDirectory, "backups");
+                var backupDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Exovance", "DeviceTweaker", "backups");
                 Directory.CreateDirectory(backupDir);
                 var file = Path.Combine(backupDir, $"exovance-backup-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{backupDoc.SnapshotId[..8]}.json");
                 await File.WriteAllTextAsync(file, BackupSnapshotSerializer.Serialize(backupDoc));
@@ -231,7 +238,7 @@ public sealed class PlanDiffPreviewDialog : Form
 
             int pad = _theme.Px(18);
             int usableW = Math.Max(_theme.Px(640), ClientSize.Width - (pad * 2));
-            int headerBlockH = _theme.Px(_warnings.Count > 0 || !_isElevated ? 84 : 66);
+            int headerBlockH = _theme.Px(_warnings.Count > 0 || !_isElevated ? 92 : 66);
             bool stacked = ClientSize.Width < _theme.Px(864);
             int footerH = _theme.Px(stacked ? 94 : 54);
             int listH = Math.Max(_theme.Px(180), ClientSize.Height - headerBlockH - footerH - pad);
@@ -268,7 +275,7 @@ public sealed class PlanDiffPreviewDialog : Form
         int pad = _theme.Px(18);
         TextRenderer.DrawText(
             g,
-            $"Review changes  /  {_plan.ProfileName}",
+            L($"Проверка изменений  /  {_plan.ProfileName}", $"Review changes  /  {_plan.ProfileName}"),
             _theme.FontHero,
             new Rectangle(pad, _theme.Px(10), Math.Max(1, ClientSize.Width - _theme.Px(400)), _theme.Px(28)),
             _theme.TextPrimary,
@@ -283,17 +290,18 @@ public sealed class PlanDiffPreviewDialog : Form
             bx -= _theme.Px(6);
         }
 
-        if (_plan.BlockedCount > 0) RightPill($"BLOCKED: {_plan.BlockedCount}", _theme.StatusCritical, Color.FromArgb(40, 14, 18), _theme.StatusCritical);
-        RightPill($"NO-OP: {_plan.NoOpCount}", _theme.TextSecondary, _theme.BgCard, _theme.BorderSubtle);
-        RightPill($"WRITES: {_plan.ActualChangesCount}", _theme.AccentPrimary, _theme.BgSelected, _theme.AccentPrimary);
+        if (_plan.BlockedCount > 0) RightPill(L($"ЗАБЛОК.: {_plan.BlockedCount}", $"BLOCKED: {_plan.BlockedCount}"), _theme.StatusCritical, Color.FromArgb(40, 14, 18), _theme.StatusCritical);
+        RightPill(L($"БЕЗ ИЗМ.: {_plan.NoOpCount}", $"NO-OP: {_plan.NoOpCount}"), _theme.TextSecondary, _theme.BgCard, _theme.BorderSubtle);
+        RightPill(L($"ЗАПИСЕЙ: {_plan.ActualChangesCount}", $"WRITES: {_plan.ActualChangesCount}"), _theme.AccentPrimary, _theme.BgSelected, _theme.AccentPrimary);
 
-        string sub = _topologySummary + "   ·   Double-click a row for full details.";
-        if (!_isElevated && _plan.HasWork) sub += "   •   ⚠ Read-Only Mode (Elevate as Administrator to write)";
-        if (_warnings.Count > 0) sub = string.Join(" | ", _warnings) + "   ·   " + sub;
+        string sub = _topologySummary + L("   ·   Двойной клик по строке для подробностей.", "   ·   Double-click a row for full details.");
+        if (!_isElevated && _plan.HasWork) sub += L("   •   ⚠ Только чтение (запустите от имени администратора)", "   •   ⚠ Read-Only Mode (Elevate as Administrator to write)");
+        if (_warnings.Count > 0) sub = string.Join(" | ", _warnings) + "\r\n" + sub;
 
-        var subRect = new Rectangle(pad, _theme.Px(40), ClientSize.Width - (pad * 2), _theme.Px(22));
+        int subH = _theme.Px(_warnings.Count > 0 || !_isElevated ? 46 : 22);
+        var subRect = new Rectangle(pad, _theme.Px(40), ClientSize.Width - (pad * 2), subH);
         TextRenderer.DrawText(g, sub, _theme.FontSmall, subRect, !_isElevated && _plan.HasWork ? _theme.StatusWarn : _theme.TextSecondary,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     protected override void OnResize(EventArgs e)

@@ -43,9 +43,11 @@ public sealed class DpiTheme : IDisposable
     public Color TextSecondary { get; }
     public Color TextMuted { get; }
 
-    public Color StatusOk { get; } = Color.FromArgb(192, 166, 255);
+    public Color StatusOk { get; } = Color.FromArgb(196, 181, 253);      // #C4B5FD Soft Lavender
     public Color StatusWarn { get; } = Color.FromArgb(245, 158, 11);     // #F59E0B Molten Amber
-    public Color StatusCritical { get; } = Color.FromArgb(244, 63, 94);  // #F43F5E Rose-Crimson
+    public Color StatusCritical { get; } = Color.FromArgb(251, 70, 104); // #FB4668 Crimson Rose
+    public Color ReservedCpu { get; } = Color.FromArgb(196, 181, 253);   // #C4B5FD Reserved CPU
+    public Color BgReserved { get; } = Color.FromArgb(38, 28, 66);
 
     public Color TierPCore { get; }
     public Color TierECore { get; }
@@ -68,6 +70,7 @@ public sealed class DpiTheme : IDisposable
     public SolidBrush BrushBgCell { get; }
     public SolidBrush BrushBgCellSelected { get; }
     public SolidBrush BrushBgCellHover { get; }
+    public SolidBrush BrushBgReserved { get; }
     public SolidBrush BrushAccent { get; }
 
     public Pen PenBorder { get; }
@@ -75,6 +78,9 @@ public sealed class DpiTheme : IDisposable
     public Pen PenHover { get; }
     public Pen PenFocus { get; }
     public Pen PenSelected { get; }
+    public Pen PenWarn { get; }
+    public Pen PenCritical { get; }
+    public Pen PenReserved { get; }
 
     private bool _disposed;
 
@@ -85,10 +91,10 @@ public sealed class DpiTheme : IDisposable
         Palette = palette;
 
         bool violet = palette == ExovanceColorPalette.MidnightViolet;
-        BgRoot = Color.FromArgb(9, 9, 16);
-        BgSurface = Color.FromArgb(16, 16, 27);
-        BgInset = Color.FromArgb(12, 12, 21);
-        BgCard = Color.FromArgb(22, 22, 35);
+        BgRoot = Color.FromArgb(11, 11, 20);        // #0B0B14
+        BgSurface = Color.FromArgb(16, 16, 28);
+        BgInset = Color.FromArgb(13, 13, 23);
+        BgCard = Color.FromArgb(21, 21, 35);        // #151523
         BgCardHover = Color.FromArgb(35, 34, 53);
         BgControl = Color.FromArgb(18, 18, 31);
         BgControlHover = Color.FromArgb(39, 37, 60);
@@ -97,18 +103,18 @@ public sealed class DpiTheme : IDisposable
         BorderSubtle = Color.FromArgb(50, 50, 74);
         BorderInset = Color.FromArgb(39, 39, 59);
         BorderHover = Color.FromArgb(109, 105, 145);
-        AccentPrimary = violet ? Color.FromArgb(191, 165, 255) : Color.FromArgb(146, 192, 255);
-        BorderAccent = violet ? Color.FromArgb(151, 110, 255) : Color.FromArgb(107, 157, 255);
+        AccentPrimary = violet ? Color.FromArgb(196, 181, 253) : Color.FromArgb(146, 192, 255);
+        BorderAccent = violet ? Color.FromArgb(139, 92, 246) : Color.FromArgb(96, 165, 250);    // #8B5CF6
         AccentFill = violet ? Color.FromArgb(116, 65, 217) : Color.FromArgb(48, 89, 190);
         AccentFillHover = violet ? Color.FromArgb(124, 76, 222) : Color.FromArgb(52, 99, 202);
         AccentPrimaryDim = violet ? Color.FromArgb(94, 51, 184) : Color.FromArgb(38, 72, 157);
         AccentOnPrimaryText = Color.White;
-        AccentSecondary = Color.FromArgb(255, 202, 92);
+        AccentSecondary = Color.FromArgb(251, 191, 36); // #FBBF24
         TextPrimary = Color.FromArgb(246, 245, 255);
         TextSecondary = Color.FromArgb(198, 197, 221);
         TextMuted = Color.FromArgb(159, 159, 187);
         TierPCore = TextPrimary;
-        TierECore = Color.FromArgb(144, 186, 250);
+        TierECore = Color.FromArgb(96, 165, 250);       // #60A5FA
 
         FontHero = CreateScaledFont("Segoe UI", 15f, FontStyle.Bold);
         FontTitle = CreateScaledFont("Segoe UI Semibold", 12.75f, FontStyle.Regular);
@@ -127,6 +133,7 @@ public sealed class DpiTheme : IDisposable
         BrushBgCell = new SolidBrush(BgControl);
         BrushBgCellSelected = new SolidBrush(BgSelected);
         BrushBgCellHover = new SolidBrush(BgCardHover);
+        BrushBgReserved = new SolidBrush(BgReserved);
         BrushAccent = new SolidBrush(AccentPrimary);
 
         float w1 = Math.Max(1.0f, Scale);
@@ -135,15 +142,18 @@ public sealed class DpiTheme : IDisposable
         PenHover = new Pen(BorderHover, w1);
         PenFocus = new Pen(AccentPrimary, Math.Max(2.0f, 1.8f * Scale));
         PenSelected = new Pen(BorderAccent, Math.Max(1.2f, 1.4f * Scale));
+        PenWarn = new Pen(StatusWarn, Math.Max(1.5f, 1.5f * Scale));
+        PenCritical = new Pen(StatusCritical, Math.Max(2.0f, 2.0f * Scale));
+        PenReserved = new Pen(ReservedCpu, Math.Max(1.5f, 1.5f * Scale));
     }
 
     public static Color DeviceAccent(DeviceCategory category) => category switch
     {
-        DeviceCategory.Gpu => Color.FromArgb(107, 174, 255),
-        DeviceCategory.UsbXhci => Color.FromArgb(255, 202, 78),
-        DeviceCategory.Network => Color.FromArgb(87, 211, 255),
-        DeviceCategory.Audio => Color.FromArgb(255, 135, 203),
-        DeviceCategory.Storage => Color.FromArgb(255, 150, 103),
+        DeviceCategory.Gpu => Color.FromArgb(96, 165, 250),      // #60A5FA
+        DeviceCategory.UsbXhci => Color.FromArgb(251, 191, 36),  // #FBBF24
+        DeviceCategory.Network => Color.FromArgb(56, 189, 248),  // #38BDF8
+        DeviceCategory.Audio => Color.FromArgb(244, 114, 182),   // #F472B6
+        DeviceCategory.Storage => Color.FromArgb(251, 146, 60),  // #FB923C
         _ => Color.FromArgb(195, 190, 219)
     };
 
@@ -237,6 +247,7 @@ public sealed class DpiTheme : IDisposable
         BrushBgCell.Dispose();
         BrushBgCellSelected.Dispose();
         BrushBgCellHover.Dispose();
+        BrushBgReserved.Dispose();
         BrushAccent.Dispose();
 
         PenBorder.Dispose();
@@ -244,5 +255,8 @@ public sealed class DpiTheme : IDisposable
         PenHover.Dispose();
         PenFocus.Dispose();
         PenSelected.Dispose();
+        PenWarn.Dispose();
+        PenCritical.Dispose();
+        PenReserved.Dispose();
     }
 }

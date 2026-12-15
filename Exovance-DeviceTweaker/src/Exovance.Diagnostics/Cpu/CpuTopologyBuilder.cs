@@ -9,7 +9,11 @@ public sealed record RawLogicalCpuDescriptor(
     byte EfficiencyClass,
     int L3CacheDomainId,
     long L3CacheBytes,
-    int NumaNode);
+    int NumaNode,
+    uint CpuSetId = 0,
+    CpuSetState CpuSetState = CpuSetState.None,
+    byte SchedulingClass = 0,
+    ulong AllocationTag = 0);
 
 public static class CpuTopologyBuilder
 {
@@ -27,6 +31,8 @@ public static class CpuTopologyBuilder
         }
 
         var ordered = rawCpus
+            .GroupBy(c => (c.Group, c.IndexInGroup))
+            .Select(g => g.First())
             .OrderBy(c => c.Group)
             .ThenBy(c => c.IndexInGroup)
             .ToList();
@@ -94,8 +100,11 @@ public static class CpuTopologyBuilder
             int? partnerGlobal = null;
             if (siblings.Count > 1)
             {
-                var partner = siblings.First(s => s.IndexInGroup != raw.IndexInGroup);
-                partnerGlobal = globalIndexByKey[(partner.Group, partner.IndexInGroup)];
+                var partner = siblings.FirstOrDefault(s => s.IndexInGroup != raw.IndexInGroup);
+                if (partner is not null)
+                {
+                    partnerGlobal = globalIndexByKey[(partner.Group, partner.IndexInGroup)];
+                }
             }
 
             CoreTier tier;
@@ -146,7 +155,12 @@ public static class CpuTopologyBuilder
                 isSmtSibling,
                 partnerGlobal,
                 rating?.NominalPerformance,
-                rating?.HighestPerformance));
+                rating?.HighestPerformance,
+                raw.CpuSetId,
+                raw.CpuSetState,
+                raw.SchedulingClass,
+                raw.AllocationTag,
+                raw.L3CacheBytes));
         }
 
         // Build per-CCD domain list (never merges >2 CCDs into one bucket!)
@@ -157,9 +171,9 @@ public static class CpuTopologyBuilder
         bool isMultiGroup = groupCount > 1 || logicalCpus.Count > 64;
         bool isHybrid = hasMultipleEfficiencyClasses || hasLowPowerECores;
 
-        int ratedGroup0 = logicalCpus.Count(c => c.Group == 0 && c.CppcHighestPerformance is > 0);
-        bool cppcAvailable = ratedGroup0 > 0;
-        bool cppcComplete = group0Count > 0 && ratedGroup0 == group0Count;
+        int ratedTotal = logicalCpus.Count(c => c.CppcHighestPerformance is > 0);
+        bool cppcAvailable = ratedTotal > 0;
+        bool cppcComplete = logicalCpus.Count > 0 && ratedTotal == logicalCpus.Count;
 
         return new CpuTopologySnapshot(
             vendor,
@@ -201,7 +215,7 @@ public static class CpuTopologyBuilder
                     singleL3,
                     logicalCpus.Select(c => c.GlobalIndex).ToList(),
                     physCount,
-                    IsVCache: singleL3 >= 64L * 1024 * 1024,
+                    IsVCache: vendor == CpuVendor.Amd && singleL3 >= 64L * 1024 * 1024,
                     IsPreferredGamingCcd: true,
                     avgCppc)
             ];

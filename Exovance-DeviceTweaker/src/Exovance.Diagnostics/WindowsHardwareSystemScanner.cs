@@ -13,7 +13,8 @@ public sealed record HardwareSystemSnapshot(
     UsbTopologySnapshot Usb,
     IReadOnlyList<NetworkAdapterSnapshot> NetworkAdapters,
     IReadOnlyList<PciDeviceSnapshot> Devices,
-    IReadOnlyDictionary<string, StateValue> CurrentRegistryStates);
+    IReadOnlyDictionary<string, StateValue> CurrentRegistryStates,
+    ReservedCpuSetSnapshot? ReservedCpuSets = null);
 
 public interface IHardwareSystemScanner
 {
@@ -119,15 +120,17 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
             devices[i] = d with { FriendlyName = $"{d.FriendlyName} · {label}" };
         }
 
-        // 4. Snapshot exact current registry states for every discovered PCI device (so PlanDiff & Stale-Check have real ground truth!)
+        // 4. Snapshot exact current registry states for every discovered PCI device + ReservedCpuSets
         var currentStates = CaptureCurrentRegistryStates(devices);
+        var reservedCpuSets = new ReservedCpuSetsProvider(cpu).Read();
+        currentStates[ReservedCpuSetsCodec.CreateTarget().CanonicalId] = reservedCpuSets.ToRegistryStateValue();
 
         var sortedDevices = devices
             .OrderBy(d => d.Category)
             .ThenBy(d => d.FriendlyName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        return new HardwareSystemSnapshot(DateTimeOffset.UtcNow, cpu, usb, nics, sortedDevices, currentStates);
+        return new HardwareSystemSnapshot(DateTimeOffset.UtcNow, cpu, usb, nics, sortedDevices, currentStates, reservedCpuSets);
     }
 
     public static bool IsDisplayAudio(PciDeviceSnapshot audio, PciDeviceSnapshot gpu) =>
@@ -182,7 +185,9 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
             var liveIrq = LiveIrqResourceParser.ReadForDevice(id);
 
             bool msiEnabled = msiSupportedVal.Kind == StateValueKind.Dword && msiSupportedVal.DwordValue == 1;
-            int? msiLimit = msiLimitVal.Kind == StateValueKind.Dword ? (int)msiLimitVal.DwordValue!.Value : null;
+            int? msiLimit = msiLimitVal.Kind == StateValueKind.Dword && msiLimitVal.DwordValue is > 0 and <= 2048
+                ? (int)msiLimitVal.DwordValue.Value
+                : null;
             var policy = policyVal.Kind == StateValueKind.Dword && Enum.IsDefined(typeof(IrqPolicy), (int)policyVal.DwordValue!.Value)
                 ? (IrqPolicy)policyVal.DwordValue.Value
                 : IrqPolicy.MachineDefault;

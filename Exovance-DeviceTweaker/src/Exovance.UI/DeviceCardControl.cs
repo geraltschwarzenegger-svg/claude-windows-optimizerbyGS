@@ -224,7 +224,7 @@ public sealed class DeviceCardControl : Panel
         var rss = nic.RegistryRss;
         int maxCpu = Math.Max(0, group0CpuCount - 1);
 
-        _rssPanel = new Panel();
+        _rssPanel = new DoubleBufferedPanel();
         _rssPanel.Paint += PaintRssPanel;
 
         _cmbRssMode = new ExovanceDropdown(_theme) { Enabled = rss.Enabled.HasValue || nic.LiveCimRss?.Enabled.HasValue == true };

@@ -144,14 +144,14 @@ public static partial class SafetyValidators
             return ValidationResult.Fail($"*RssMaxProcNumber ({maxProcessor}) must be within [{baseProcessor}..{logicalCpuCount - 1}].");
         }
 
-        if (numQueues is <= 0)
+        if (numQueues is <= 0 or > 2048)
         {
-            return ValidationResult.Fail($"*NumRssQueues must be positive (got {numQueues}).");
+            return ValidationResult.Fail($"*NumRssQueues must be between 1 and 2048 (got {numQueues}).");
         }
 
-        if (maxProcessors is <= 0)
+        if (maxProcessors is <= 0 || (maxProcessors.HasValue && maxProcessors.Value > logicalCpuCount))
         {
-            return ValidationResult.Fail($"*MaxRssProcessors must be positive (got {maxProcessors}).");
+            return ValidationResult.Fail($"*MaxRssProcessors must be between 1 and {logicalCpuCount} (got {maxProcessors}).");
         }
 
         // Microsoft, "Standardized INF Keywords for RSS": Balanced (6)

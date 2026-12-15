@@ -9,9 +9,13 @@ public static partial class NativeCpuApi
     public const int RelationCache = 2;
     public const int RelationProcessorPackage = 3;
     public const int RelationGroup = 4;
+    public const int RelationNumaNodeExtended = 6;
     public const int RelationAll = 0xFFFF;
 
     private const int ErrorInsufficientBuffer = 122;
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint GetCurrentProcess();
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -34,55 +38,89 @@ public static partial class NativeCpuApi
         uint length = 0;
         unsafe
         {
-            GetLogicalProcessorInformationEx(relationshipType, null, ref length);
-            if (length == 0 || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                return null;
-            }
+                if (length == 0)
+                {
+                    GetLogicalProcessorInformationEx(relationshipType, null, ref length);
+                    if (length == 0 || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer)
+                    {
+                        return null;
+                    }
+                }
 
-            var buffer = new byte[length];
-            fixed (byte* ptr = buffer)
-            {
-                if (!GetLogicalProcessorInformationEx(relationshipType, ptr, ref length))
+                var buffer = new byte[length];
+                bool ok;
+                uint actualLength = length;
+                fixed (byte* ptr = buffer)
+                {
+                    ok = GetLogicalProcessorInformationEx(relationshipType, ptr, ref actualLength);
+                }
+
+                if (ok)
+                {
+                    if (actualLength < buffer.Length)
+                    {
+                        Array.Resize(ref buffer, (int)actualLength);
+                    }
+                    return buffer;
+                }
+
+                if (Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer || actualLength == 0)
                 {
                     return null;
                 }
+
+                length = actualLength;
             }
 
-            if (length < buffer.Length)
-            {
-                Array.Resize(ref buffer, (int)length);
-            }
-
-            return buffer;
+            return null;
         }
     }
 
-    public static byte[]? QuerySystemCpuSetInformation()
+    public static byte[]? QuerySystemCpuSetInformation(bool includeCurrentProcess = true)
     {
+        nint procHandle = includeCurrentProcess ? GetCurrentProcess() : nint.Zero;
+        uint length = 0;
         unsafe
         {
-            GetSystemCpuSetInformation(null, 0, out uint length, nint.Zero, 0);
-            if (length == 0 || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer)
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                return null;
-            }
+                if (length == 0)
+                {
+                    GetSystemCpuSetInformation(null, 0, out length, procHandle, 0);
+                    if (length == 0 || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer)
+                    {
+                        return null;
+                    }
+                }
 
-            var buffer = new byte[length];
-            fixed (byte* ptr = buffer)
-            {
-                if (!GetSystemCpuSetInformation(ptr, length, out uint actualLength, nint.Zero, 0))
+                var buffer = new byte[length];
+                bool ok;
+                uint actualLength;
+                fixed (byte* ptr = buffer)
+                {
+                    ok = GetSystemCpuSetInformation(ptr, length, out actualLength, procHandle, 0);
+                }
+
+                if (ok)
+                {
+                    if (actualLength < buffer.Length)
+                    {
+                        Array.Resize(ref buffer, (int)actualLength);
+                    }
+                    return buffer;
+                }
+
+                if (Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer || actualLength == 0)
                 {
                     return null;
                 }
 
-                if (actualLength < buffer.Length)
-                {
-                    Array.Resize(ref buffer, (int)actualLength);
-                }
+                length = actualLength;
             }
 
-            return buffer;
+            return null;
         }
     }
 }

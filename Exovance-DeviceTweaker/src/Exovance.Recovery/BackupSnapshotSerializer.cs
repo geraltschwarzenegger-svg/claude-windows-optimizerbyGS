@@ -26,6 +26,12 @@ public sealed record BackupSnapshotDocument(
 public static class BackupSnapshotSerializer
 {
     public const string CurrentSchemaVersion = "exovance-dt-backup-v3";
+    private static readonly HashSet<string> SupportedSchemas = new(StringComparer.Ordinal)
+    {
+        "exovance-dt-backup-v1",
+        "exovance-dt-backup-v2",
+        "exovance-dt-backup-v3"
+    };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -94,7 +100,8 @@ public static class BackupSnapshotSerializer
 
     private static void ValidateHeader(BackupSnapshotDocument doc)
     {
-        if (!string.Equals(doc.SchemaVersion, CurrentSchemaVersion, StringComparison.Ordinal) ||
+        if (string.IsNullOrWhiteSpace(doc.SchemaVersion) ||
+            !SupportedSchemas.Contains(doc.SchemaVersion) ||
             !Guid.TryParseExact(doc.SnapshotId, "N", out _) ||
             string.IsNullOrWhiteSpace(doc.Label) || doc.Entries is null)
             throw new InvalidDataException("Invalid backup schema, snapshot ID, label or entries.");
@@ -113,7 +120,14 @@ public static class BackupSnapshotSerializer
                 case StateValueKind.Qword when dto.QwordValue is ulong qw: return StateValue.Qword(qw);
                 case StateValueKind.Text when dto.StringValue is string str: return StateValue.Text(str);
                 case StateValueKind.Binary when dto.BinaryBase64 is string encoded:
-                    return StateValue.Binary(Convert.FromBase64String(encoded));
+                    try
+                    {
+                        return StateValue.Binary(Convert.FromBase64String(encoded));
+                    }
+                    catch (FormatException ex)
+                    {
+                        throw new InvalidDataException($"Corrupted Base64 binary payload for '{dto.ValueName}'.", ex);
+                    }
             }
         }
         throw new InvalidDataException($"Missing or inconsistent {dto.ValueKind} payload for '{dto.ValueName}'.");

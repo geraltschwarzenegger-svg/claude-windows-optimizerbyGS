@@ -14,16 +14,17 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
         var cppcRatings = ReadSystemCppcEvents();
 
         var relAll = NativeCpuApi.QueryLogicalProcessorInfo(NativeCpuApi.RelationAll);
-        var cpuSetBytes = NativeCpuApi.QuerySystemCpuSetInformation();
+        var relNumaEx = NativeCpuApi.QueryLogicalProcessorInfo(NativeCpuApi.RelationNumaNodeExtended);
+        var cpuSetBytes = NativeCpuApi.QuerySystemCpuSetInformation(includeCurrentProcess: true);
 
-        var descriptors = ParseNativeTopology(relAll, cpuSetBytes, out string source);
+        var descriptors = ParseNativeTopology(relAll, relNumaEx, cpuSetBytes, out string source);
         if (descriptors.Count == 0)
         {
-            // Safe fallback if native APIs fail in restricted sandbox
+            // Safe fallback if native APIs fail in restricted sandbox (partition >64 across groups)
             int count = Math.Max(1, Environment.ProcessorCount);
             for (int i = 0; i < count; i++)
             {
-                descriptors.Add(new RawLogicalCpuDescriptor(0, i, i, 0, 0, 0, 0));
+                descriptors.Add(new RawLogicalCpuDescriptor(i / 64, i % 64, i, 0, -1, 0, 0));
             }
             source = "Environment.ProcessorCount fallback";
         }
@@ -33,6 +34,7 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
 
     private static List<RawLogicalCpuDescriptor> ParseNativeTopology(
         byte[]? relationAllBuffer,
+        byte[]? numaExBuffer,
         byte[]? cpuSetBuffer,
         out string source)
     {
@@ -74,11 +76,13 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
                         groupOffset += 16;
                     }
                 }
-                else if (relationship == NativeCpuApi.RelationCache && size >= 48)
+                else if (relationship == NativeCpuApi.RelationCache && size >= 56)
                 {
                     byte level = relationAllBuffer[offset + 8];
                     uint cacheSize = BitConverter.ToUInt32(relationAllBuffer, offset + 12);
-                    if (level == 3)
+                    int cacheType = BitConverter.ToInt32(relationAllBuffer, offset + 16);
+                    // CacheUnified = 0 (L3 caches are unified)
+                    if (level == 3 && cacheType == 0)
                     {
                         int domainId = nextL3DomainId++;
                         // GROUP_AFFINITY starts at offset + 32 (after Level, Associativity, LineSize, CacheSize, Type, Reserved[18])
@@ -131,11 +135,47 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
             }
         }
 
-        // 2. Augment/cross-check with GetSystemCpuSetInformation (Primary on Win10/11 for EfficiencyClass & LastLevelCacheIndex)
+        // 1b. Augment NUMA mapping with RelationNumaNodeEx for multi-group (>64T) NUMA nodes
+        if (numaExBuffer is not null && numaExBuffer.Length >= 48)
+        {
+            int offset = 0;
+            while (offset + 8 <= numaExBuffer.Length)
+            {
+                int relationship = BitConverter.ToInt32(numaExBuffer, offset);
+                int size = BitConverter.ToInt32(numaExBuffer, offset + 4);
+                if (size <= 0 || offset + size > numaExBuffer.Length) break;
+
+                if (relationship == NativeCpuApi.RelationNumaNode && size >= 48)
+                {
+                    int nodeNumber = BitConverter.ToInt32(numaExBuffer, offset + 8);
+                    ushort groupCount = BitConverter.ToUInt16(numaExBuffer, offset + 30);
+                    if (groupCount == 0) groupCount = 1;
+                    int groupOffset = offset + 32;
+                    for (int g = 0; g < groupCount && groupOffset + 16 <= offset + size; g++)
+                    {
+                        ulong mask = BitConverter.ToUInt64(numaExBuffer, groupOffset);
+                        ushort group = BitConverter.ToUInt16(numaExBuffer, groupOffset + 8);
+                        foreach (int bit in EnumerateBits(mask))
+                        {
+                            numaByCpu[(group, bit)] = nodeNumber;
+                        }
+                        groupOffset += 16;
+                    }
+                }
+
+                offset += size;
+            }
+        }
+
+        // 2. Augment/cross-check with GetSystemCpuSetInformation (Primary on Win10/11 for CpuSetId, AllFlags, EfficiencyClass & SchedulingClass)
         var result = new List<RawLogicalCpuDescriptor>();
         if (cpuSetBuffer is not null && cpuSetBuffer.Length >= 32)
         {
             int offset = 0;
+            bool hasRelationCacheL3 = l3ByCpu.Count > 0;
+            var fallbackL3Ids = new Dictionary<(int Group, byte LlcIndex), int>();
+            int nextFallbackL3 = 0;
+
             while (offset + 32 <= cpuSetBuffer.Length)
             {
                 int size = BitConverter.ToInt32(cpuSetBuffer, offset);
@@ -147,25 +187,56 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
 
                 if (type == 0) // CpuSetInformation
                 {
-                    // SYSTEM_CPU_SET_INFORMATION layout:
+                    // SYSTEM_CPU_SET_INFORMATION layout (32 bytes):
                     // Size(0..3), Type(4..7), Id(8..11), Group(12..13), LogicalProcessorIndex(14),
-                    // CoreIndex(15), LastLevelCacheIndex(16), NumaNodeIndex(17), EfficiencyClass(18)
+                    // CoreIndex(15), LastLevelCacheIndex(16), NumaNodeIndex(17), EfficiencyClass(18),
+                    // AllFlags(19), SchedulingClass(20), AllocationTag(24..31)
+                    uint cpuSetId = BitConverter.ToUInt32(cpuSetBuffer, offset + 8);
                     ushort group = BitConverter.ToUInt16(cpuSetBuffer, offset + 12);
                     byte logicalIndex = cpuSetBuffer[offset + 14];
                     byte coreIndex = cpuSetBuffer[offset + 15];
                     byte llcIndex = cpuSetBuffer[offset + 16];
                     byte numaIndex = cpuSetBuffer[offset + 17];
                     byte effClass = cpuSetBuffer[offset + 18];
+                    var flags = (CpuSetState)cpuSetBuffer[offset + 19];
+                    byte schedClass = cpuSetBuffer[offset + 20];
+                    ulong allocTag = BitConverter.ToUInt64(cpuSetBuffer, offset + 24);
 
                     var key = ((int)group, (int)logicalIndex);
-                    int physId = coresByCpu.TryGetValue(key, out var coreMeta) ? coreMeta.PhysCoreId : coreIndex;
-                    byte finalEff = effClass != 0 ? effClass : (coreMeta.EffClass);
-                    var (l3Domain, l3Bytes) = l3ByCpu.TryGetValue(key, out var l3Meta)
-                        ? l3Meta
-                        : (llcIndex, 0L);
+                    int physId = coresByCpu.TryGetValue(key, out var coreMeta)
+                        ? coreMeta.PhysCoreId
+                        : ((group << 8) | coreIndex);
+                    byte finalEff = effClass != 0 ? effClass : coreMeta.EffClass;
+
+                    int l3Domain;
+                    long l3Bytes;
+                    if (l3ByCpu.TryGetValue(key, out var l3Meta))
+                    {
+                        l3Domain = l3Meta.DomainId;
+                        l3Bytes = l3Meta.CacheBytes;
+                    }
+                    else if (hasRelationCacheL3)
+                    {
+                        // RelationCache succeeded for L3, so absence here means off-ring core with no L3 (e.g. LP-E).
+                        l3Domain = -1;
+                        l3Bytes = 0L;
+                    }
+                    else
+                    {
+                        // Only GetSystemCpuSetInformation succeeded: keep L3 domain group-scoped so multi-group CCDs never merge.
+                        if (!fallbackL3Ids.TryGetValue((group, llcIndex), out l3Domain))
+                        {
+                            l3Domain = nextFallbackL3++;
+                            fallbackL3Ids[(group, llcIndex)] = l3Domain;
+                        }
+                        l3Bytes = 0L;
+                    }
+
                     int numa = numaByCpu.TryGetValue(key, out int numaNode) ? numaNode : numaIndex;
 
-                    result.Add(new RawLogicalCpuDescriptor(group, logicalIndex, physId, finalEff, l3Domain, l3Bytes, numa));
+                    result.Add(new RawLogicalCpuDescriptor(
+                        group, logicalIndex, physId, finalEff, l3Domain, l3Bytes, numa,
+                        cpuSetId, flags, schedClass, allocTag));
                 }
 
                 offset += size;
@@ -237,7 +308,7 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
             };
 
             using var reader = new EventLogReader(query);
-            int maxRead = 256;
+            int maxRead = Math.Max(256, Environment.ProcessorCount * 2);
             while (maxRead-- > 0)
             {
                 using var evt = reader.ReadEvent();
@@ -254,6 +325,6 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
             // Event log may be unavailable or restricted in non-elevated/sandbox environments.
         }
 
-        return CppcEventParser.ParseEventXmlRecords(xmlList);
+        return CppcEventParser.ParseEventXmlRecords(xmlList, newestFirst: true);
     }
 }

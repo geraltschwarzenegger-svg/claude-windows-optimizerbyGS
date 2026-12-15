@@ -79,8 +79,27 @@ public sealed class TransactionalApplier
         var preCaptured = new List<(PlanDiffEntry Entry, StateValue LiveBefore)>(plan.ActualChangesCount);
         foreach (var entry in plan.Entries)
         {
-            if (entry.Target.OperationKind == OperationKind.RegistryValue &&
-                entry.Target.DeviceInstanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
+            if (entry.Target.OperationKind == OperationKind.KernelReservedCpuSets)
+            {
+                if (entry.Target.GroupNumber != 0 ||
+                    !entry.Target.DeviceInstanceId.Equals(ReservedCpuSetsCodec.CanonicalDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                    !entry.Target.KeyPath.Equals(ReservedCpuSetsCodec.RegistryKeyPath, StringComparison.OrdinalIgnoreCase) ||
+                    !entry.Target.ValueName.Equals(ReservedCpuSetsCodec.RegistryValueName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new TransactionApplyResult(
+                        ApplyStatus.BlockedByUnknownState,
+                        plan.SnapshotId,
+                        plan.ProfileName,
+                        0,
+                        plan.NoOpCount,
+                        Array.Empty<AppliedStepRecord>(),
+                        Array.Empty<StaleDriftItem>(),
+                        Array.Empty<RollbackStepRecord>(),
+                        $"Unsafe ReservedCpuSets target blocked before write: '{entry.Target.CanonicalId}'.");
+                }
+            }
+            else if (entry.Target.OperationKind is OperationKind.RegistryValue or OperationKind.NetworkRssValue &&
+                     entry.Target.DeviceInstanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
             {
                 var idCheck = SafetyValidators.ValidatePciInstanceId(entry.Target.DeviceInstanceId);
                 if (!idCheck.IsValid)

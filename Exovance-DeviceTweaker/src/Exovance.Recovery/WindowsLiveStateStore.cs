@@ -11,6 +11,18 @@ public sealed class WindowsLiveStateStore : IStateStore
     // Revalidate the device binding on every access, including rollback after a hotplug.
     private static string? CheckTarget(SettingTarget target)
     {
+        if (target.OperationKind == OperationKind.KernelReservedCpuSets)
+        {
+            if (target.GroupNumber != 0 ||
+                !target.DeviceInstanceId.Equals(ReservedCpuSetsCodec.CanonicalDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                !target.KeyPath.Equals(ReservedCpuSetsCodec.RegistryKeyPath, StringComparison.OrdinalIgnoreCase) ||
+                !target.ValueName.Equals(ReservedCpuSetsCodec.RegistryValueName, StringComparison.OrdinalIgnoreCase))
+            {
+                return "Invalid ReservedCpuSets kernel target path.";
+            }
+            return null;
+        }
+
         if (target.GroupNumber != 0 || !SafetyValidators.ValidatePciInstanceId(target.DeviceInstanceId).IsValid)
             return "Expected a PCI instance and processor group 0.";
 
@@ -52,12 +64,20 @@ public sealed class WindowsLiveStateStore : IStateStore
     internal static bool SupportsValue(SettingTarget target, StateValue value)
     {
         if (value.Kind == StateValueKind.Absent) return true;
+        if (target.OperationKind == OperationKind.KernelReservedCpuSets)
+        {
+            return value.Kind == StateValueKind.Binary &&
+                   value.BinaryValue is { Length: > 0 and <= 64 } bytes &&
+                   (bytes.Length % 8) == 0;
+        }
         if (target.OperationKind == OperationKind.NetworkRssValue)
         {
-            // Different drivers use REG_SZ or REG_DWORD. Preserve the observed type.
+            // Different drivers use REG_SZ (including empty string) or REG_DWORD. Preserve the observed type.
             return value.Kind == StateValueKind.Dword ||
-                   (value.Kind == StateValueKind.Text && uint.TryParse(value.StringValue,
-                       System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _));
+                   (value.Kind == StateValueKind.Text &&
+                    (string.IsNullOrEmpty(value.StringValue) ||
+                     uint.TryParse(value.StringValue,
+                         System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)));
         }
         if (target.ValueName.Equals("AssignmentSetOverride", StringComparison.OrdinalIgnoreCase))
             return value.Kind is StateValueKind.Dword or StateValueKind.Qword ||

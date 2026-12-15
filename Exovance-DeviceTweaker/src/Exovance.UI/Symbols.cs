@@ -3,12 +3,13 @@ using System.Drawing.Drawing2D;
 namespace Exovance.UI;
 
 // The first five symbols follow the page order.
-internal enum Symbol { Devices, Cpu, Usb, Mouse, Network, Search, Gpu, Audio, Storage, Brand }
+internal enum Symbol { Devices, Cpu, Usb, Mouse, Network, Search, Gpu, Audio, Storage, Brand, Shield, Pulse }
 
 internal static class Symbols
 {
     internal static void Draw(Graphics g, Symbol symbol, Rectangle rect, Color color)
     {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
         var state = g.Save();
         try
         {
@@ -84,6 +85,14 @@ internal static class Symbols
                     g.DrawRectangle(pen, 3, 4, 18, 16);
                     g.DrawLine(pen, 3, 13, 21, 13);
                     g.FillEllipse(brush, 15, 15, 3, 3);
+                    break;
+                case Symbol.Shield:
+                    g.DrawPolygon(pen, [new Point(12, 2), new(20, 5), new(19, 13), new(12, 21), new(5, 13), new(4, 5)]);
+                    g.DrawLine(pen, 9, 12, 11, 14);
+                    g.DrawLine(pen, 11, 14, 16, 9);
+                    break;
+                case Symbol.Pulse:
+                    g.DrawLines(pen, [new Point(2, 13), new(7, 13), new(10, 5), new(14, 19), new(17, 13), new(22, 13)]);
                     break;
             }
         }
