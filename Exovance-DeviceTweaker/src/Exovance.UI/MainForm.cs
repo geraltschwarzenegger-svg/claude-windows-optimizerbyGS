@@ -35,8 +35,11 @@ public sealed partial class MainForm : Form
     private CoreMapSnapshot? _liveCoreMap;
     private readonly HashSet<int> _stagedReservedCpus = new();
     private RawInputMonitorWorker? _rawWorker;
+    private RawInputSnapshot? _lastCompletedRawSnapshot;
     private DeviceCategory? _activeCategoryFilter;
     private readonly System.Windows.Forms.Timer _hotplugDebounceTimer;
+    private NativeUsbHotplugWatcher? _usbHotplugWatcher;
+    private int _scanGeneration;
 
     private readonly List<DeviceCardControl> _deviceCards = new();
     private readonly List<XhciVisualCardControl> _xhciCards = new();
@@ -93,7 +96,13 @@ public sealed partial class MainForm : Form
     private DoubleBufferedPanel _rawTopPanel = null!;
     private ExovanceButton _btnToggleRaw = null!;
     private ExovanceDarkListView _rawListView = null!;
+    private DoubleBufferedPanel _networkToolbar = null!;
+    private ExovanceButton _btnRealtekDownloads = null!;
+    private ExovanceButton _btnMsUpdateCatalog = null!;
+    private Label _networkToolbarHint = null!;
     private ExovanceDarkListView _networkListView = null!;
+    private TextBox _networkDetailsBox = null!;
+    private IReadOnlyList<NetworkAdapterSnapshot> _displayedNetworks = Array.Empty<NetworkAdapterSnapshot>();
     private DoubleBufferedPanel _footerBar = null!;
     private string _footerText = string.Empty;
 
@@ -114,6 +123,21 @@ public sealed partial class MainForm : Form
             _hotplugDebounceTimer.Stop();
             await RefreshHardwareAsync();
         };
+
+        _usbHotplugWatcher = new NativeUsbHotplugWatcher(() =>
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (IsDisposed || Disposing) return;
+                    _hotplugDebounceTimer.Stop();
+                    _hotplugDebounceTimer.Start();
+                });
+            }
+            catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated) { }
+        });
 
         Text = UiStrings.Get("AppTitle", _language);
         MinimumSize = new Size(_theme.Px(740), _theme.Px(480));
@@ -329,15 +353,31 @@ public sealed partial class MainForm : Form
         _pageRawInput.Controls.Add(_rawListView);
         _pageRawInput.Controls.Add(_rawTopPanel);
 
-        // Page 4: Network & Driver Awareness (structured ExovanceDarkListView!)
+        // Page 4: Network & Driver Awareness (structured ExovanceDarkListView + Driver/RSS Inspector + Official Links!)
+        _networkToolbar = new DoubleBufferedPanel { Dock = DockStyle.Top };
+        _btnRealtekDownloads = new ExovanceButton(_theme, "Realtek Download Center");
+        _btnRealtekDownloads.Click += (_, _) => OpenOfficialUrl("https://www.realtek.com/Download/List?cate_id=584");
+        _btnMsUpdateCatalog = new ExovanceButton(_theme, "Microsoft Update Catalog (10EC:8168)");
+        _btnMsUpdateCatalog.Click += (_, _) => OpenOfficialUrl("https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_10EC%26DEV_8168");
+        _networkToolbarHint = new Label { AutoSize = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
+        _networkToolbar.Controls.AddRange([_btnRealtekDownloads, _btnMsUpdateCatalog, _networkToolbarHint]);
+
         _networkListView = new ExovanceDarkListView(_theme) { Dock = DockStyle.Fill };
-        _networkListView.Columns.Add("MODEL", 120);
-        _networkListView.Columns.Add("ADAPTER", 280);
-        _networkListView.Columns.Add("PE DRIVER (.SYS)", 190);
+        _networkListView.Columns.Add("MODEL", 115);
+        _networkListView.Columns.Add("ADAPTER", 250);
+        _networkListView.Columns.Add("DRIVER (.SYS / INF / SIG)", 230);
         _networkListView.Columns.Add("REGISTRY RSS", 215);
-        _networkListView.Columns.Add("LIVE CIM (SOURCE=2)", 215);
+        _networkListView.Columns.Add("LIVE CIM RSS", 225);
         _networkListView.Columns.Add("DRIFT / DIAGNOSTICS", 260);
+        _networkListView.SelectedIndexChanged += (_, _) => RenderSelectedNetworkDetails();
+
+        _networkDetailsBox = CreateDarkInspectorBox();
+        _networkDetailsBox.Dock = DockStyle.Bottom;
+        _networkDetailsBox.WordWrap = true;
+
         _pageNetwork.Controls.Add(_networkListView);
+        _pageNetwork.Controls.Add(_networkDetailsBox);
+        _pageNetwork.Controls.Add(_networkToolbar);
 
         _pageDeck.Controls.AddRange([_pageDevices, _pageCoreMap, _pageXhci, _pageRawInput, _pageNetwork]);
 
@@ -403,6 +443,17 @@ public sealed partial class MainForm : Form
         string[] labels = [L("Все", "All"), "GPU", "USB", L("Сеть", "Network"), L("Аудио", "Audio"), L("Диски", "Storage")];
         for (int i = 0; i < _filterButtons.Count; i++) _filterButtons[i].Btn.Text = labels[i];
         foreach (var card in _deviceCards) card.SetLanguage(_language);
+        foreach (var xcard in _xhciCards) xcard.SetLanguage(_language);
+        if (_networkListView is not null && _networkListView.Columns.Count >= 6)
+        {
+            _networkListView.Columns[0].Text = L("МОДЕЛЬ", "MODEL");
+            _networkListView.Columns[1].Text = L("АДАПТЕР", "ADAPTER");
+            _networkListView.Columns[2].Text = L("ДРАЙВЕР (.SYS / INF / ПОДПИСЬ)", "DRIVER (.SYS / INF / SIG)");
+            _networkListView.Columns[3].Text = L("RSS (РЕЕСТР)", "REGISTRY RSS");
+            _networkListView.Columns[4].Text = L("RSS (LIVE CIM)", "LIVE CIM RSS");
+            _networkListView.Columns[5].Text = L("ДИАГНОСТИКА / РАСХОЖДЕНИЯ", "DRIFT / DIAGNOSTICS");
+            if (_snapshot is not null) RenderNetworkInspector(_snapshot);
+        }
         _empty.Invalidate();
         _btnAutoPreview.Text = UiStrings.Get("BtnAuto", _language);
         _btnAudit.Text = UiStrings.Get("BtnAudit", _language);
@@ -651,7 +702,26 @@ public sealed partial class MainForm : Form
             _btnToggleRaw.UpdateTheme(_theme);
             _btnToggleRaw.SetBounds(_theme.Px(16), _theme.Px(9), _theme.Px(185), _theme.Px(30));
             _rawListView.UpdateTheme(_theme);
+            _networkToolbar.BackColor = _theme.BgSurface;
+            _networkToolbar.Height = _theme.Px(46);
+            _btnRealtekDownloads.UpdateTheme(_theme);
+            _btnMsUpdateCatalog.UpdateTheme(_theme);
+            int rtkW = Math.Max(_theme.Px(165), TextRenderer.MeasureText(_btnRealtekDownloads.Text, _theme.FontBodyBold).Width + _theme.Px(20));
+            int catW = Math.Max(_theme.Px(190), TextRenderer.MeasureText(_btnMsUpdateCatalog.Text, _theme.FontBodyBold).Width + _theme.Px(20));
+            _btnRealtekDownloads.SetBounds(_theme.Px(16), _theme.Px(8), rtkW, _theme.Px(30));
+            _btnMsUpdateCatalog.SetBounds(_btnRealtekDownloads.Right + _theme.Px(8), _theme.Px(8), catW, _theme.Px(30));
+            BindFont(_networkToolbarHint, _theme.FontSmall);
+            _networkToolbarHint.ForeColor = _theme.TextSecondary;
+            _networkToolbarHint.SetBounds(
+                _btnMsUpdateCatalog.Right + _theme.Px(12),
+                _theme.Px(8),
+                Math.Max(_theme.Px(120), ClientSize.Width - _btnMsUpdateCatalog.Right - _theme.Px(24)),
+                _theme.Px(30));
             _networkListView.UpdateTheme(_theme);
+            BindFont(_networkDetailsBox, _theme.FontMono);
+            _networkDetailsBox.BackColor = _theme.BgInset;
+            _networkDetailsBox.ForeColor = _theme.TextPrimary;
+            _networkDetailsBox.Height = _theme.Px(164);
 
             _footerBar.Height = _theme.Px(28);
             _footerBar.Invalidate();
@@ -754,8 +824,10 @@ public sealed partial class MainForm : Form
             do
             {
                 _rescanRequested = false;
+                int gen = Interlocked.Increment(ref _scanGeneration);
                 var snap = await Task.Run(() => _scanner.Scan());
                 if (IsDisposed || Disposing) return;
+                if (gen != Volatile.Read(ref _scanGeneration)) continue;
                 if (!_rescanRequested)
                 {
                     LoadSnapshotIntoUi(snap);
@@ -959,7 +1031,7 @@ public sealed partial class MainForm : Form
 
             foreach (var ctrl in snap.Usb.Controllers)
             {
-                var card = new XhciVisualCardControl(_theme, ctrl);
+                var card = new XhciVisualCardControl(_theme, ctrl, _language);
                 _xhciCards.Add(card);
                 _xhciScrollHost.Controls.Add(card);
             }
@@ -1014,28 +1086,48 @@ public sealed partial class MainForm : Form
 
     private void RenderNetworkInspector(HardwareSystemSnapshot snap)
     {
+        _networkToolbarHint.Text = L(
+            "Realtek официально выпускает NDIS и NetAdapterCx (вкл. версии «Not Support Power Saving»).",
+            "Realtek officially ships NDIS & NetAdapterCx packages (including 'Not Support Power Saving' variants).");
+
+        _displayedNetworks = snap.NetworkAdapters
+            .OrderBy(n => n.IsVirtual)
+            .ThenBy(n => n.FriendlyName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         _networkListView.BeginUpdate();
         try
         {
             _networkListView.Items.Clear();
-            foreach (var nic in snap.NetworkAdapters.OrderBy(n => n.IsVirtual).ThenBy(n => n.FriendlyName, StringComparer.OrdinalIgnoreCase))
+            foreach (var nic in _displayedNetworks)
             {
                 string regStr = nic.IsVirtual
                     ? "—"
-                    : $"En={nic.RegistryRss.Enabled}, P={nic.RegistryRss.Profile}, B={nic.RegistryRss.BaseProcessor}..{nic.RegistryRss.MaxProcessor}, Q={nic.RegistryRss.NumQueues}";
-                string liveStr = nic.LiveCimRss is null
+                    : $"En={nic.RegistryRss.Enabled}, P={nic.RegistryRss.Profile}, B={nic.RegistryRss.BaseProcessor}..{nic.RegistryRss.MaxProcessor}, Q={nic.RegistryRss.NumQueues}, MaxP={nic.RegistryRss.MaxProcessors}";
+                string liveStr = nic.IsVirtual
                     ? "—"
-                    : $"En={nic.LiveCimRss.Enabled}, P={nic.LiveCimRss.Profile}, B={nic.LiveCimRss.BaseProcessor}..{nic.LiveCimRss.MaxProcessor}, Q={nic.LiveCimRss.NumQueues}";
+                    : nic.LiveCimRss is null
+                        ? $"[{nic.LiveRssDiagnostic?.Code.ToString() ?? "Unavailable"}]"
+                        : $"En={nic.LiveCimRss.Enabled}, P={nic.LiveCimRss.Profile}, B={nic.LiveCimRss.BaseProcessor}..{nic.LiveCimRss.MaxProcessor}, Q={nic.LiveCimRss.NumQueues}, Src={nic.LiveCimRss.CimSource?.ToString(CultureInfo.InvariantCulture) ?? "?"}";
+
+                string drvCol = nic.DriverDetails is { } dd
+                    ? $"{dd.SysFileName ?? nic.DriverFileName} · {dd.InfName ?? "INF?"} · {dd.SignatureStatus}" + (dd.HasPackageSysVersionMismatch ? " [PKG!=SYS]" : "")
+                    : $"{nic.DriverFileName} ({nic.DriverVersion})";
+
                 string diag = nic.IsVirtual
                     ? $"Virtual isolated ({nic.VirtualReason})"
                     : nic.HasRssDrift
                         ? "⚠ " + string.Join(" | ", nic.RssDriftDetails)
-                        : (nic.LiveCimRss is null ? L("Нет данных", "Unknown") : L("Нет расхождений", "No drift detected"));
+                        : nic.LiveCimRss is null
+                            ? $"{nic.LiveRssDiagnostic?.Code}: {nic.LiveRssDiagnostic?.Reason ?? L("Нет данных", "Unavailable")}"
+                            : nic.LiveRssDiagnostic is { IsOperational: false, Reason: not null }
+                                ? $"ℹ {nic.LiveRssDiagnostic.Code} · {nic.LiveRssDiagnostic.Reason}"
+                                : L("Нет расхождений (Source=2)", "No drift detected (Source=2)");
 
                 var item = new ListViewItem([
                     nic.IsVirtual ? "VIRTUAL" : nic.DriverModel.ToString(),
-                    nic.FriendlyName,
-                    $"{nic.DriverFileName} ({nic.DriverVersion})",
+                    nic.FriendlyName + (string.IsNullOrWhiteSpace(nic.NetConnectionName) ? "" : $" [{nic.NetConnectionName}]"),
+                    drvCol,
                     regStr,
                     liveStr,
                     diag
@@ -1050,6 +1142,65 @@ public sealed partial class MainForm : Form
         finally
         {
             _networkListView.EndUpdate();
+        }
+
+        RenderSelectedNetworkDetails();
+    }
+
+    private void RenderSelectedNetworkDetails()
+    {
+        if (_displayedNetworks.Count == 0)
+        {
+            _networkDetailsBox.Text = L("Сетевые адаптеры не найдены.", "No network adapters discovered.");
+            return;
+        }
+
+        int idx = _networkListView.SelectedIndex >= 0 ? _networkListView.SelectedIndex : 0;
+        idx = Math.Clamp(idx, 0, _displayedNetworks.Count - 1);
+        var nic = _displayedNetworks[idx];
+        var sb = new StringBuilder();
+        sb.AppendLine(CultureInfo.InvariantCulture, $"{nic.FriendlyName}  •  Model={nic.DriverModel} ({nic.DriverModelEvidence})");
+
+        if (nic.DriverDetails is { } dd)
+        {
+            string date = dd.DriverDate.HasValue ? dd.DriverDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "Unknown";
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"SYS={dd.SysFileName ?? "?"} (file v{dd.SysFileVersion ?? "?"})  •  INF={dd.InfName ?? "?"} (pkg v{dd.PackageVersion ?? "?"}, {date})  •  Service={dd.ServiceName ?? "?"}  •  Provider={dd.Provider ?? "?"}");
+            sb.AppendLine(CultureInfo.InvariantCulture,
+                $"Signature={dd.SignatureStatus}  •  Signer={dd.SignerName ?? "Unknown"}  •  Source={dd.SignatureSource ?? "Unknown"}");
+            if (!string.IsNullOrWhiteSpace(dd.DiagnosticNote))
+                sb.AppendLine(CultureInfo.InvariantCulture, $"Driver Note: {dd.DiagnosticNote}");
+        }
+
+        if (!nic.IsVirtual)
+        {
+            if (nic.RssCapabilities is { } caps)
+                sb.AppendLine(CultureInfo.InvariantCulture, $"RSS Capabilities: {caps.Evidence}");
+            if (nic.LiveRssDiagnostic is { } ldiag)
+            {
+                string reasonTxt = string.IsNullOrWhiteSpace(ldiag.Reason) ? "" : $" — {ldiag.Reason}";
+                sb.AppendLine(CultureInfo.InvariantCulture,
+                    $"Live CIM Status: {ldiag.Code} ({ldiag.SourceDescription}, {ldiag.ElapsedMs} ms @ {ldiag.QueriedAtUtc:HH:mm:ss}Z){reasonTxt}");
+            }
+            if (nic.LiveCimRss is { IndirectionProcessors: { Count: > 0 } indir })
+                sb.AppendLine(CultureInfo.InvariantCulture, $"IndirectionTable CPUs (Group:CPU): {string.Join(", ", indir)}");
+            sb.AppendLine(L(
+                "Примечание: число MSI-X IRQ не равно числу активных очередей RSS; Exovance никогда не меняет RSS автоматически.",
+                "Note: MSI-X vector count does not confirm active RSS queues; Exovance never modifies RSS automatically."));
+        }
+
+        _networkDetailsBox.Text = sb.ToString();
+    }
+
+    private void OpenOfficialUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Exovance", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -1292,7 +1443,7 @@ public sealed partial class MainForm : Form
         };
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
-        var text = RedactedDiagnosticsExporter.ExportSummary(_snapshot);
+        var text = RedactedDiagnosticsExporter.ExportSummary(_snapshot, _lastTrace, _lastCompletedRawSnapshot, LastStatus());
         try { File.WriteAllText(sfd.FileName, text, Encoding.UTF8); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1360,6 +1511,10 @@ public sealed partial class MainForm : Form
 
     private void RenderRawInputSnapshot(RawInputSnapshot snap)
     {
+        if (snap.Devices.Count > 0)
+        {
+            _lastCompletedRawSnapshot = snap;
+        }
         if (_pageRawInput.Visible)
         {
             _rawListView.BeginUpdate();
@@ -1706,6 +1861,9 @@ public sealed partial class MainForm : Form
     {
         if (disposing)
         {
+            Interlocked.Increment(ref _scanGeneration);
+            _usbHotplugWatcher?.Dispose();
+            _usbHotplugWatcher = null;
             _hotplugDebounceTimer.Stop();
             _hotplugDebounceTimer.Dispose();
             _hints.Dispose();

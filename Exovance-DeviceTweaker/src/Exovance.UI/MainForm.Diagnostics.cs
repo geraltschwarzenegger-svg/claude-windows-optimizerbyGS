@@ -88,7 +88,7 @@ public sealed partial class MainForm
             foreach (var c in _liveCoreMap.Cells.Where(c => c.CompactShared)) sb.AppendLine(CultureInfo.InvariantCulture, $"  CPU {c.Cpu.IndexInGroup} · Compact share");
         }
         using var dialog = new DiagnosticsWindow(_language, _palette, _elevated,
-            RedactedDiagnosticsExporter.ExportSummary(snap), sb.ToString(), _history, LastStatus(),
+            RedactedDiagnosticsExporter.ExportSummary(snap, _lastTrace, _lastCompletedRawSnapshot, LastStatus()), sb.ToString(), _history, LastStatus(),
             snap.Cpu, _lastTrace, captured =>
             {
                 _lastTrace = captured;

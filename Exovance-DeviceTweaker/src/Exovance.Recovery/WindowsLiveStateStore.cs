@@ -47,6 +47,14 @@ public sealed class WindowsLiveStateStore(Func<CpuTopologySnapshot?>? inspectTop
                 || !target.KeyPath[NetworkClass.Length..].All(char.IsAsciiDigit))
                 return "Invalid network adapter setting or class path.";
         }
+        else if (target.OperationKind == OperationKind.DriverBaselineGuard)
+        {
+            if (name is not "DRIVERVERSION"
+                || !target.KeyPath.StartsWith(NetworkClass, StringComparison.OrdinalIgnoreCase)
+                || target.KeyPath.Length != NetworkClass.Length + 4
+                || !target.KeyPath[NetworkClass.Length..].All(char.IsAsciiDigit))
+                return "Invalid driver baseline guard path.";
+        }
         else
         {
             return "Unsupported target operation.";
@@ -55,7 +63,7 @@ public sealed class WindowsLiveStateStore(Func<CpuTopologySnapshot?>? inspectTop
         string? driver = NativeCfgMgrAndUsbApi.TryGetDevNodeStringProperty(
             target.DeviceInstanceId, in NativeCfgMgrAndUsbApi.DevPkeyDriver);
         if (string.IsNullOrEmpty(driver)) return "PCI device or driver is no longer available.";
-        if (target.OperationKind == OperationKind.NetworkRssValue &&
+        if (target.OperationKind is OperationKind.NetworkRssValue or OperationKind.DriverBaselineGuard &&
             !target.KeyPath.Equals($@"SYSTEM\CurrentControlSet\Control\Class\{driver}", StringComparison.OrdinalIgnoreCase))
             return "RSS class key no longer belongs to this adapter.";
         return null;
@@ -68,6 +76,10 @@ public sealed class WindowsLiveStateStore(Func<CpuTopologySnapshot?>? inspectTop
         {
             return value.Kind == StateValueKind.Binary &&
                    value.BinaryValue is { Length: 8 };
+        }
+        if (target.OperationKind == OperationKind.DriverBaselineGuard)
+        {
+            return value.Kind == StateValueKind.Text && !string.IsNullOrWhiteSpace(value.StringValue);
         }
         if (target.OperationKind == OperationKind.NetworkRssValue)
         {
@@ -98,6 +110,8 @@ public sealed class WindowsLiveStateStore(Func<CpuTopologySnapshot?>? inspectTop
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(value);
+        if (target.OperationKind == OperationKind.DriverBaselineGuard)
+            throw new InvalidOperationException("DriverBaselineGuard is strictly read-only and cannot be written.");
         if (CheckTarget(target) is string error) throw new InvalidOperationException(error);
         if (!SupportsValue(target, value)) throw new InvalidOperationException("Unsupported value for this setting.");
         if (target.OperationKind == OperationKind.KernelReservedCpuSets)

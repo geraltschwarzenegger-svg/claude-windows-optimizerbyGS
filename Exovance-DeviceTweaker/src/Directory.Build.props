@@ -11,9 +11,9 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <Company>Exovance</Company>
     <Product>Exovance Device Tweaker</Product>
-    <Version>0.0.3</Version>
-    <FileVersion>0.0.3.0</FileVersion>
-    <AssemblyVersion>0.0.3.0</AssemblyVersion>
+    <Version>0.0.4</Version>
+    <FileVersion>0.0.4.0</FileVersion>
+    <AssemblyVersion>0.0.4.0</AssemblyVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <DebugType>none</DebugType>

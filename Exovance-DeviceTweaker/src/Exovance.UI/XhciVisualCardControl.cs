@@ -4,22 +4,27 @@ using Exovance.Core;
 namespace Exovance.UI;
 
 /// <summary>
-/// Luxury custom-painted per-controller xHCI Inspector card with ExovanceDarkListView (zero white headers/scrollbars),
-/// speed-tier port grouping, pill badges, and rounded diagnostic alert banners.
+/// Per-controller xHCI Inspector card displaying the full USBView-grade tree
+/// (xHCI -> Root Hub -> External Hub -> Port -> Device), descriptor failures,
+/// driver info, speed telemetry, and contention alerts.
 /// </summary>
 public sealed class XhciVisualCardControl : Panel
 {
     private DpiTheme _theme;
+    private UiLanguage _language = UiLanguage.Ru;
     private readonly XhciControllerSnapshot _controller;
     private readonly ExovanceDarkListView _portList;
     private string _hardwareLine = string.Empty;
     private string _findingsText = string.Empty;
     private Rectangle _findingsRect;
 
-    public XhciVisualCardControl(DpiTheme theme, XhciControllerSnapshot controller)
+    private string L(string ru, string en) => _language == UiLanguage.Ru ? ru : en;
+
+    public XhciVisualCardControl(DpiTheme theme, XhciControllerSnapshot controller, UiLanguage language = UiLanguage.Ru)
     {
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        _language = language;
 
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
@@ -30,16 +35,29 @@ public sealed class XhciVisualCardControl : Panel
         BackColor = theme.BgRoot;
 
         _portList = new ExovanceDarkListView(theme);
-        _portList.Columns.Add("PORT", 64);
-        _portList.Columns.Add("TOPOLOGY", 96);
-        _portList.Columns.Add("ROLE", 115);
-        _portList.Columns.Add("CONNECTED ENDPOINT", 300);
-        _portList.Columns.Add("VID:PID", 92);
-        _portList.Columns.Add("NEGOTIATED SPEED / TELEMETRY", 245);
+        _portList.Columns.Add(L("ПУТЬ ПОРТА", "PORT PATH"), 118);
+        _portList.Columns.Add(L("УРОВЕНЬ", "TOPOLOGY"), 96);
+        _portList.Columns.Add(L("РОЛЬ", "ROLE"), 102);
+        _portList.Columns.Add(L("УСТРОЙСТВО / ДРАЙВЕР", "CONNECTED DEVICE / DRIVER"), 318);
+        _portList.Columns.Add("VID:PID", 90);
+        _portList.Columns.Add(L("СКОРОСТЬ / СТАТУС", "SPEED / STATUS"), 246);
 
         Controls.Add(_portList);
         PopulateData();
         UpdateTheme(theme);
+    }
+
+    public void SetLanguage(UiLanguage language)
+    {
+        _language = language;
+        _portList.Columns[0].Text = L("ПУТЬ ПОРТА", "PORT PATH");
+        _portList.Columns[1].Text = L("УРОВЕНЬ", "TOPOLOGY");
+        _portList.Columns[2].Text = L("РОЛЬ", "ROLE");
+        _portList.Columns[3].Text = L("УСТРОЙСТВО / ДРАЙВЕР", "CONNECTED DEVICE / DRIVER");
+        _portList.Columns[5].Text = L("СКОРОСТЬ / СТАТУС", "SPEED / STATUS");
+        PopulateData();
+        PerformCardLayout();
+        Invalidate();
     }
 
     private void PopulateData()
@@ -48,59 +66,106 @@ public sealed class XhciVisualCardControl : Panel
         string livePolling = _controller.DetectedMaxPollingHz is > 0
             ? $"  •  Live Mouse: {_controller.DetectedMaxPollingHz.Value:0} Hz"
             : string.Empty;
+        string hubPorts = _controller.RootHub is { } rh
+            ? $"  •  Root Hub: {rh.TotalPorts} {L("портов", "ports")} ({rh.ConnectedPortCount} {L("подкл.", "conn.")}" +
+              (rh.FailedPortCount > 0 ? $", {rh.FailedPortCount} {L("ошиб.", "err")}" : "") + ")"
+            : "";
+        string drvInfo = _controller.DriverDetails is { SysFileName: not null } drv
+            ? $"  •  {drv.SysFileName} v{drv.PackageVersion ?? _controller.DriverVersion}"
+            : $"  •  {_controller.DriverName} v{_controller.DriverVersion}";
 
         _hardwareLine =
-            $"{_controller.Location.FormatBdf()}  •  {_controller.OriginEvidence}  •  " +
+            $"{_controller.Location.FormatBdf()}  •  {_controller.OriginEvidence}{hubPorts}{drvInfo}  •  " +
             $"Policy: {_controller.IrqPolicy}  •  Mask: {maskStr}{livePolling}";
 
         _portList.Items.Clear();
         if (_controller.RootPortDevices.Count == 0)
         {
-            var empty = new ListViewItem(["—", "Root Hub", "—", "No USB devices detected", "—", "—"]);
+            var empty = new ListViewItem(["—", "Root Hub", "—", L("Подключённые USB-устройства не обнаружены", "No USB devices detected"), "—", "—"]);
             empty.ForeColor = _theme.TextSecondary;
             _portList.Items.Add(empty);
         }
         else
         {
-            foreach (var ep in _controller.RootPortDevices
-                         .OrderByDescending(e => e.NegotiatedSpeed)
-                         .ThenBy(e => e.PortNumber))
+            void AddTreeRows(IReadOnlyList<UsbEndpointNode> nodes, int level)
             {
-                string speedLabel = FormatSpeedBadge(ep.NegotiatedSpeed);
-                string speedCol = ep.IsSpeedDowngraded
-                    ? $"{speedLabel} [DOWNGRADED < {FormatSpeedBadge(ep.MaxSupportedSpeed)}]"
-                    : ep.LivePollingHz is > 0
-                        ? $"{speedLabel} • {ep.LivePollingHz.Value:0} Hz LIVE"
-                        : speedLabel;
-
-                var item = new ListViewItem([
-                    ep.PortNumber > 0 ? $"#{ep.PortNumber.ToString(CultureInfo.InvariantCulture)}" : "—",
-                    ep.HubDepth == 0 ? "Direct Root" : $"Hub Depth +{ep.HubDepth}",
-                    ep.Role.ToString(),
-                    ep.DeviceName,
-                    ep.VidPid,
-                    speedCol
-                ]);
-
-                if (ep.IsSpeedDowngraded)
+                foreach (var ep in nodes
+                             .OrderBy(e => e.PortNumber <= 0 ? int.MaxValue : e.PortNumber)
+                             .ThenBy(e => e.DeviceName, StringComparer.OrdinalIgnoreCase))
                 {
-                    item.ForeColor = _theme.StatusCritical;
-                }
-                else if (ep.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle)
-                {
-                    item.ForeColor = _theme.AccentPrimary;
-                }
-                else if (ep.HubDepth >= 1)
-                {
-                    item.ForeColor = _theme.StatusWarn;
-                }
+                    string prefix = level == 0 ? "" : new string(' ', (level - 1) * 2) + "└─ ";
+                    string portCol = !string.IsNullOrWhiteSpace(ep.PortPath)
+                        ? ep.PortPath
+                        : (ep.KnownPortNumber.HasValue ? $"RH.P{ep.KnownPortNumber.Value.ToString(CultureInfo.InvariantCulture)}" : L("Неизв.", "Unknown"));
 
-                _portList.Items.Add(item);
+                    string topoCol = ep.HubDepth == 0
+                        ? (ep.IsHub ? L("Хаб (корень)", "Root -> Hub") : L("Корень xHCI", "Direct Root"))
+                        : $"Hub +{ep.HubDepth}";
+
+                    string drvSuffix = !string.IsNullOrWhiteSpace(ep.DriverServiceName) ? $" [{ep.DriverServiceName}]" : "";
+                    string nameCol = prefix + ep.DeviceName + drvSuffix;
+
+                    string speedLabel = FormatSpeedBadge(ep.NegotiatedSpeed);
+                    string speedCol;
+                    if (ep.HasDescriptorError)
+                    {
+                        speedCol = $"[ERR] {ep.ConnectionStatus}" +
+                                   (ep.DescriptorErrorCode.HasValue ? $" (code {ep.DescriptorErrorCode.Value})" : "");
+                    }
+                    else if (ep.IsSpeedDowngraded)
+                    {
+                        speedCol = $"{speedLabel} [DOWNGRADED < {FormatSpeedBadge(ep.MaxSupportedSpeed)}]";
+                    }
+                    else if (ep.LivePollingHz is > 0)
+                    {
+                        speedCol = $"{speedLabel} • {ep.LivePollingHz.Value:0} Hz LIVE";
+                    }
+                    else if (ep.DescriptorMaxPollingHz is > 0)
+                    {
+                        speedCol = $"{speedLabel} • {ep.DescriptorMaxPollingHz.Value:0} Hz max";
+                    }
+                    else
+                    {
+                        speedCol = speedLabel;
+                    }
+
+                    var item = new ListViewItem([
+                        portCol,
+                        topoCol,
+                        ep.Role.ToString(),
+                        nameCol,
+                        ep.VidPid,
+                        speedCol
+                    ]);
+
+                    if (ep.HasDescriptorError || ep.IsSpeedDowngraded)
+                    {
+                        item.ForeColor = _theme.StatusCritical;
+                    }
+                    else if (ep.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle)
+                    {
+                        item.ForeColor = _theme.AccentPrimary;
+                    }
+                    else if (ep.HubDepth >= 1)
+                    {
+                        item.ForeColor = _theme.StatusWarn;
+                    }
+
+                    _portList.Items.Add(item);
+
+                    if (ep.Children.Count > 0)
+                    {
+                        AddTreeRows(ep.Children, level + 1);
+                    }
+                }
             }
+
+            AddTreeRows(_controller.RootPortDevices, 0);
         }
 
         _findingsText = _controller.Findings.Count == 0
-            ? "✓ Clean xHCI path — no contention, speed downgrades, or Core 0 bottlenecks detected."
+            ? L("✓ Чистый путь xHCI — ошибок дескрипторов, конфликтов и снижения скорости не обнаружено.",
+                "✓ Clean xHCI path — no descriptor errors, contention, speed downgrades, or Core 0 bottlenecks detected.")
             : string.Join(Environment.NewLine, _controller.Findings.Select(f =>
                 $"⚠ [{f.Severity}] {f.Title}  →  {f.Recommendation}"));
     }
@@ -113,12 +178,12 @@ public sealed class XhciVisualCardControl : Panel
         {
             BackColor = _theme.BgRoot;
             _portList.UpdateTheme(_theme);
-            _portList.Columns[0].Width = _theme.Px(64);
-            _portList.Columns[1].Width = _theme.Px(104);
-            _portList.Columns[2].Width = _theme.Px(115);
-            _portList.Columns[3].Width = _theme.Px(310);
-            _portList.Columns[4].Width = _theme.Px(92);
-            _portList.Columns[5].Width = _theme.Px(255);
+            _portList.Columns[0].Width = _theme.Px(118);
+            _portList.Columns[1].Width = _theme.Px(96);
+            _portList.Columns[2].Width = _theme.Px(102);
+            _portList.Columns[3].Width = _theme.Px(318);
+            _portList.Columns[4].Width = _theme.Px(90);
+            _portList.Columns[5].Width = _theme.Px(246);
             PerformCardLayout();
             Invalidate();
         }
@@ -144,7 +209,7 @@ public sealed class XhciVisualCardControl : Panel
         int usableW = Math.Max(_theme.Px(540), ClientSize.Width - left - pad);
 
         int listTop = _theme.Px(64);
-        int rows = Math.Clamp(Math.Max(1, _portList.Items.Count), 1, 8);
+        int rows = Math.Clamp(Math.Max(1, _portList.Items.Count), 1, 10);
         int listH = _theme.Px(36) + (rows * _theme.Px(32)) + _theme.Px(8);
         _portList.SetBounds(left, listTop, usableW, listH);
 
@@ -215,7 +280,6 @@ public sealed class XhciVisualCardControl : Panel
             _theme.TextSecondary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
-        // Findings rounded inset banner
         bool hasCrit = _controller.Findings.Any(f => f.Severity == XhciFindingSeverity.Critical);
         bool hasWarn = _controller.Findings.Any(f => f.Severity == XhciFindingSeverity.Warning);
         Color fColor = hasCrit ? _theme.StatusCritical : (hasWarn ? _theme.StatusWarn : _theme.StatusOk);
@@ -249,6 +313,6 @@ public sealed class XhciVisualCardControl : Panel
         UsbNegotiatedSpeed.HighSpeed480Mbps => "USB 2.0 High-Speed (480 Mbps)",
         UsbNegotiatedSpeed.FullSpeed12Mbps => "USB 1.1 Full-Speed (12 Mbps)",
         UsbNegotiatedSpeed.LowSpeed => "USB 1.0 Low-Speed (1.5 Mbps)",
-        _ => "Negotiated USB"
+        _ => "Unknown speed"
     };
 }

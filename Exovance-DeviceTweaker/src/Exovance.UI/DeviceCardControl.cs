@@ -98,6 +98,7 @@ public sealed class DeviceCardControl : Panel
     private ExovanceDropdown? _cmbRssMax;
     private ExovanceDropdown? _cmbRssQueues;
     private ExovanceDropdown? _cmbRssMaxProcs;
+    private int[] _rssQueueValues = Array.Empty<int>();
 
     public event EventHandler? PendingStateChanged;
 
@@ -251,12 +252,27 @@ public sealed class DeviceCardControl : Panel
         _cmbRssMax = new ExovanceDropdown(_theme);
         _cmbRssMax.SetItems(cpuOptions, maxDefault);
 
-        var queueOptions = Enumerable.Range(1, Math.Clamp(group0CpuCount, 1, 16)).Select(i => (object)i.ToString(CultureInfo.InvariantCulture)).ToList();
-        _cmbRssQueues = new ExovanceDropdown(_theme);
-        _cmbRssQueues.SetItems(queueOptions, Math.Clamp((rss.NumQueues ?? 2) - 1, 0, queueOptions.Count - 1));
+        var caps = nic.RssCapabilities;
+        _rssQueueValues = caps?.SupportedQueueValues is { Count: > 0 } supportedQueues
+            ? supportedQueues.ToArray()
+            : Enumerable.Range(
+                Math.Max(1, caps?.MinQueues ?? 1),
+                Math.Max(1, Math.Clamp(caps?.MaxQueues ?? group0CpuCount, 1, 16) - Math.Max(1, caps?.MinQueues ?? 1) + 1)).ToArray();
 
+        if (rss.NumQueues is int curQ && curQ > 0 && !_rssQueueValues.Contains(curQ))
+        {
+            _rssQueueValues = _rssQueueValues.Append(curQ).OrderBy(x => x).ToArray();
+        }
+
+        var queueOptions = _rssQueueValues.Select(i => (object)i.ToString(CultureInfo.InvariantCulture)).ToList();
+        int initialQIdx = rss.NumQueues.HasValue ? Array.IndexOf(_rssQueueValues, rss.NumQueues.Value) : -1;
+        if (initialQIdx < 0) initialQIdx = Math.Clamp(Array.IndexOf(_rssQueueValues, 2), 0, Math.Max(0, queueOptions.Count - 1));
+        _cmbRssQueues = new ExovanceDropdown(_theme);
+        _cmbRssQueues.SetItems(queueOptions, initialQIdx);
+
+        var maxProcOptions = Enumerable.Range(1, Math.Clamp(group0CpuCount, 1, 16)).Select(i => (object)i.ToString(CultureInfo.InvariantCulture)).ToList();
         _cmbRssMaxProcs = new ExovanceDropdown(_theme);
-        _cmbRssMaxProcs.SetItems(queueOptions, Math.Clamp((rss.MaxProcessors ?? 2) - 1, 0, queueOptions.Count - 1));
+        _cmbRssMaxProcs.SetItems(maxProcOptions, Math.Clamp((rss.MaxProcessors ?? 2) - 1, 0, maxProcOptions.Count - 1));
 
         void OnRssChanged(object? s, EventArgs e)
         {
@@ -347,12 +363,14 @@ public sealed class DeviceCardControl : Panel
         }
 
         int profIdx = _cmbRssProfile!.SelectedIndex;
+        int qIdx = Math.Clamp(_cmbRssQueues!.SelectedIndex, 0, Math.Max(0, _rssQueueValues.Length - 1));
+        int? selectedQueues = _rssQueueValues.Length > 0 ? _rssQueueValues[qIdx] : Math.Max(1, _cmbRssQueues.SelectedIndex + 1);
         return new ManualRssEdit(
             mode,
             profIdx >= 0 && profIdx < RssProfileOptions.Length ? RssProfileOptions[profIdx].Value : null,
             Math.Max(0, _cmbRssBase!.SelectedIndex),
             Math.Max(0, _cmbRssMax!.SelectedIndex),
-            Math.Max(1, _cmbRssQueues!.SelectedIndex + 1),
+            selectedQueues,
             Math.Max(1, _cmbRssMaxProcs!.SelectedIndex + 1));
     }
 

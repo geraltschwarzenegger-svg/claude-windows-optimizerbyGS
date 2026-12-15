@@ -849,6 +849,8 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
 
     public ColumnCollection Columns { get; }
     public ItemCollection Items { get; }
+    public int SelectedIndex => _selectedIndex;
+    public event EventHandler<int>? SelectedIndexChanged;
 
     public ExovanceDarkListView(DpiTheme theme)
     {
@@ -1042,7 +1044,33 @@ public sealed class ExovanceDarkListView : ExovanceDarkScrollPanel
         {
             _selectedIndex = hit;
             Invalidate();
+            SelectedIndexChanged?.Invoke(this, _selectedIndex);
         }
+    }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        keyData is Keys.Up or Keys.Down or Keys.Home or Keys.End || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (Items.Count == 0) return;
+        int next = _selectedIndex < 0 ? 0 : _selectedIndex;
+        switch (e.KeyCode)
+        {
+            case Keys.Down: next = Math.Min(Items.Count - 1, next + 1); break;
+            case Keys.Up: next = Math.Max(0, next - 1); break;
+            case Keys.Home: next = 0; break;
+            case Keys.End: next = Items.Count - 1; break;
+            default: return;
+        }
+        if (next != _selectedIndex)
+        {
+            _selectedIndex = next;
+            Invalidate();
+            SelectedIndexChanged?.Invoke(this, _selectedIndex);
+        }
+        e.Handled = true;
     }
 
     protected override void OnMouseDoubleClick(MouseEventArgs e)

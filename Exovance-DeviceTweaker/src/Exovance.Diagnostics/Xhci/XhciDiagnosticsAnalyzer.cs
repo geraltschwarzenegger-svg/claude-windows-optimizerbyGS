@@ -28,22 +28,41 @@ public static class XhciDiagnosticsAnalyzer
                 .Where(e => e.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle)
                 .ToList();
 
+            var keyboards = endpoints
+                .Where(e => e.Role == UsbDeviceRole.Keyboard)
+                .ToList();
+
             var heavyContenders = endpoints
                 .Where(e => e.Role is UsbDeviceRole.Audio or UsbDeviceRole.AudioDuplex or UsbDeviceRole.Microphone or UsbDeviceRole.Camera or UsbDeviceRole.Storage)
                 .ToList();
 
-            // 1. High-rate mouse contention on shared xHCI controller
+            // 0. USB descriptor / enumeration failures (e.g. Unknown USB Device 0000:0002)
+            foreach (var failed in endpoints.Where(e => e.HasDescriptorError))
+            {
+                string portLabel = failed.PortPath ?? (failed.KnownPortNumber.HasValue ? $"Port {failed.KnownPortNumber}" : "Unknown port");
+                findings.Add(new XhciDiagnosticFinding(
+                    "XHCI_DESCRIPTOR_FAILURE",
+                    XhciFindingSeverity.Critical,
+                    $"USB descriptor/enumeration failure on {portLabel} ({failed.VidPid})",
+                    $"'{failed.DeviceName}' reported {failed.ConnectionStatus}" +
+                    (failed.DescriptorErrorCode.HasValue ? $" (code {failed.DescriptorErrorCode.Value})" : "") +
+                    (string.IsNullOrWhiteSpace(failed.DescriptorErrorDetail) ? "." : $": {failed.DescriptorErrorDetail}"),
+                    "Unplug and re-seat the USB cable, try a different rear motherboard port, or replace a faulty cable/hub. A failing USB device can trigger repeated host resets."));
+            }
+
+            // 1. High-rate mouse contention on shared xHCI controller (including audio/mic + keyboard co-location)
             if (miceAndDongles.Count > 0 && heavyContenders.Count > 0)
             {
                 bool isHighRate = ctrl.HasHighRateGamingMouse;
                 var contenderNames = string.Join(", ", heavyContenders.Select(x => x.DeviceName).Distinct().Take(3));
+                string kbNote = keyboards.Count > 0 ? $" Also sharing with {keyboards.Count} keyboard(s) ({keyboards[0].DeviceName})." : "";
                 findings.Add(new XhciDiagnosticFinding(
                     "XHCI_SHARED_CONTENTION",
                     isHighRate ? XhciFindingSeverity.Critical : XhciFindingSeverity.Warning,
                     isHighRate
                         ? "High-polling mouse shares xHCI controller with heavy I/O devices"
                         : "Mouse shares xHCI controller with audio/camera/storage traffic",
-                    $"Controller '{ctrl.FriendlyName}' services mouse/dongle alongside: {contenderNames}. Shared hardware alone does not establish a latency problem.",
+                    $"Controller '{ctrl.FriendlyName}' services mouse/dongle alongside: {contenderNames}.{kbNote} Shared hardware alone does not establish a latency problem.",
                     unusedCpuDirect.Count > 0
                         ? $"Move your mouse/dongle to unused CPU-Direct xHCI '{unusedCpuDirect[0].FriendlyName}' ({unusedCpuDirect[0].Location.FormatBdf()})."
                         : "Move audio, microphone, webcam, or USB drives to a different xHCI controller (e.g., front-panel or secondary chipset ports)."));

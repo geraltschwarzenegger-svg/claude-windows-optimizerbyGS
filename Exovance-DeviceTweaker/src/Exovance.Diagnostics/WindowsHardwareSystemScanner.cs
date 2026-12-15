@@ -1,5 +1,6 @@
 using Exovance.Core;
 using Exovance.Diagnostics.Cpu;
+using Exovance.Diagnostics.Drivers;
 using Exovance.Diagnostics.Irq;
 using Exovance.Diagnostics.Network;
 using Exovance.Diagnostics.Xhci;
@@ -37,8 +38,11 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
     public HardwareSystemSnapshot Scan()
     {
         var cpu = _cpuProvider.Inspect();
-        var usb = _usbProvider.Inspect();
-        var nics = new WindowsNetworkDriverInspector(cpu.IsHybrid).Inspect();
+        var signedDrivers = DeviceDriverInspector.ReadWmiSignedDriversSafe(out var wmiSignedError);
+        var usb = _usbProvider is WindowsXhciTopologyProvider
+            ? new WindowsXhciTopologyProvider(signedDrivers, wmiSignedError).Inspect()
+            : _usbProvider.Inspect();
+        var nics = new WindowsNetworkDriverInspector(cpu.IsHybrid, signedDrivers, wmiSignedError).Inspect();
 
         var devices = new List<PciDeviceSnapshot>();
         var seenInstances = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +74,8 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 xhci.IrqPolicy,
                 xhci.IrqPriority,
                 xhci.PowerSavingState,
-                XhciDetails: enrichedXhci, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
+                XhciDetails: enrichedXhci, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount,
+                DriverDetails: enrichedXhci.DriverDetails));
         }
 
         usb = usb with { Controllers = usbControllers };
@@ -104,11 +109,12 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 nic.IrqPolicy,
                 nic.IrqPriority,
                 nic.PowerSavingState,
-                NetworkDetails: nic, IrqEvidence: nic.IsVirtual ? null : liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
+                NetworkDetails: nic, IrqEvidence: nic.IsVirtual ? null : liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount,
+                DriverDetails: nic.DriverDetails));
         }
 
         // 3. Scan PCI GPUs, Audio controllers, and Storage (NVMe/AHCI) controllers
-        ScanAdditionalPciClasses(devices, seenInstances);
+        ScanAdditionalPciClasses(devices, seenInstances, signedDrivers, wmiSignedError);
 
         // Label the controller only when there is PCI evidence. HDMI and DP share a GPU audio function.
         foreach (var (d, i) in devices.Select((d, i) => (d, i)).ToArray())
@@ -140,7 +146,11 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
         audio.Location.Segment == gpu.Location.Segment && audio.Location.Bus == gpu.Location.Bus &&
         audio.Location.Device == gpu.Location.Device && audio.Location.Function != gpu.Location.Function;
 
-    private static void ScanAdditionalPciClasses(List<PciDeviceSnapshot> devices, HashSet<string> seenInstances)
+    private static void ScanAdditionalPciClasses(
+        List<PciDeviceSnapshot> devices,
+        HashSet<string> seenInstances,
+        IReadOnlyDictionary<string, WmiSignedDriverRecord> signedDrivers,
+        string? wmiSignedError)
     {
         foreach (var device in NativeCfgMgrAndUsbApi.EnumeratePresentDevices("PCI"))
         {
@@ -196,6 +206,7 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 : IrqPriority.Undefined;
 
             var caps = NativeCfgMgrAndUsbApi.ReadInterruptCapabilities(id);
+            var drvDetails = DeviceDriverInspector.InspectDevice(id, device.Service, signedDrivers, wmiSignedError);
 
             devices.Add(new PciDeviceSnapshot(
                 id.ToUpperInvariant(),
@@ -215,7 +226,8 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 maskVal.TryAsAffinityMask(),
                 policy,
                 prio,
-                PowerSavingSupportState.Unsupported, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
+                PowerSavingSupportState.Unsupported, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount,
+                DriverDetails: drvDetails));
         }
     }
 
@@ -247,15 +259,18 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 map[t.CanonicalId] = WindowsRegistryStateStore.ReadHklmValue(t.KeyPath, t.ValueName);
             }
 
-            // Also capture exact NIC RSS class-key registry states for physical adapters
+            // Also capture exact NIC RSS class-key registry states + DriverVersion baseline guard for physical adapters
             if (d.NetworkDetails is { IsVirtual: false, ClassRegistryPath: not null } nic)
             {
-                string[] rssValues = ["*RSS", "*RSSProfile", "*RssBaseProcNumber", "*RssMaxProcNumber", "*NumRssQueues", "*MaxRssProcessors"];
+                string[] rssValues = ["*RSS", "*RSSProfile", "*RssBaseProcNumber", "*RssBaseProcGroup", "*RssMaxProcNumber", "*RssMaxProcGroup", "*NumRssQueues", "*MaxRssProcessors"];
                 foreach (var rv in rssValues)
                 {
                     var rt = new SettingTarget(d.InstanceId, nic.ClassRegistryPath, rv, OperationKind.NetworkRssValue);
                     map[rt.CanonicalId] = WindowsRegistryStateStore.ReadHklmValue(rt.KeyPath, rt.ValueName);
                 }
+
+                var driverGuard = new SettingTarget(d.InstanceId, nic.ClassRegistryPath, "DriverVersion", OperationKind.DriverBaselineGuard);
+                map[driverGuard.CanonicalId] = WindowsRegistryStateStore.ReadHklmValue(driverGuard.KeyPath, driverGuard.ValueName);
             }
         }
 

@@ -90,6 +90,7 @@ public static class RssPlanBuilder
             errors.Add($"{device.FriendlyName}: Custom RSS needs an explicit profile and both processor bounds.");
             return (intents, errors, warnings);
         }
+        var caps = nic.RssCapabilities;
         var validation = SafetyValidators.ValidateRssConfiguration(
             baseProc,
             maxProc,
@@ -97,7 +98,8 @@ public static class RssPlanBuilder
             edit.MaxProcessors,
             group0LogicalCpuCount,
             edit.Profile,
-            isHybridCpu);
+            isHybridCpu,
+            caps);
 
         if (!validation.IsValid)
         {
@@ -118,7 +120,7 @@ public static class RssPlanBuilder
             StateValue.Text("1"),
             reason));
 
-        if (edit.Profile.HasValue)
+        if (edit.Profile.HasValue && (caps is null || caps.SupportsProfile))
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*RSSProfile", OperationKind.NetworkRssValue),
@@ -126,17 +128,23 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        intents.Add(new PlanIntent(
-            new SettingTarget(device.InstanceId, classKey, "*RssBaseProcNumber", OperationKind.NetworkRssValue),
-            StateValue.Text(baseProc.ToString(CultureInfo.InvariantCulture)),
-            reason));
+        if (caps is null || caps.SupportsBaseProc)
+        {
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*RssBaseProcNumber", OperationKind.NetworkRssValue),
+                StateValue.Text(baseProc.ToString(CultureInfo.InvariantCulture)),
+                reason));
+        }
 
-        intents.Add(new PlanIntent(
-            new SettingTarget(device.InstanceId, classKey, "*RssMaxProcNumber", OperationKind.NetworkRssValue),
-            StateValue.Text(maxProc.ToString(CultureInfo.InvariantCulture)),
-            reason));
+        if (caps is null || caps.SupportsMaxProc)
+        {
+            intents.Add(new PlanIntent(
+                new SettingTarget(device.InstanceId, classKey, "*RssMaxProcNumber", OperationKind.NetworkRssValue),
+                StateValue.Text(maxProc.ToString(CultureInfo.InvariantCulture)),
+                reason));
+        }
 
-        if (edit.NumQueues.HasValue)
+        if (edit.NumQueues.HasValue && (caps is null || caps.SupportsQueueCount))
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*NumRssQueues", OperationKind.NetworkRssValue),
@@ -144,7 +152,7 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        if (edit.MaxProcessors.HasValue)
+        if (edit.MaxProcessors.HasValue && (caps is null || caps.SupportsMaxProcessors))
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*MaxRssProcessors", OperationKind.NetworkRssValue),

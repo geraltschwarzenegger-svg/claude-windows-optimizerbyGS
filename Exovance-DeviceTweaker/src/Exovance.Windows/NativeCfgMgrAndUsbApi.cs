@@ -9,6 +9,8 @@ public static partial class NativeCfgMgrAndUsbApi
     public const uint CrBufferSmall = 0x0000001A;
     public const uint CmLocateDevnodeNormal = 0x00000000;
     public const uint CmLocateDevnodePhantom = 0x00000001;
+    public const uint DevPropTypeUInt32 = 0x00000007;
+    public const uint DevPropTypeFileTime = 0x00000010;
     public const uint DevPropTypeString = 0x00000012;
     public const uint DevPropTypeStringList = 0x00002012;
 
@@ -40,6 +42,29 @@ public static partial class NativeCfgMgrAndUsbApi
 
     public static readonly DevPropKey DevPkeyFriendlyName =
         new() { FmtId = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 14 };
+
+    // Driver metadata DEVPKEY_Device_Driver* ({a8b865dd-2e3d-4094-ad97-e593a70c75d6})
+    public static readonly DevPropKey DevPkeyDriverDate =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 2 };
+
+    public static readonly DevPropKey DevPkeyDriverVersion =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 3 };
+
+    public static readonly DevPropKey DevPkeyDriverDesc =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 4 };
+
+    public static readonly DevPropKey DevPkeyDriverInfPath =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 5 };
+
+    public static readonly DevPropKey DevPkeyDriverInfSection =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 6 };
+
+    public static readonly DevPropKey DevPkeyDriverProvider =
+        new() { FmtId = new Guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), Pid = 9 };
+
+    // DEVPKEY_Device_ProblemCode ({4340a6c5-93fa-4706-972c-7b648008a5a7}, 3)
+    public static readonly DevPropKey DevPkeyProblemCode =
+        new() { FmtId = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7"), Pid = 3 };
 
     public const uint GenericWrite = 0x40000000;
     public const uint GenericRead = 0x80000000;
@@ -252,6 +277,98 @@ public static partial class NativeCfgMgrAndUsbApi
 
             return null;
         }
+    }
+
+    public static DateTimeOffset? TryGetDevNodeFileTimeProperty(string deviceInstanceId, in DevPropKey key)
+    {
+        if (string.IsNullOrWhiteSpace(deviceInstanceId)) return null;
+        if (CM_Locate_DevNodeW(out uint devInst, deviceInstanceId, CmLocateDevnodeNormal) != CrSuccess) return null;
+
+        uint size = 8;
+        var buf = new byte[8];
+        unsafe
+        {
+            fixed (byte* ptr = buf)
+            {
+                if (CM_Get_DevNode_PropertyW(devInst, in key, out uint propType, ptr, ref size, 0) != CrSuccess ||
+                    propType != DevPropTypeFileTime || size < 8)
+                {
+                    return null;
+                }
+            }
+        }
+
+        long ft = BitConverter.ToInt64(buf, 0);
+        if (ft <= 0) return null;
+        try
+        {
+            return DateTimeOffset.FromFileTime(ft).ToUniversalTime();
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    public static uint? TryGetDevNodeUInt32Property(string deviceInstanceId, in DevPropKey key)
+    {
+        if (string.IsNullOrWhiteSpace(deviceInstanceId)) return null;
+        if (CM_Locate_DevNodeW(out uint devInst, deviceInstanceId, CmLocateDevnodeNormal) != CrSuccess) return null;
+
+        uint size = 4;
+        var buf = new byte[4];
+        unsafe
+        {
+            fixed (byte* ptr = buf)
+            {
+                if (CM_Get_DevNode_PropertyW(devInst, in key, out uint propType, ptr, ref size, 0) != CrSuccess ||
+                    propType != DevPropTypeUInt32 || size < 4)
+                {
+                    return null;
+                }
+            }
+        }
+
+        return BitConverter.ToUInt32(buf, 0);
+    }
+
+    /// <summary>
+    /// Queries a USB Host Controller for its Root Hub symbolic link name via IOCTL_USB_GET_ROOT_HUB_NAME (USBView enum.c).
+    /// </summary>
+    public static string? TryGetRootHubSymbolicLink(SafeFileHandle hcdHandle)
+    {
+        var buf = new byte[520];
+        if (!TryDeviceIoControl(hcdHandle, IoctlUsbGetRootHubName, buf, out uint ret) || ret <= 6)
+        {
+            return null;
+        }
+
+        uint actualLen = BitConverter.ToUInt32(buf, 0);
+        int maxBytes = Math.Min((int)ret - 4, buf.Length - 4);
+        if (actualLen <= 4 || maxBytes <= 2) return null;
+        int strBytes = Math.Min(maxBytes, (int)actualLen - 4);
+        string name = System.Text.Encoding.Unicode.GetString(buf, 4, strBytes).TrimEnd('\0').Trim();
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    /// <summary>
+    /// Queries a USB Hub port for a downstream external hub symbolic link name via IOCTL_USB_GET_NODE_CONNECTION_NAME (USBView enum.c).
+    /// </summary>
+    public static string? TryGetExternalHubSymbolicLink(SafeFileHandle hubHandle, int portNumber)
+    {
+        var buf = new byte[520];
+        BitConverter.GetBytes(portNumber).CopyTo(buf, 0);
+        if (!TryDeviceIoControl(hubHandle, IoctlUsbGetNodeConnectionName, buf, out uint ret) || ret <= 10)
+        {
+            return null;
+        }
+
+        uint actualLen = BitConverter.ToUInt32(buf, 4);
+        int maxBytes = Math.Min((int)ret - 8, buf.Length - 8);
+        if (actualLen <= 8 || maxBytes <= 2) return null;
+        int strBytes = Math.Min(maxBytes, (int)actualLen - 8);
+        string name = System.Text.Encoding.Unicode.GetString(buf, 8, strBytes).TrimEnd('\0').Trim();
+        return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
     public static IReadOnlyList<DevNodeDescendantInfo> WalkDescendants(string deviceInstanceId, int maxDepth = 4)

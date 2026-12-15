@@ -127,7 +127,8 @@ public static partial class SafetyValidators
         int? maxProcessors,
         int logicalCpuCount,
         int? rssProfile,
-        bool isHybridCpu)
+        bool isHybridCpu,
+        RssCapabilities? capabilities = null)
     {
         if (logicalCpuCount is <= 0 or > 64)
         {
@@ -149,6 +150,14 @@ public static partial class SafetyValidators
             return ValidationResult.Fail($"*NumRssQueues must be between 1 and 2048 (got {numQueues}).");
         }
 
+        if (numQueues.HasValue && capabilities is not null && !capabilities.IsQueueCountAllowed(numQueues.Value))
+        {
+            string allowed = capabilities.SupportedQueueValues is { Count: > 0 }
+                ? $"[{string.Join(", ", capabilities.SupportedQueueValues)}]"
+                : $"[{capabilities.MinQueues?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "1"}..{capabilities.MaxQueues?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?"}]";
+            return ValidationResult.Fail($"*NumRssQueues={numQueues.Value} is not supported by this adapter (allowed: {allowed}).");
+        }
+
         if (maxProcessors is <= 0 || (maxProcessors.HasValue && maxProcessors.Value > logicalCpuCount))
         {
             return ValidationResult.Fail($"*MaxRssProcessors must be between 1 and {logicalCpuCount} (got {maxProcessors}).");
@@ -159,6 +168,11 @@ public static partial class SafetyValidators
         if (rssProfile is < 1 or > 5)
         {
             return ValidationResult.Fail("Custom RSS bounds require a profile from 1 to 5. Balanced (6) does not accept processor bounds.");
+        }
+
+        if (rssProfile.HasValue && capabilities is not null && !capabilities.IsProfileAllowed(rssProfile.Value))
+        {
+            return ValidationResult.Fail($"*RSSProfile={rssProfile.Value} is not listed in this adapter's supported profiles.");
         }
 
         if (isHybridCpu && rssProfile is null)

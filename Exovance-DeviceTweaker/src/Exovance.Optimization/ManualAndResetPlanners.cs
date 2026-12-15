@@ -167,6 +167,18 @@ public static class ManualEditPlanBuilder
                     dev, edit.RssEdit, group0LogicalCpuCount, isHybridCpu);
                 errors.AddRange(rssErrors);
                 warnings.AddRange(rssWarnings);
+
+                // If snapshot recorded a DriverBaselineGuard for this NIC, bind the plan to that exact driver version.
+                if (rssIntents.Count > 0 && dev.NetworkDetails is { ClassRegistryPath: not null } nicForGuard)
+                {
+                    var guardTarget = new SettingTarget(dev.InstanceId, nicForGuard.ClassRegistryPath, "DriverVersion", OperationKind.DriverBaselineGuard);
+                    if (currentStatesByCanonicalId.TryGetValue(guardTarget.CanonicalId, out var baselineDriverVer) &&
+                        baselineDriverVer.Kind == StateValueKind.Text)
+                    {
+                        intents.Add(new PlanIntent(guardTarget, baselineDriverVer, "Ensure network driver was not updated after preview."));
+                    }
+                }
+
                 foreach (var intent in rssIntents)
                 {
                     // Preserve the driver's existing registry representation for RSS.

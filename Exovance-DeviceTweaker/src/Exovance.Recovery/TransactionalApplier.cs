@@ -98,6 +98,22 @@ public sealed class TransactionalApplier
                         $"Unsafe ReservedCpuSets target blocked before write: '{entry.Target.CanonicalId}'.");
                 }
             }
+            else if (entry.Target.OperationKind == OperationKind.DriverBaselineGuard)
+            {
+                if (entry.RequiresWrite)
+                {
+                    return new TransactionApplyResult(
+                        ApplyStatus.BlockedByUnknownState,
+                        plan.SnapshotId,
+                        plan.ProfileName,
+                        0,
+                        plan.NoOpCount,
+                        Array.Empty<AppliedStepRecord>(),
+                        Array.Empty<StaleDriftItem>(),
+                        Array.Empty<RollbackStepRecord>(),
+                        $"DriverBaselineGuard cannot perform writes: '{entry.Target.CanonicalId}'.");
+                }
+            }
             else if (entry.Target.OperationKind is OperationKind.RegistryValue or OperationKind.NetworkRssValue &&
                      entry.Target.DeviceInstanceId.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase))
             {

@@ -5,7 +5,8 @@ public enum OperationKind
     RegistryValue,
     WmiPowerSaving,
     NetworkRssValue,
-    KernelReservedCpuSets
+    KernelReservedCpuSets,
+    DriverBaselineGuard
 }
 
 public sealed record SettingTarget

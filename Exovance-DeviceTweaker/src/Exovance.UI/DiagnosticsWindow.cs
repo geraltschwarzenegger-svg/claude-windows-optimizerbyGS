@@ -52,7 +52,7 @@ internal sealed class DiagnosticsWindow : Form
         _theme = new DpiTheme(DeviceDpi, palette);
 
         AutoScaleMode = AutoScaleMode.None;
-        Text = L("Exovance 0.0.3 · Диагностика", "Exovance 0.0.3 · Diagnostics");
+        Text = L("Exovance 0.0.4 · Диагностика", "Exovance 0.0.4 · Diagnostics");
         Icon = AppIcon.Instance;
         StartPosition = FormStartPosition.CenterParent;
         BackColor = _theme.BgRoot;
