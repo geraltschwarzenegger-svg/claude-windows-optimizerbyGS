@@ -53,10 +53,11 @@ public static partial class RedactedDiagnosticsExporter
             sb.AppendLine();
             sb.AppendLine("--- Reserved CPU Sets ---");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  Registry source : {rcs.RegistrySource}");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"  Registry value  : Exists={rcs.ValueExists}, Raw={rcs.RawHexDisplay}, Supported={rcs.IsSupported}, RequiresRestart={rcs.RequiresRestart}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Registry value  : Raw={rcs.RawHexDisplay}, Editable={rcs.IsSupported}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  Reserved CPUs   : {ReservedCpuSetsCodec.FormatProcessorList(rcs.LogicalProcessors)}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  Live API source : {rcs.LiveApiSource}");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"  Live RealTime   : {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)} | Allocated: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)} | Parked: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}");
+            if (ReservedCpuSetsGuard.HasLiveMapping(snap.Cpu))
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  Live RealTime   : {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)} | Allocated: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)} | Parked: {ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}");
             if (!string.IsNullOrWhiteSpace(rcs.Warning))
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"  Note            : {rcs.Warning}");

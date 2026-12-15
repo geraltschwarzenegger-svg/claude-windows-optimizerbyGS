@@ -33,43 +33,26 @@ public sealed class ReservedCpuSetsProvider : IReservedCpuSetsProvider
         ArgumentNullException.ThrowIfNull(rawRegistryValue);
 
         var liveRealTime = cpu.LogicalCpus.Where(c => c.IsRealTime).Select(c => c.GlobalIndex).OrderBy(i => i).ToArray();
-        var liveAllocated = cpu.LogicalCpus.Where(c => c.IsSystemAllocated).Select(c => c.GlobalIndex).OrderBy(i => i).ToArray();
+        var liveAllocated = cpu.LogicalCpus.Where(c => c.IsAllocated).Select(c => c.GlobalIndex).OrderBy(i => i).ToArray();
         var liveParked = cpu.LogicalCpus.Where(c => c.IsParked).Select(c => c.GlobalIndex).OrderBy(i => i).ToArray();
 
         bool multiGroup = cpu.IsMultiGroup || cpu.ProcessorGroupCount > 1 || cpu.TotalLogicalCount > 64;
-        bool reliableTopology = cpu.LogicalCpus.Count > 0 &&
-            !string.Equals(cpu.TopologySource, "Environment.ProcessorCount fallback", StringComparison.Ordinal);
-
-        string liveApiSource = cpu.LogicalCpus.Any(c => c.CpuSetId != 0)
+        bool editable = ReservedCpuSetsGuard.CanEdit(cpu);
+        string liveApiSource = ReservedCpuSetsGuard.HasLiveMapping(cpu)
             ? "GetSystemCpuSetInformation (live)"
-            : "GetSystemCpuSetInformation (unavailable / synthetic)";
+            : "GetSystemCpuSetInformation (unavailable or incomplete)";
+        const string unavailable = "Read-Only: CPU Set mapping could not be verified against Windows processor topology.";
+        const string groups = "Read-Only: multiple processor groups are not supported.";
 
         if (rawRegistryValue.Kind == StateValueKind.Absent)
         {
-            var warnings = new List<string>();
-            bool supported = reliableTopology && !multiGroup;
-            if (!reliableTopology)
-            {
-                warnings.Add("CPU topology fallback active — ReservedCpuSets is Read-Only.");
-            }
-            if (multiGroup)
-            {
-                warnings.Add($"Multi-group topology ({cpu.ProcessorGroupCount} groups, {cpu.TotalLogicalCount} logical CPUs) — ReservedCpuSets editing is Read-Only because multi-group registry behavior is not verified across Windows editions.");
-            }
-
-            bool rebootPending = liveRealTime.Length > 0;
-            if (rebootPending)
-            {
-                warnings.Add("Live Windows API still reports RealTime CPU sets while registry value is absent (reboot may be pending).");
-            }
-
             return new ReservedCpuSetSnapshot(
                 ValueExists: false,
                 OriginalValue: null,
                 LogicalProcessors: Array.Empty<int>(),
-                IsSupported: supported,
-                RequiresRestart: rebootPending,
-                Warning: warnings.Count > 0 ? string.Join(" ", warnings) : null,
+                IsSupported: editable,
+                RequiresRestart: false,
+                Warning: editable ? null : multiGroup ? groups : unavailable,
                 PhysicalCoreIds: Array.Empty<int>(),
                 SmtPartnerProcessors: Array.Empty<int>(),
                 OutOfRangeBitPositions: Array.Empty<int>(),
@@ -158,27 +141,17 @@ public sealed class ReservedCpuSetsProvider : IReservedCpuSetsProvider
             notes.Add("ReservedCpuSets contains an all-zero mask (0 logical CPUs reserved). Clearing will delete the value cleanly.");
         }
 
-        if (!reliableTopology)
-        {
-            notes.Add("CPU topology fallback active — Read-Only mode.");
-        }
-
-        if (multiGroup)
-        {
-            notes.Add($"Multi-group topology ({cpu.ProcessorGroupCount} groups, {cpu.TotalLogicalCount} logical CPUs) — Read-Only mode.");
-        }
-
-        bool isSupported = reliableTopology && !multiGroup && !corrupted;
-        bool restartHint = decoded.LogicalProcessors.Count > 0 &&
-            !decoded.LogicalProcessors.SequenceEqual(liveRealTime) &&
-            !decoded.LogicalProcessors.SequenceEqual(liveAllocated);
-
+        if (!editable) notes.Add(multiGroup ? groups : unavailable);
+        var validation = ReservedCpuSetsGuard.Validate(cpu, rawRegistryValue);
+        if (editable && !corrupted && !validation.IsValid) notes.Add(validation.ErrorMessage!);
+        // Allocated and RealTime need not be caused by this key. A restart is tracked
+        // via the boot identity and the last successful change, not by comparing flags.
         return new ReservedCpuSetSnapshot(
             ValueExists: true,
             OriginalValue: originalBytes,
             LogicalProcessors: decoded.LogicalProcessors,
-            IsSupported: isSupported,
-            RequiresRestart: restartHint,
+            IsSupported: !corrupted && validation.IsValid,
+            RequiresRestart: false,
             Warning: notes.Count > 0 ? string.Join(" ", notes) : null,
             PhysicalCoreIds: decoded.PhysicalCoreIds,
             SmtPartnerProcessors: decoded.SmtPartnerProcessors,
@@ -240,19 +213,8 @@ public sealed class ReservedCpuSetsProvider : IReservedCpuSetsProvider
         var errors = new List<string>();
         var warnings = new List<string>();
 
-        bool multiGroup = _cpu.IsMultiGroup || _cpu.ProcessorGroupCount > 1 || _cpu.TotalLogicalCount > 64;
-        bool reliableTopology = _cpu.LogicalCpus.Count > 0 &&
-            !string.Equals(_cpu.TopologySource, "Environment.ProcessorCount fallback", StringComparison.Ordinal);
-
-        if (!reliableTopology)
-        {
-            errors.Add("CPU topology could not be verified via native Windows APIs; writing ReservedCpuSets is blocked (Read-Only).");
-        }
-
-        if (multiGroup)
-        {
-            errors.Add($"Multi-group systems ({_cpu.ProcessorGroupCount} groups, {_cpu.TotalLogicalCount} CPUs) are Read-Only for ReservedCpuSets writes.");
-        }
+        var check = ReservedCpuSetsGuard.Validate(_cpu, plan.ProposedStateValue);
+        if (!check.IsValid) errors.Add(check.ErrorMessage!);
 
         if (!plan.Current.IsSupported)
         {
@@ -327,48 +289,4 @@ public sealed class ReservedCpuSetsProvider : IReservedCpuSetsProvider
             : ReservedCpuSetValidationResult.Ok(warnings);
     }
 
-    /// <summary>
-    /// Validates a ReservedCpuSets registry payload during Backup Restore (RestoreGuard).
-    /// </summary>
-    public static ValidationResult ValidateRestoreValue(StateValue desired, CpuTopologySnapshot cpu)
-    {
-        ArgumentNullException.ThrowIfNull(desired);
-        ArgumentNullException.ThrowIfNull(cpu);
-
-        if (desired.Kind == StateValueKind.Absent)
-        {
-            return ValidationResult.Ok();
-        }
-
-        if (desired.Kind != StateValueKind.Binary || desired.BinaryValue is null)
-        {
-            return ValidationResult.Fail($"ReservedCpuSets restore value must be REG_BINARY or Absent (got {desired.Kind}).");
-        }
-
-        bool multiGroup = cpu.IsMultiGroup || cpu.ProcessorGroupCount > 1 || cpu.TotalLogicalCount > 64;
-        if (multiGroup)
-        {
-            return ValidationResult.Fail("Restoring ReservedCpuSets on multi-group (>64 CPU) systems is blocked in Read-Only mode.");
-        }
-
-        if (desired.BinaryValue.Length == 0 || (desired.BinaryValue.Length % 8) != 0 || desired.BinaryValue.Length > 8)
-        {
-            return ValidationResult.Fail($"ReservedCpuSets restore value has invalid length ({desired.BinaryValue.Length} bytes; expected 8-byte REG_BINARY).");
-        }
-
-        var decoded = ReservedCpuSetsCodec.Decode(desired.BinaryValue, cpu);
-        if (decoded.OutOfRangeBitPositions.Count > 0)
-        {
-            return ValidationResult.Fail(
-                $"ReservedCpuSets backup references CPU bit(s) [{string.Join(", ", decoded.OutOfRangeBitPositions)}] that do not exist in the current topology ({cpu.TotalLogicalCount} CPUs).");
-        }
-
-        if (decoded.LogicalProcessors.Count >= cpu.TotalLogicalCount ||
-            (decoded.LogicalProcessors.Count > 0 && decoded.PhysicalCoreIds.Count >= cpu.TotalPhysicalCores))
-        {
-            return ValidationResult.Fail("ReservedCpuSets backup would reserve all available CPUs/physical cores and is blocked.");
-        }
-
-        return ValidationResult.Ok();
-    }
 }

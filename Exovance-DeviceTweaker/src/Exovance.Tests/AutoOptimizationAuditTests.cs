@@ -369,4 +369,23 @@ public sealed class AutoOptimizationAuditTests
         var ratingsOldestFirst = CppcEventParser.ParseEventXmlRecords([oldBootXml, newBootXml], newestFirst: false);
         Assert.Equal(210, ratingsOldestFirst[(0, 2)].HighestPerformance);
     }
+
+    [Theory]
+    [InlineData(OptimizationProfile.Standard)]
+    [InlineData(OptimizationProfile.Compact)]
+    [InlineData(OptimizationProfile.Competitive)]
+    public void AuditAfterApply_WithCpu4Reserved_HasNoFalseDrift(OptimizationProfile profile)
+    {
+        var cpu = UniformCpu(CpuVendor.Intel, "i7-10700KF", 8, true);
+        var devices = OwnerHardwareDevices();
+        var reserved = ReservedCpuSetsProvider.BuildSnapshot(cpu, StateValue.Binary(BitConverter.GetBytes(0x10UL)));
+        var planner = new UnifiedOptimizationPlanner();
+        var plan = planner.BuildPlan("test", profile, cpu, devices, new Dictionary<string, StateValue>(), reserved);
+        var after = plan.ExecutionPlan.Entries.ToDictionary(e => e.Target.CanonicalId, e => e.Proposed);
+        var audit = AutoAuditEngine.Generate(planner, profile, cpu, devices, after, reserved);
+        Assert.Equal(5, audit.AlignedDevices);
+        Assert.Equal(0, audit.DriftDevices);
+        Assert.False(planner.BuildPlan("verify", profile, cpu, devices, after, reserved).ExecutionPlan.HasWork);
+        Assert.DoesNotContain(plan.Decisions.SelectMany(d => d.AssignedLogicalCpus), i => i is 4 or 5);
+    }
 }

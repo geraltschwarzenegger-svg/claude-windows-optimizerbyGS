@@ -24,6 +24,8 @@ public sealed class PlanDiffPreviewDialog : Form
 
     private readonly ExovanceDarkListView _diffList;
     private readonly ExovanceToggle _tglBackup;
+    private bool BackupRequired => _plan.Entries.Any(e => e.RequiresWrite &&
+        e.Target.OperationKind == OperationKind.KernelReservedCpuSets);
     private readonly ExovanceButton _btnApply;
     private readonly ExovanceButton _btnRestartAdmin;
     private readonly ExovanceButton _btnCancel;
@@ -65,7 +67,9 @@ public sealed class PlanDiffPreviewDialog : Form
 
         _tglBackup = new ExovanceToggle(_theme, initialChecked: true)
         {
-            OnText = L("Автобэкап JSON перед записью", "Auto-Backup JSON Before Apply"),
+            Enabled = !BackupRequired,
+            OnText = BackupRequired ? L("Обязательная копия JSON", "Required JSON backup")
+                : L("Автобэкап JSON перед записью", "Auto-Backup JSON Before Apply"),
             OffText = L("Без автобэкапа перед записью", "Skip Pre-Apply Backup")
         };
 
@@ -115,7 +119,9 @@ public sealed class PlanDiffPreviewDialog : Form
                     entry.Target.ValueName,
                     entry.Current.FormatDisplay(),
                     entry.Proposed.FormatDisplay(),
-                    entry.Reason
+                    entry.Target.OperationKind == OperationKind.KernelReservedCpuSets
+                        ? L("Экспериментально. После записи перезагрузите Windows.", "Experimental. Restart Windows after applying.")
+                        : entry.Reason
                 ]);
 
                 item.ForeColor = entry.Kind switch
@@ -150,7 +156,7 @@ public sealed class PlanDiffPreviewDialog : Form
         _btnCancel.Enabled = false;
         try
         {
-            if (_tglBackup.Checked)
+            if (BackupRequired || _tglBackup.Checked)
             {
                 var targets = _plan.Entries.Where(e => e.RequiresWrite).Select(e => e.Target).ToList();
                 var backupDoc = BackupSnapshotSerializer.Capture($"AutoPreApply-{_plan.ProfileName}", targets, _store);
@@ -203,7 +209,7 @@ public sealed class PlanDiffPreviewDialog : Form
         finally
         {
             _applying = false;
-            _tglBackup.Enabled = true;
+            _tglBackup.Enabled = !BackupRequired;
             _btnCancel.Enabled = true;
             _btnApply.Enabled = ApplyResult?.Status is not (ApplyStatus.RollbackPartialFailure or ApplyStatus.StaleBaselineConflict) && _plan.HasWork && _plan.BlockedCount == 0 && _isElevated;
         }

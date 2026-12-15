@@ -106,7 +106,7 @@ public sealed partial class MainForm : Form
         Icon = AppIcon.Instance;
         _theme = new DpiTheme(DeviceDpi);
         _scanner = scanner ?? new WindowsHardwareSystemScanner();
-        _stateStore = stateStore ?? new WindowsLiveStateStore();
+        _stateStore = stateStore ?? new WindowsLiveStateStore(() => WindowsCpuTopologyProvider.InspectTopology());
 
         _hotplugDebounceTimer = new System.Windows.Forms.Timer { Interval = 900 };
         _hotplugDebounceTimer.Tick += async (_, _) =>
@@ -347,7 +347,9 @@ public sealed partial class MainForm : Form
             pe.Graphics.Clear(_theme.BgSurface);
             pe.Graphics.DrawLine(_theme.PenBorder, 0, 0, _footerBar.Width, 0);
             var r = new Rectangle(_theme.Px(16), 0, Math.Max(40, _footerBar.Width - _theme.Px(32)), _footerBar.Height);
-            string status = _history.Length > 0 && _snapshot is not null && !_refreshing && !_needsRefresh &&
+            string status = HasPendingReservation
+                ? L("Карта ядер · Примените или отмените выбор CPU.    ", "Core map · Apply or discard your CPU selection.    ")
+                : _history.Length > 0 && _snapshot is not null && !_refreshing && !_needsRefresh &&
                 !_deviceCards.Any(c => c.HasPendingChanges) ? _lastStatus + "     /     " : "";
             TextRenderer.DrawText(pe.Graphics, status + _footerText, _theme.FontSmall, r, PendingRestart ? _theme.StatusWarn : _theme.TextSecondary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -721,6 +723,12 @@ public sealed partial class MainForm : Form
         }
     }
 
+    internal bool HasPendingReservation => _snapshot?.ReservedCpuSets is { IsSupported: true } current &&
+        !_stagedReservedCpus.SetEquals(current.LogicalProcessors);
+
+    private bool CanEditReservation => !_refreshing && !_needsRefresh && !_previewOpen &&
+        _snapshot?.ReservedCpuSets is { IsSupported: true } && !_deviceCards.Any(c => c.HasPendingChanges);
+
     public async Task RefreshHardwareAsync()
     {
         if (IsDisposed || Disposing) return;
@@ -729,7 +737,7 @@ public sealed partial class MainForm : Form
             _rescanRequested = true;
             return;
         }
-        if (!_needsRefresh && _deviceCards.Any(c => c.HasPendingChanges))
+        if (!_needsRefresh && (HasPendingReservation || _deviceCards.Any(c => c.HasPendingChanges)))
         {
             _footerText = L("Обновление отложено. Примените или отмените правки.", "Refresh paused. Apply or revert your edits.");
             _footerBar.Invalidate();
@@ -777,8 +785,11 @@ public sealed partial class MainForm : Form
     private void SetEditingEnabled(bool enabled)
     {
         _devicesScrollHost.Enabled = enabled;
+        _coreMapControl.Enabled = enabled;
+        _reservedBar.Enabled = enabled;
         _diagnostics.Enabled = _btnAudit.Enabled = _btnExport.Enabled = _btnBackup.Enabled = _btnToggleRaw.Enabled = enabled;
         UpdatePendingApplyButtonText();
+        if (enabled && _snapshot is not null) RenderCoreMap();
     }
 
     public void LoadSnapshotIntoUi(HardwareSystemSnapshot snap)
@@ -786,6 +797,7 @@ public sealed partial class MainForm : Form
         ArgumentNullException.ThrowIfNull(snap);
         if (_rawWorker is not null) StopRawInput();
         _snapshot = snap;
+        _lastTrace = null; // Never overlay an old capture on a new hardware snapshot.
         _stagedReservedCpus.Clear();
         if (snap.ReservedCpuSets is { LogicalProcessors: { Count: > 0 } existingReserved })
         {
@@ -843,6 +855,7 @@ public sealed partial class MainForm : Form
                 card.PendingStateChanged += (_, _) =>
                 {
                     UpdatePendingApplyButtonText();
+                    if (SelectedCoreMapMode == CoreMapViewMode.ReservedCpuSets) RenderCoreMap();
                     LayoutDeviceCards();
                 };
                 _deviceCards.Add(card);
@@ -1046,9 +1059,11 @@ public sealed partial class MainForm : Form
         _btnApplyPending.Text = pendingCount > 0
             ? $"{UiStrings.Get("BtnApply", _language)} ({pendingCount})"
             : UiStrings.Get("BtnApply", _language);
-        _btnApplyPending.Enabled = pendingCount > 0 && !_refreshing && !_needsRefresh;
+        _btnApplyPending.Enabled = pendingCount > 0 && !HasPendingReservation && !_refreshing && !_needsRefresh;
         _btnAutoPreview.Variant = pendingCount > 0 ? ExovanceButtonVariant.Secondary : ExovanceButtonVariant.PrimaryAccent;
-        bool available = _snapshot is not null && pendingCount == 0 && !_refreshing && !_needsRefresh;
+        bool available = _snapshot is not null && pendingCount == 0 && !HasPendingReservation && !_refreshing && !_needsRefresh;
+        _devicesScrollHost.Enabled = _snapshot is not null && !HasPendingReservation && !_refreshing && !_needsRefresh;
+        _footerBar.Invalidate();
         _btnAutoPreview.Enabled = available && _snapshot!.Devices.Count > 0;
         _btnRestore.Enabled = _btnReset.Enabled = available && !_snapshot!.Cpu.IsMultiGroup &&
             _snapshot.Cpu.TopologySource != "Environment.ProcessorCount fallback" && _snapshot.CurrentRegistryStates.Count > 0;
@@ -1056,7 +1071,7 @@ public sealed partial class MainForm : Form
 
     private void PreviewAndApplyManualEdits()
     {
-        if (_snapshot is null) return;
+        if (_snapshot is null || HasPendingReservation) return;
         var edits = _deviceCards.Where(c => c.HasPendingChanges).Select(c => c.GetPendingEdit()).ToList();
         if (edits.Count == 0) return;
 
@@ -1138,7 +1153,7 @@ public sealed partial class MainForm : Form
             profile,
             _snapshot.Cpu,
             _snapshot.Devices,
-            _snapshot.CurrentRegistryStates);
+            _snapshot.CurrentRegistryStates, _snapshot.ReservedCpuSets);
 
         var sb = new StringBuilder();
         sb.AppendLine(CultureInfo.InvariantCulture, $"Audit vs {report.ComparedProfile}");
@@ -1408,16 +1423,16 @@ public sealed partial class MainForm : Form
                 break;
             }
             case CoreMapViewMode.ReservedCpuSets:
-                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "Reserved CPU Sets");
+                mapSnap = CurrentLayout(_snapshot, mode, "Reserved CPU Sets");
                 break;
             case CoreMapViewMode.DpcDistribution:
-                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "DPC Distribution");
+                mapSnap = CurrentLayout(_snapshot, mode, "DPC Distribution");
                 break;
             case CoreMapViewMode.IsrDistribution:
-                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "ISR Distribution");
+                mapSnap = CurrentLayout(_snapshot, mode, "ISR Distribution");
                 break;
             case CoreMapViewMode.CombinedView:
-                mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices, null, _snapshot.ReservedCpuSets, telemetry, mode, "Combined View");
+                mapSnap = CurrentLayout(_snapshot, mode, "Combined View");
                 break;
             default:
                 mapSnap = CurrentLayout(_snapshot);
@@ -1427,7 +1442,7 @@ public sealed partial class MainForm : Form
 
         bool isReservedMode = mode == CoreMapViewMode.ReservedCpuSets;
         _reservedBar.Visible = isReservedMode;
-        bool canEditReserved = isReservedMode && _snapshot.ReservedCpuSets is { IsSupported: true };
+        bool canEditReserved = isReservedMode && CanEditReservation;
         _coreMapControl.SetReservedEditState(canEditReserved, _stagedReservedCpus);
         UpdateReservedBarState();
 
@@ -1440,8 +1455,8 @@ public sealed partial class MainForm : Form
             CoreMapViewMode.DpcDistribution or CoreMapViewMode.IsrDistribution =>
                 _lastTrace is null
                     ? L("Нет ETW-замера — нажмите «Замер ISR/DPC (10 с)»", "No ETW capture yet — click 'ISR / DPC · 10 s'")
-                    : L($"Событий: {_lastTrace.ProcessedEvents:N0}   •   Потеряно: {_lastTrace.TotalLost}   •   DPC P99: {(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs",
-                        $"Events: {_lastTrace.ProcessedEvents:N0}   •   Lost: {_lastTrace.TotalLost}   •   DPC P99: {(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs"),
+                    : L($"Событий: {_lastTrace.ProcessedEvents:N0}   •   Потери: {_lastTrace.Lost} событий / {_lastTrace.RealTimeBuffersLost} буф.   •   DPC P99: {(_lastTrace.OverallDpc?.IsApproximate == true ? "~" : "")}{(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.IsApproximate == true ? "~" : "")}{(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs",
+                        $"Events: {_lastTrace.ProcessedEvents:N0}   •   Lost: {_lastTrace.Lost} events / {_lastTrace.RealTimeBuffersLost} buffers   •   DPC P99: {(_lastTrace.OverallDpc?.IsApproximate == true ? "~" : "")}{(_lastTrace.OverallDpc?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs   •   ISR P99: {(_lastTrace.OverallIsr?.IsApproximate == true ? "~" : "")}{(_lastTrace.OverallIsr?.P99Us?.ToString("F2", CultureInfo.InvariantCulture) ?? "N/A")} µs"),
             _ =>
                 L($"Закреплено CPU: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   CPU 0: {mapSnap.Core0DeviceCount}   •   Коллизии: {mapSnap.CollisionCoreCount}   •   Резерв: {mapSnap.ReservedCoreCount}",
                   $"Pinned CPUs: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   Core 0: {mapSnap.Core0DeviceCount}   •   Collisions: {mapSnap.CollisionCoreCount}   •   Reserved: {mapSnap.ReservedCoreCount}")
@@ -1461,39 +1476,42 @@ public sealed partial class MainForm : Form
             return;
         }
 
-        bool editable = rcs.IsSupported;
+        bool editable = CanEditReservation;
         bool dirty = !_stagedReservedCpus.SetEquals(rcs.LogicalProcessors);
         _btnReservedApply.Enabled = editable && dirty;
         _btnReservedClear.Enabled = editable && rcs.ValueExists;
         _btnReservedReset.Enabled = editable && dirty;
 
-        string regTxt = rcs.ValueExists
+        string regTxt = rcs.RawStateKind == StateValueKind.Unknown ? L("Нет данных", "Unknown") : rcs.ValueExists
             ? $"{rcs.RawHexDisplay} ({ReservedCpuSetsCodec.FormatProcessorList(rcs.LogicalProcessors)})"
             : L("Отсутствует", "Absent");
-        string apiTxt = $"RealTime={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)}, Alloc={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)}, Parked={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}";
-        string warn = string.IsNullOrWhiteSpace(rcs.Warning) ? "" : $"  |  ⚠ {rcs.Warning}";
+        string apiTxt = !ReservedCpuSetsGuard.HasLiveMapping(_snapshot.Cpu) ? L("Нет данных", "Unknown") : $"RealTime={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveRealTime)}, Alloc={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveAllocated)}, Parked={ReservedCpuSetsCodec.FormatProcessorList(rcs.EffectiveLiveParked)}";
+        string warn = rcs.IsSupported ? "" : L("Только чтение · ", "Read-only · ");
+        _hints.SetToolTip(_reservedStatusLabel, rcs.Warning ?? L(
+            "Экспериментальная настройка. Флаги Windows не подтверждают действие маски из реестра.",
+            "Experimental. Windows CPU Set flags do not confirm the effect of this registry mask."));
 
-        _reservedStatusLabel.Text = L($"Реестр: {regTxt}   •   API: {apiTxt}{warn}", $"Registry: {regTxt}   •   Live API: {apiTxt}{warn}");
+        _reservedStatusLabel.Text = warn + L($"Реестр: {regTxt}   •   API: {apiTxt}", $"Registry: {regTxt}   •   Live API: {apiTxt}");
         _reservedStatusLabel.ForeColor = !editable || !string.IsNullOrWhiteSpace(rcs.Warning) ? _theme.StatusWarn : _theme.ReservedCpu;
     }
 
-    private void ToggleStagedReservedCpu(int globalCpuIndex)
+    internal void ToggleStagedReservedCpu(int globalCpuIndex)
     {
-        if (_snapshot?.ReservedCpuSets is not { IsSupported: true }) return;
+        if (!CanEditReservation) return;
         if (!_stagedReservedCpus.Add(globalCpuIndex))
         {
             _stagedReservedCpus.Remove(globalCpuIndex);
         }
-        _coreMapControl.SetReservedEditState(true, _stagedReservedCpus);
-        UpdateReservedBarState();
+        UpdatePendingApplyButtonText();
         RenderCoreMap();
     }
 
-    private void ResetStagedReservedCpuSets()
+    internal void ResetStagedReservedCpuSets()
     {
         if (_snapshot?.ReservedCpuSets is not { } rcs) return;
         _stagedReservedCpus.Clear();
         foreach (int idx in rcs.LogicalProcessors) _stagedReservedCpus.Add(idx);
+        UpdatePendingApplyButtonText();
         RenderCoreMap();
     }
 
@@ -1511,7 +1529,7 @@ public sealed partial class MainForm : Form
 
     private void PreviewReservedCpuSetsSelection(IReadOnlyList<int> selected, ReservedCpuSetSnapshot current)
     {
-        if (_snapshot is null) return;
+        if (_snapshot is null || !CanEditReservation) return;
         var provider = new ReservedCpuSetsProvider(_snapshot.Cpu);
         var plan = provider.BuildPlan(current, selected);
         var validation = provider.Validate(plan);
@@ -1531,7 +1549,20 @@ public sealed partial class MainForm : Form
         OpenPlanDiffAndRefreshIfApplied(
             plan.ExecutionPlan,
             $"{_snapshot.Cpu.BrandName} ({_snapshot.Cpu.TotalPhysicalCores}C/{_snapshot.Cpu.TotalLogicalCount}T) · ReservedCpuSets",
-            validation.Warnings);
+            _language == UiLanguage.Ru
+                ? validation.Warnings.Select(RussianReservationWarning).ToArray()
+                : validation.Warnings);
+    }
+
+    private static string RussianReservationWarning(string warning)
+    {
+        if (warning.StartsWith("Asymmetric SMT", StringComparison.Ordinal))
+            return "Выбрана только часть потоков физического ядра. SMT-потоки используют общие ресурсы.";
+        if (warning.StartsWith("Reserving CPU 0", StringComparison.Ordinal))
+            return "На CPU 0 часто выполняются системные задачи. Лучше оставить его свободным.";
+        if (warning.StartsWith("Changes to Reserved", StringComparison.Ordinal))
+            return "После записи перезагрузите Windows. Действие экспериментальной маски зависит от системы.";
+        return warning;
     }
 
     private void RenderSelectedCoreDetails(CoreMapCellSummary? cell)
@@ -1563,7 +1594,7 @@ public sealed partial class MainForm : Form
             $"CCD: {c.CcdIndex}  •  NUMA Node: {c.NumaNode}  •  L3 Cache: {l3Text}");
 
         string regRes = cell.IsReservedInRegistry ? L("Да (реестр)", "Yes (registry)") : L("Нет", "No");
-        string apiRes = $"RealTime={(c.IsRealTime ? "Yes" : "No")}, Allocated={(c.IsSystemAllocated ? "Yes" : "No")}, Parked={(c.IsParked ? "Yes" : "No")}";
+        string apiRes = c.CpuSetId == 0 ? "N/A" : $"RealTime={(c.IsRealTime ? "Yes" : "No")}, Allocated={(c.IsAllocated ? "Yes" : "No")}, Parked={(c.IsParked ? "Yes" : "No")}";
         sb.AppendLine(CultureInfo.InvariantCulture, $"ReservedCpuSets: {regRes}  •  Windows API (GetSystemCpuSetInformation): {apiRes}");
 
         if (cell.Assignments.Count == 0)
@@ -1582,7 +1613,7 @@ public sealed partial class MainForm : Form
             static string FmtM(CoreMapTelemetryMetric m) => m.Count == 0
                 ? "N/A (0 events)"
                 : string.Create(CultureInfo.InvariantCulture,
-                    $"Count={m.Count:N0}, Mean={FmtV(m.MeanUs)} µs, P50={FmtV(m.MedianUs)}, P95={FmtV(m.P95Us)}, P99={FmtV(m.P99Us, m.IsApproximate ? "~" : "")}, P99.9={(m.IsInsufficientForP999 ? "low-N " : "")}{FmtV(m.P999Us)}, Max={FmtV(m.MaxUs)} µs");
+                    $"Count={m.Count:N0}, Mean={FmtV(m.MeanUs)} µs, P50={FmtV(m.MedianUs, m.IsApproximate ? "~" : "")}, P95={FmtV(m.P95Us, m.IsApproximate ? "~" : "")}, P99={FmtV(m.P99Us, m.IsApproximate ? "~" : "")}, P99.9={(m.IsInsufficientForP999 ? "low-N " : "")}{FmtV(m.P999Us, m.IsApproximate ? "~" : "")}, Max={FmtV(m.MaxUs)} µs");
             sb.AppendLine(CultureInfo.InvariantCulture, $"DPC: {FmtM(tel.Dpc)}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"ISR: {FmtM(tel.Isr)}");
             sb.AppendLine(L(

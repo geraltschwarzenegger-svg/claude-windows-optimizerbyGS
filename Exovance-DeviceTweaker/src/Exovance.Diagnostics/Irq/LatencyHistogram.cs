@@ -44,7 +44,7 @@ public static class LatencyStatistics
 /// Bounded-memory hybrid latency accumulator for high-volume ETW ISR/DPC streams.
 /// - Up to 2048 samples: retains exact values and computes exact nearest-rank percentiles (IsApproximate = false).
 /// - Above 2048 samples: transitions once into a fixed-size ~11.8 KiB log-linear HDR histogram
-///   (256 linear buckets at 0.05 µs + 22 octaves × 128 sub-buckets, &lt;0.4% relative error, O(1) insert, zero per-event allocations, IsApproximate = true).
+///   (256 linear buckets at 0.05 µs + 22 octaves × 128 sub-buckets, O(1) insert, zero per-event allocations, IsApproximate = true).
 /// </summary>
 public sealed class StreamingLatencyHistogram
 {
@@ -54,7 +54,7 @@ public sealed class StreamingLatencyHistogram
     private const double TicksPerMicrosecond = 20.0; // 0.05 µs base resolution
     private const int LinearBuckets = 256;
     private const int SubBucketsPerOctave = 128;
-    private const int OctaveCount = 22; // up to ~26.8 seconds
+    private const int OctaveCount = 22; // up to ~53.7 seconds
     private const int OverflowBucketIndex = LinearBuckets + (OctaveCount * SubBucketsPerOctave);
     private const int TotalBuckets = OverflowBucketIndex + 1; // 3073 uints ≈ 12 KiB
 

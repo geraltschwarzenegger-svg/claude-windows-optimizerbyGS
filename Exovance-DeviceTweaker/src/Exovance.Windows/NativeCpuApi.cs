@@ -12,6 +12,11 @@ public static partial class NativeCpuApi
     public const int RelationNumaNodeExtended = 6;
     public const int RelationAll = 0xFFFF;
 
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetActiveProcessorCount(ushort groupNumber);
+
+    public static uint ActiveProcessorCount() => GetActiveProcessorCount(ushort.MaxValue);
+
     private const int ErrorInsufficientBuffer = 122;
 
     [LibraryImport("kernel32.dll")]

@@ -260,7 +260,6 @@ public static class CoreMapAnalyzer
         var reservedLiveSet = new HashSet<int>();
         if (reservedCpuSets is not null)
         {
-            foreach (int idx in reservedCpuSets.EffectiveLiveRealTime) reservedLiveSet.Add(idx);
             foreach (int idx in reservedCpuSets.EffectiveLiveAllocated) reservedLiveSet.Add(idx);
         }
 
@@ -326,7 +325,7 @@ public static class CoreMapAnalyzer
                                     assigned.Count > 0;
             bool lpeWarn = c.Tier == CoreTier.EfficiencyLowPower && assigned.Count > 0;
             bool isReservedReg = reservedRegistrySet.Contains(c.GlobalIndex);
-            bool isReservedLive = reservedLiveSet.Contains(c.GlobalIndex) || c.IsRealTime || c.IsSystemAllocated;
+            bool isReservedLive = reservedLiveSet.Contains(c.GlobalIndex) || c.IsAllocated;
             bool reservedIrqOverlap = isReservedReg && assigned.Count > 0;
 
             CoreMapCpuTelemetry? telemetry = null;

@@ -32,7 +32,7 @@ public sealed record ReservedCpuSetSnapshot(
     bool IsCorrupted = false,
     bool IsAccessDenied = false)
 {
-    public string RawHexDisplay => !ValueExists
+    public string RawHexDisplay => RawStateKind == StateValueKind.Unknown ? "<Unknown>" : !ValueExists
         ? "<Absent>"
         : OriginalValue is null
             ? $"<{RawStateKind}>"
@@ -47,7 +47,9 @@ public sealed record ReservedCpuSetSnapshot(
     public IReadOnlyList<int> EffectiveLiveAllocated => LiveApiSystemAllocatedProcessors ?? Array.Empty<int>();
     public IReadOnlyList<int> EffectiveLiveParked => LiveApiParkedProcessors ?? Array.Empty<int>();
 
-    public StateValue ToRegistryStateValue() => !ValueExists
+    public StateValue ToRegistryStateValue() => RawStateKind == StateValueKind.Unknown
+        ? StateValue.Unknown(Warning ?? "Cannot read ReservedCpuSets.")
+        : !ValueExists
         ? StateValue.Absent()
         : RawStateKind == StateValueKind.Binary && OriginalValue is not null
             ? StateValue.Binary(OriginalValue)
@@ -226,4 +228,38 @@ public static class ReservedCpuSetsCodec
         logicalIndices.Count == 0
             ? "None"
             : string.Join(", ", logicalIndices.OrderBy(i => i).Select(i => $"CPU {i.ToString(CultureInfo.InvariantCulture)}"));
+}
+
+// CPU Set IDs are opaque. Only validated group-0 processor indices can be used as bits.
+// A complete API mapping permits an experimental registry edit, not a claim that the
+// scheduler on this edition of Windows honours the registry value.
+public static class ReservedCpuSetsGuard
+{
+    public static bool HasLiveMapping(CpuTopologySnapshot cpu) =>
+        cpu.CpuSetTopologyVerified && cpu.LogicalCpus.Count == cpu.TotalLogicalCount &&
+        cpu.TotalLogicalCount > 0 && cpu.LogicalCpus.All(c => c.CpuSetId != 0) &&
+        cpu.LogicalCpus.Select(c => c.CpuSetId).Distinct().Count() == cpu.TotalLogicalCount;
+
+    public static bool CanEdit(CpuTopologySnapshot? cpu) =>
+        cpu is { IsMultiGroup: false, ProcessorGroupCount: 1, TotalLogicalCount: > 1 and <= 64,
+            TotalPhysicalCores: > 1, TopologySource: not "Environment.ProcessorCount fallback" } &&
+        cpu.TotalLogicalCount == cpu.Group0LogicalCount && HasLiveMapping(cpu) &&
+        cpu.LogicalCpus.Select(c => c.PhysicalCoreId).Distinct().Count() == cpu.TotalPhysicalCores &&
+        cpu.LogicalCpus.Select((c, i) => c.Group == 0 && c.IndexInGroup == i && c.GlobalIndex == i).All(b => b);
+
+    public static ValidationResult Validate(CpuTopologySnapshot? cpu, StateValue value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (cpu is null || !CanEdit(cpu))
+            return ValidationResult.Fail("ReservedCpuSets is read-only. A verified single-group CPU topology is required.");
+        if (value.Kind == StateValueKind.Absent) return ValidationResult.Ok();
+        if (value.Kind != StateValueKind.Binary || value.BinaryValue is not { Length: 8 } bytes)
+            return ValidationResult.Fail("ReservedCpuSets requires an 8-byte REG_BINARY value.");
+        var decoded = ReservedCpuSetsCodec.Decode(bytes, cpu);
+        if (decoded.OutOfRangeBitPositions.Count > 0)
+            return ValidationResult.Fail("ReservedCpuSets references CPUs outside the current topology.");
+        if (decoded.PhysicalCoreIds.Count >= cpu.TotalPhysicalCores)
+            return ValidationResult.Fail("ReservedCpuSets must leave at least one complete physical core available.");
+        return ValidationResult.Ok();
+    }
 }

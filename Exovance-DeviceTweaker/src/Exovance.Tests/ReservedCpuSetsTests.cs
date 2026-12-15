@@ -50,7 +50,7 @@ public sealed class ReservedCpuSetsTests
                 AllocationTag: 0));
         }
 
-        return CpuTopologyBuilder.Build(CpuVendor.Intel, $"Synthetic {logicalCount}T", raw, null, source);
+        return CpuTopologyBuilder.Build(CpuVendor.Intel, $"Synthetic {logicalCount}T", raw, null, source) with { CpuSetTopologyVerified = true };
     }
 
     [Fact]
@@ -284,10 +284,10 @@ public sealed class ReservedCpuSetsTests
     }
 
     [Fact]
-    public void SeparatesRegistryStateFromLiveApiState_AndDetectsPendingRestart()
+    public void SeparatesRegistryStateFromLiveApiState_WithoutInferringRestart()
     {
         var cpu = MakeTopology(16, liveRealTime: [12, 13], liveAllocated: [12, 13], liveParked: [15]);
-        // Registry asks for [14, 15], while live API still reports [12, 13] -> RequiresRestart = true
+        // Registry asks for [14, 15], while live API still reports [12, 13] without proving a pending restart
         var bytes = Assert.IsType<byte[]>(ReservedCpuSetsCodec.Encode([14, 15], cpu));
         var provider = new ReservedCpuSetsProvider(cpu, () => StateValue.Binary(bytes));
         var snap = provider.Read();
@@ -296,7 +296,7 @@ public sealed class ReservedCpuSetsTests
         Assert.Equal([12, 13], snap.LiveApiRealTimeProcessors);
         Assert.Equal([12, 13], snap.LiveApiSystemAllocatedProcessors);
         Assert.Equal([15], snap.LiveApiParkedProcessors);
-        Assert.True(snap.RequiresRestart);
+        Assert.False(snap.RequiresRestart);
     }
 
     [Fact]
@@ -424,5 +424,46 @@ public sealed class ReservedCpuSetsTests
             }
             _inner.Write(target, value);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReadOnlyTopology_BlocksApplyAndRestoreIncludingDelete(bool fallback)
+    {
+        var cpu = MakeTopology(16) with
+        {
+            CpuSetTopologyVerified = fallback,
+            TopologySource = fallback ? "Environment.ProcessorCount fallback" : "GetLogicalProcessorInformationEx"
+        };
+        foreach (bool clear in new[] { false, true })
+        {
+            var provider = new ReservedCpuSetsProvider(cpu, () => clear
+                ? StateValue.Binary(BitConverter.GetBytes(4UL)) : StateValue.Absent());
+            var snap = provider.Read();
+            var plan = provider.BuildPlan(snap, clear ? [] : [2]);
+            Assert.False(snap.IsSupported);
+            Assert.False(snap.RequiresRestart);
+            Assert.False(provider.Validate(plan).IsValid);
+            Assert.Throws<InvalidDataException>(() => RestoreGuard.Check(plan.ExecutionPlan!, [], 16, cpu));
+        }
+    }
+
+    [Fact]
+    public void InvalidMappingsAndUnknownReadsNeverBecomeWritableOrAbsent()
+    {
+        var cpu = MakeTopology(16);
+        var duplicate = cpu with { LogicalCpus = cpu.LogicalCpus.Select(c => c with { CpuSetId = 42 }).ToArray() };
+        Assert.False(ReservedCpuSetsGuard.CanEdit(duplicate));
+        Assert.False(ReservedCpuSetsGuard.CanEdit(cpu with { TotalLogicalCount = 15 }));
+        var snapshot = ReservedCpuSetsProvider.BuildSnapshot(cpu, StateValue.Unknown("Access denied"));
+        Assert.Equal(StateValueKind.Unknown, snapshot.ToRegistryStateValue().Kind);
+        Assert.Equal("<Unknown>", snapshot.RawHexDisplay);
+        var provider = new ReservedCpuSetsProvider(cpu, StateValue.Absent);
+        var valid = provider.BuildPlan(provider.Read(), [2,3]).ExecutionPlan!;
+        RestoreGuard.Check(valid, [], 16, cpu);
+        Assert.Throws<InvalidDataException>(() => RestoreGuard.Check(valid, [], 16));
+        var all = provider.BuildPlan(provider.Read(), [0,2,4,6,8,10,12,14]).ExecutionPlan!;
+        Assert.Throws<InvalidDataException>(() => RestoreGuard.Check(all, [], 16, cpu));
     }
 }

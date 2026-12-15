@@ -315,10 +315,12 @@ internal sealed class DiagnosticsWindow : Form
         int plotH = Math.Max(16, _chart.Height - headerH - footerH - pad);
         int bottom = _chart.Height - footerH;
 
-        double maxP99 = Math.Max(1.0, ordered.Max(c => Math.Max(c.Dpc.P99Us ?? 0, c.Isr.P99Us ?? 0)));
+        double peak = ordered.Max(c => Math.Max(c.Dpc.P99Us ?? 0, c.Isr.P99Us ?? 0));
+        double maxP99 = Math.Max(1.0, peak);
+        string prefix = ordered.Any(c => c.Dpc.IsApproximate || c.Isr.IsApproximate) ? "~" : "";
         string title = L(
-            $"Распределение DPC P99 (янтарь) / ISR P99 (фиолет) по CPU · Пик P99: {maxP99:F1} µs · Событий: {_trace!.ProcessedEvents:N0}",
-            $"Per-CPU DPC P99 (Amber) / ISR P99 (Violet) Distribution · Peak P99: {maxP99:F1} µs · Events: {_trace!.ProcessedEvents:N0}");
+            $"Распределение DPC P99 (янтарь) / ISR P99 (фиолет) по CPU · Пик P99: {prefix}{peak:F2} µs · Событий: {_trace!.ProcessedEvents:N0}",
+            $"Per-CPU DPC P99 (Amber) / ISR P99 (Violet) Distribution · Peak P99: {prefix}{peak:F2} µs · Events: {_trace!.ProcessedEvents:N0}");
         TextRenderer.DrawText(g, title, _theme.FontBodyBold, new Rectangle(pad, _theme.Px(4), plotW, headerH), _theme.TextPrimary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 

@@ -49,7 +49,7 @@ public sealed record InterruptTraceResult(
     IReadOnlyList<PhysicalCoreInterruptSummary>? PerPhysicalCore = null,
     IReadOnlyDictionary<string, LatencyMetricSummary>? ByEventKind = null)
 {
-    public int TotalLost => Lost + RealTimeBuffersLost;
+    public bool HasLoss => Lost > 0 || RealTimeBuffersLost > 0;
 
     public string Report()
     {
@@ -61,7 +61,7 @@ public sealed record InterruptTraceResult(
             sb.AppendLine(CultureInfo.InvariantCulture,
                 $"Filtered samples: invalid={InvalidSamplesDropped}, out-of-window={OutOfWindowSamplesDropped}");
         }
-        if (TotalLost != 0)
+        if (HasLoss)
         {
             sb.AppendLine("Incomplete trace (ETW events or real-time buffers were lost). Repeat the capture before comparing.");
         }
@@ -75,15 +75,16 @@ public sealed record InterruptTraceResult(
             sb.AppendLine(FormatOverallLine("ISR", isr));
         }
 
-        if ((OverallDpc is { Count: > 0, IsInsufficientForP999: true }) ||
+        if (DetailedRows?.Any(d => d.Metrics.IsInsufficientForP999) == true ||
+            (OverallDpc is { Count: > 0, IsInsufficientForP999: true }) ||
             (OverallIsr is { Count: > 0, IsInsufficientForP999: true }))
         {
-            sb.AppendLine("Warning: sample count < 1,000 for ISR or DPC — P99.9 is not statistically reliable on small samples.");
+            sb.AppendLine("Warning: sample count < 1,000 in one or more rows — P99.9 is not statistically reliable on small samples (*).");
         }
 
         if ((OverallDpc?.IsApproximate == true) || (OverallIsr?.IsApproximate == true))
         {
-            sb.AppendLine("Note: percentiles marked ~ are computed via bounded-memory HDR histogram (<0.4% relative error).");
+            sb.AppendLine("Note: percentiles marked ~ are computed via a bounded histogram. Resolution starts at 0.05 µs and grows for longer events.");
         }
 
         sb.AppendLine();
@@ -95,7 +96,7 @@ public sealed record InterruptTraceResult(
                 var m = d.Metrics;
                 string approx = m.IsApproximate ? "~" : "";
                 sb.AppendLine(CultureInfo.InvariantCulture,
-                    $"{d.Module,-30} {d.Kind,-6} {m.Count,10} {Fmt(m.MeanUs),10} {Fmt(m.MedianUs, approx),10} {Fmt(m.P95Us, approx),10} {Fmt(m.P99Us, approx),10} {Fmt(m.P999Us, approx),10} {Fmt(m.MaxUs),10} {m.PeakCpu?.ToString(CultureInfo.InvariantCulture) ?? "N/A",9}");
+                    $"{d.Module,-30} {d.Kind,-6} {m.Count,10} {Fmt(m.MeanUs),10} {Fmt(m.MedianUs, approx),10} {Fmt(m.P95Us, approx),10} {Fmt(m.P99Us, approx),10} {Fmt(m.P999Us, m.IsInsufficientForP999 ? "*" + approx : approx),10} {Fmt(m.MaxUs),10} {m.PeakCpu?.ToString(CultureInfo.InvariantCulture) ?? "N/A",9}");
             }
         }
         else
@@ -121,7 +122,7 @@ public sealed record InterruptTraceResult(
             {
                 string coreStr = cpu.PhysicalCoreId.HasValue ? $"#{cpu.PhysicalCoreId.Value}" : "N/A";
                 sb.AppendLine(CultureInfo.InvariantCulture,
-                    $"CPU {cpu.LogicalCpu,-3} {coreStr,-6} {cpu.Dpc.Count,12} {Fmt(cpu.Dpc.P99Us),12} {Fmt(cpu.Dpc.MaxUs),12} {cpu.Isr.Count,13} {Fmt(cpu.Isr.P99Us),12} {Fmt(cpu.Isr.MaxUs),12}");
+                    $"CPU {cpu.LogicalCpu,-3} {coreStr,-6} {cpu.Dpc.Count,12} {Fmt(cpu.Dpc.P99Us, cpu.Dpc.IsApproximate ? "~" : ""),12} {Fmt(cpu.Dpc.MaxUs),12} {cpu.Isr.Count,13} {Fmt(cpu.Isr.P99Us, cpu.Isr.IsApproximate ? "~" : ""),12} {Fmt(cpu.Isr.MaxUs),12}");
             }
         }
 
@@ -134,7 +135,7 @@ public sealed record InterruptTraceResult(
     {
         string approx = m.IsApproximate ? "~" : "";
         return string.Create(CultureInfo.InvariantCulture,
-            $"{label,-4} Total: {m.Count:N0} events  |  Sum {m.TotalUs / 1000.0:F2} ms  |  Mean {Fmt(m.MeanUs)} µs  |  P50 {Fmt(m.MedianUs, approx)}  |  P95 {Fmt(m.P95Us, approx)}  |  P99 {Fmt(m.P99Us, approx)}  |  P99.9 {Fmt(m.P999Us, approx)}  |  Max {Fmt(m.MaxUs)} µs (CPU {m.PeakCpu?.ToString(CultureInfo.InvariantCulture) ?? "N/A"})");
+            $"{label,-4} Total: {m.Count:N0} events  |  Sum {m.TotalUs / 1000.0:F2} ms  |  Mean {Fmt(m.MeanUs)} µs  |  P50 {Fmt(m.MedianUs, approx)}  |  P95 {Fmt(m.P95Us, approx)}  |  P99 {Fmt(m.P99Us, approx)}  |  P99.9 {Fmt(m.P999Us, m.IsInsufficientForP999 ? "*" + approx : approx)}  |  Max {Fmt(m.MaxUs)} µs (CPU {m.PeakCpu?.ToString(CultureInfo.InvariantCulture) ?? "N/A"})");
     }
 
     private static string Fmt(double? val, string prefix = "") =>
@@ -367,7 +368,7 @@ public static partial class InterruptTrace
     // TraceEventSession.Stop also resets the system-wide profiling interval.
     // Stop only our named session via ControlTraceW and read final lost counters directly from EVENT_TRACE_PROPERTIES.
     // x64 EVENT_TRACE_PROPERTIES layout (120 bytes):
-    //   0: Wnode.BufferSize, 88: EventsLost, 92: LogBuffersLost, 96: RealTimeBuffersLost,
+    //   0: Wnode.BufferSize, 88: EventsLost, 92: BuffersWritten, 96: LogBuffersLost, 100: RealTimeBuffersLost,
     //   112: LogFileNameOffset, 116: LoggerNameOffset.
     private static unsafe StopSessionStats StopOwnedSession(string name, bool throwOnError)
     {
@@ -382,14 +383,21 @@ public static partial class InterruptTrace
         *(uint*)(properties + 116) = 120;
         *(uint*)(properties + 112) = 4096;
         uint error = ControlTrace(0, name, properties, 1);
-        int eventsLost = (int)Math.Min(*(uint*)(properties + 88), int.MaxValue);
-        int rtBuffersLost = (int)Math.Min(*(uint*)(properties + 96), int.MaxValue);
+        var (eventsLost, rtBuffersLost) = ReadLossCounters(new ReadOnlySpan<byte>(properties, 120));
         if (throwOnError && error is not (0 or 4201 or 234))
         {
             throw new System.ComponentModel.Win32Exception((int)error);
         }
 
         return new StopSessionStats(error, eventsLost, rtBuffersLost);
+    }
+
+    // EVENT_TRACE_PROPERTIES (evntrace.h). Buffer loss is not a count of events.
+    public static (int Events, int RealTimeBuffers) ReadLossCounters(ReadOnlySpan<byte> properties)
+    {
+        if (properties.Length < 120) throw new ArgumentException("Truncated ETW properties.", nameof(properties));
+        return ((int)Math.Min(BitConverter.ToUInt32(properties[88..]), int.MaxValue),
+            (int)Math.Min(BitConverter.ToUInt32(properties[100..]), int.MaxValue));
     }
 
     private static (ulong Idle, ulong Total)? ReadCpu() =>
@@ -541,6 +549,7 @@ public static partial class InterruptTrace
 
                 if (!reader.IsCompleted && !reader.Wait(TimeSpan.FromSeconds(3), CancellationToken.None))
                 {
+                    incomplete = true;
                     Volatile.Write(ref stoppedFlag, 1);
                     try { source.StopProcessing(); } catch { }
                 }

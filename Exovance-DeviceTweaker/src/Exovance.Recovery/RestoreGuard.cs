@@ -18,8 +18,10 @@ public static class RestoreGuard
         foreach (var group in plan.Entries.GroupBy(e => e.Target.DeviceInstanceId, StringComparer.OrdinalIgnoreCase))
         {
             // Special allowlisted handling for Kernel ReservedCpuSets
-            if (group.All(e => e.Target.OperationKind == OperationKind.KernelReservedCpuSets))
+            if (group.Any(e => e.Target.OperationKind == OperationKind.KernelReservedCpuSets))
             {
+                if (group.Count() != 1 || !group.Key.Equals(ReservedCpuSetsCodec.CanonicalDeviceId, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Invalid or mixed ReservedCpuSets restore targets.");
                 foreach (var e in group.Where(e => e.RequiresWrite))
                 {
                     if (!e.Target.KeyPath.Equals(ReservedCpuSetsCodec.RegistryKeyPath, StringComparison.OrdinalIgnoreCase) ||
@@ -29,7 +31,13 @@ public static class RestoreGuard
                         throw new InvalidDataException("Unsupported ReservedCpuSets restore target.");
                     }
 
-                    ValidateReservedCpuSetsRestore(e.Proposed, cpuCount, topology);
+                    if (topology is null || topology.Group0LogicalCount != cpuCount)
+                        throw new InvalidDataException("Missing or inconsistent ReservedCpuSets topology.");
+                    foreach (var state in new[] { e.Current, e.Proposed })
+                    {
+                        var check = ReservedCpuSetsGuard.Validate(topology, state);
+                        if (!check.IsValid) throw new InvalidDataException(check.ErrorMessage);
+                    }
                 }
                 continue;
             }
@@ -106,37 +114,5 @@ public static class RestoreGuard
                     throw new InvalidDataException("Selected CPUs requires an affinity mask.");
             }
         }
-    }
-
-    private static void ValidateReservedCpuSetsRestore(StateValue proposed, int cpuCount, CpuTopologySnapshot? topology)
-    {
-        if (proposed.Kind == StateValueKind.Absent) return;
-        if (proposed.Kind != StateValueKind.Binary || proposed.BinaryValue is null)
-            throw new InvalidDataException($"ReservedCpuSets restore requires REG_BINARY or Absent (got {proposed.Kind}).");
-
-        if (topology is { IsMultiGroup: true } || (topology is not null && topology.ProcessorGroupCount > 1) || cpuCount > 64)
-            throw new InvalidDataException("Restoring ReservedCpuSets is blocked on multi-group (>64 CPU) topologies (Read-Only).");
-
-        if (proposed.BinaryValue.Length != 8)
-            throw new InvalidDataException($"ReservedCpuSets restore requires an 8-byte REG_BINARY value (got {proposed.BinaryValue.Length} bytes).");
-
-        if (topology is not null)
-        {
-            var decoded = ReservedCpuSetsCodec.Decode(proposed.BinaryValue, topology);
-            if (decoded.OutOfRangeBitPositions.Count > 0)
-                throw new InvalidDataException($"ReservedCpuSets backup references CPUs outside current topology ({topology.TotalLogicalCount} CPUs).");
-            if (decoded.LogicalProcessors.Count >= topology.TotalLogicalCount ||
-                (decoded.LogicalProcessors.Count > 0 && decoded.PhysicalCoreIds.Count >= topology.TotalPhysicalCores))
-                throw new InvalidDataException("ReservedCpuSets backup would reserve all available CPUs/cores.");
-            return;
-        }
-
-        ulong mask = BitConverter.ToUInt64(proposed.BinaryValue, 0);
-        if (mask == 0) return;
-        ulong validMask = cpuCount == 64 ? ulong.MaxValue : ((1UL << cpuCount) - 1UL);
-        if ((mask & ~validMask) != 0)
-            throw new InvalidDataException($"ReservedCpuSets backup mask 0x{mask:X} references CPUs outside 0..{cpuCount - 1}.");
-        if (System.Numerics.BitOperations.PopCount(mask) >= cpuCount)
-            throw new InvalidDataException("ReservedCpuSets backup would reserve all available logical CPUs.");
     }
 }

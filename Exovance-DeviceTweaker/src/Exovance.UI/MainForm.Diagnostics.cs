@@ -46,13 +46,13 @@ public sealed partial class MainForm
 
     private string _lastStatus = "";
 
-    private CoreMapSnapshot CurrentLayout(HardwareSystemSnapshot snap)
+    private CoreMapSnapshot CurrentLayout(HardwareSystemSnapshot snap, CoreMapViewMode mode = CoreMapViewMode.CurrentIrqLayout, string label = "Live Current IRQ Layout")
     {
         OptimizationPlanResult? compact = null;
         if (_history.FirstOrDefault() is { Profile: "Compact" } last &&
             last.Compare(snap.CurrentRegistryStates) is { Changed: 0, Missing: 0 })
         {
-            var candidate = _planner.BuildPlan("verify", OptimizationProfile.Compact, snap.Cpu, snap.Devices, snap.CurrentRegistryStates);
+            var candidate = _planner.BuildPlan("verify", OptimizationProfile.Compact, snap.Cpu, snap.Devices, snap.CurrentRegistryStates, snap.ReservedCpuSets);
             if (!candidate.ExecutionPlan.HasWork && candidate.ExecutionPlan.BlockedCount == 0) compact = candidate;
         }
         return CoreMapAnalyzer.BuildFromLiveDevices(
@@ -60,7 +60,7 @@ public sealed partial class MainForm
             snap.Devices,
             compact,
             snap.ReservedCpuSets,
-            BuildCoreMapTelemetry(_lastTrace));
+            BuildCoreMapTelemetry(_lastTrace), mode, label);
     }
 
     private string LastStatus()

@@ -345,9 +345,9 @@ public sealed class CoreMapControl : Control
         TextRenderer.DrawText(g, stateText, _theme.FontBodyBold, r1,
             stagedReserved ? _theme.ReservedCpu : _theme.TextSecondary, lineFlags);
 
-        string apiStr = cell.Cpu.IsRealTime
+        string apiStr = cell.Cpu.CpuSetId == 0 ? "API: N/A" : cell.Cpu.IsRealTime
             ? "API: RealTime"
-            : cell.Cpu.IsSystemAllocated
+            : cell.Cpu.IsAllocated
                 ? "API: Allocated"
                 : cell.Cpu.IsParked
                     ? "API: Parked"
@@ -431,12 +431,12 @@ public sealed class CoreMapControl : Control
 
         var rDpc = new Rectangle(lx, rect.Top + _theme.Px(59), lw, _theme.Px(16));
         TextRenderer.DrawText(g, "DPC P99", _theme.FontSmall, rDpc, _theme.TextMuted, lineFlags);
-        TextRenderer.DrawText(g, dpcP99.HasValue ? $"{dpcP99.Value:F2} µs" : "N/A", _theme.FontMono, rDpc,
+        TextRenderer.DrawText(g, dpcP99.HasValue ? $"{(cell.Telemetry?.Dpc.IsApproximate == true ? "~" : "")}{dpcP99.Value:F2} µs" : "N/A", _theme.FontMono, rDpc,
             dpcP99.HasValue ? _theme.AccentSecondary : _theme.TextMuted, rightFlags);
 
         var rIsr = new Rectangle(lx, rect.Top + _theme.Px(75), lw, _theme.Px(16));
         TextRenderer.DrawText(g, "ISR P99", _theme.FontSmall, rIsr, _theme.TextMuted, lineFlags);
-        TextRenderer.DrawText(g, isrP99.HasValue ? $"{isrP99.Value:F2} µs" : "N/A", _theme.FontMono, rIsr,
+        TextRenderer.DrawText(g, isrP99.HasValue ? $"{(cell.Telemetry?.Isr.IsApproximate == true ? "~" : "")}{isrP99.Value:F2} µs" : "N/A", _theme.FontMono, rIsr,
             isrP99.HasValue ? _theme.AccentPrimary : _theme.TextMuted, rightFlags);
 
         var rBot = new Rectangle(lx, rect.Bottom - _theme.Px(19), lw, _theme.Px(16));

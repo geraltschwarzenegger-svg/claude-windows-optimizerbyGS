@@ -79,7 +79,8 @@ public sealed record CpuTopologySnapshot(
     int TotalPhysicalCores,
     bool CppcAvailable,
     bool CppcComplete,
-    string TopologySource)
+    string TopologySource,
+    bool CpuSetTopologyVerified = false)
 {
     public IReadOnlyList<LogicalCpuInfo> Group0Cpus => LogicalCpus.Where(c => c.Group == 0).ToList();
     public CcdDomainInfo? PreferredGamingCcd => CcdDomains.FirstOrDefault(d => d.IsPreferredGamingCcd);

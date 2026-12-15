@@ -107,7 +107,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         // Pre-existing ReservedCpuSets are NEVER modified by Standard/Compact/Competitive.
         // Prefer unreserved physical cores first when avoiding contention with already-reserved sets.
         var reservedCpuSetPhysCores = new HashSet<int>();
-        if (reservedCpuSets is { LogicalProcessors.Count: > 0 })
+        if (reservedCpuSets is { IsCorrupted: false, LogicalProcessors.Count: > 0 })
         {
             foreach (int globalIdx in reservedCpuSets.LogicalProcessors)
             {
@@ -599,10 +599,11 @@ public static class AutoAuditEngine
         OptimizationProfile profile,
         CpuTopologySnapshot cpu,
         IReadOnlyList<PciDeviceSnapshot> devices,
-        IReadOnlyDictionary<string, StateValue> currentStatesByCanonicalId)
+        IReadOnlyDictionary<string, StateValue> currentStatesByCanonicalId,
+        ReservedCpuSetSnapshot? reservedCpuSets = null)
     {
         ArgumentNullException.ThrowIfNull(planner);
-        var planResult = planner.BuildPlan(Guid.NewGuid().ToString("N"), profile, cpu, devices, currentStatesByCanonicalId);
+        var planResult = planner.BuildPlan(Guid.NewGuid().ToString("N"), profile, cpu, devices, currentStatesByCanonicalId, reservedCpuSets);
 
         var entriesByDevice = planResult.ExecutionPlan.Entries
             .GroupBy(e => e.Target.DeviceInstanceId, StringComparer.OrdinalIgnoreCase)

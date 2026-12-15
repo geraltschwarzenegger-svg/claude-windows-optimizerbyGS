@@ -121,4 +121,37 @@ public sealed class DesktopRegressionTests
         Assert.Contains("Profile=6", text);
         Assert.DoesNotContain(nic.InstanceId, text);
     }
+
+    [Fact]
+    public async Task Refresh_PreservesStagedReservationUntilDiscarded()
+    {
+        var cpu = Cpu with
+        {
+            CpuSetTopologyVerified = true,
+            LogicalCpus = Cpu.LogicalCpus.Select(c => c with { CpuSetId = (uint)(256 + c.GlobalIndex) }).ToArray()
+        };
+        var snapshot = new HardwareSystemSnapshot(DateTimeOffset.UtcNow, cpu,
+            new UsbTopologySnapshot(DateTimeOffset.UtcNow, [], []), [], [], new Dictionary<string, StateValue>(),
+            ReservedCpuSetsProvider.BuildSnapshot(cpu, StateValue.Absent()));
+        var scanner = new CountingScanner(snapshot);
+        using var form = new MainForm(scanner);
+        form.LoadSnapshotIntoUi(snapshot);
+        form.ToggleStagedReservedCpu(2);
+        Assert.True(form.HasPendingReservation);
+        await form.RefreshHardwareAsync();
+        Assert.Equal(0, scanner.Calls);
+        Assert.True(form.HasPendingReservation);
+        form.ResetStagedReservedCpuSets();
+        Assert.False(form.HasPendingReservation);
+    }
+
+    private sealed class CountingScanner(HardwareSystemSnapshot snapshot) : IHardwareSystemScanner
+    {
+        public int Calls { get; private set; }
+        public HardwareSystemSnapshot Scan()
+        {
+            Calls++;
+            return snapshot;
+        }
+    }
 }

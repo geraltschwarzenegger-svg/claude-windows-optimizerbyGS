@@ -3,7 +3,7 @@ using Exovance.Windows;
 
 namespace Exovance.Recovery;
 
-public sealed class WindowsLiveStateStore : IStateStore
+public sealed class WindowsLiveStateStore(Func<CpuTopologySnapshot?>? inspectTopology = null) : IStateStore
 {
     private const string NetworkClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\";
 
@@ -67,8 +67,7 @@ public sealed class WindowsLiveStateStore : IStateStore
         if (target.OperationKind == OperationKind.KernelReservedCpuSets)
         {
             return value.Kind == StateValueKind.Binary &&
-                   value.BinaryValue is { Length: > 0 and <= 64 } bytes &&
-                   (bytes.Length % 8) == 0;
+                   value.BinaryValue is { Length: 8 };
         }
         if (target.OperationKind == OperationKind.NetworkRssValue)
         {
@@ -101,6 +100,11 @@ public sealed class WindowsLiveStateStore : IStateStore
         ArgumentNullException.ThrowIfNull(value);
         if (CheckTarget(target) is string error) throw new InvalidOperationException(error);
         if (!SupportsValue(target, value)) throw new InvalidOperationException("Unsupported value for this setting.");
+        if (target.OperationKind == OperationKind.KernelReservedCpuSets)
+        {
+            var validation = ReservedCpuSetsGuard.Validate(inspectTopology?.Invoke(), value);
+            if (!validation.IsValid) throw new InvalidOperationException(validation.ErrorMessage);
+        }
         WindowsRegistryStateStore.WriteHklmValue(target.KeyPath, target.ValueName, value);
     }
 }

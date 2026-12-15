@@ -251,7 +251,7 @@ public sealed class InterruptTracePercentilesTests
         var res = acc.Finish(DateTimeOffset.UtcNow, lost: 14, new double?[10], Make8C16T(), realTimeBuffersLost: 3);
         Assert.Equal(14, res.Lost);
         Assert.Equal(3, res.RealTimeBuffersLost);
-        Assert.Equal(17, res.TotalLost);
+        Assert.True(res.HasLoss);
 
         string report = res.Report();
         Assert.Contains("Lost: 14 (RT buffers lost: 3)", report);
@@ -324,5 +324,35 @@ public sealed class InterruptTracePercentilesTests
         Assert.Equal("drvB.sys", res2.Rows[0].Module);
         Assert.Equal(0, res2.OverallDpc!.Count);
         Assert.Equal(1, res2.OverallIsr!.Count);
+    }
+
+    [Fact]
+    public void EtwProperties_SeparateEventsFromRealtimeAndFileBuffers()
+    {
+        var data = new byte[120];
+        BitConverter.GetBytes(12U).CopyTo(data, 88);
+        BitConverter.GetBytes(700U).CopyTo(data, 92);
+        BitConverter.GetBytes(5U).CopyTo(data, 96);
+        BitConverter.GetBytes(3U).CopyTo(data, 100);
+        Assert.Equal((12, 3), InterruptTrace.ReadLossCounters(data));
+        Assert.Throws<ArgumentException>(() => InterruptTrace.ReadLossCounters(new byte[100]));
+        var trace = new InterruptAccumulator(1).Finish(DateTimeOffset.UtcNow, 0, [0], realTimeBuffersLost: 1);
+        Assert.True(trace.HasLoss);
+        Assert.Contains("Incomplete trace", trace.Report());
+    }
+
+    [Fact]
+    public void SubBucketResolution_IsDisclosedForSmallDurationsAndRareDrivers()
+    {
+        var acc = new InterruptAccumulator(1);
+        for (int i = 0; i < 3000; i++)
+            acc.Add("test.sys", true, i == 0 ? 0.1 : i == 2999 ? 1.2 : 1.021, 2, 0);
+        acc.Add("rare.sys", true, 1, 0, 0);
+        var trace = acc.Finish(DateTimeOffset.UtcNow, 0, [0]);
+        Assert.True(trace.OverallDpc!.IsApproximate);
+        Assert.InRange(trace.OverallDpc.P99Us!.Value, 0.996, 1.046);
+        Assert.Contains("0.05 µs", trace.Report());
+        Assert.DoesNotContain("0.4%", trace.Report());
+        Assert.Contains("sample count < 1,000", trace.Report());
     }
 }

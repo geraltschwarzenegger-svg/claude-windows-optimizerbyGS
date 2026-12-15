@@ -8,16 +8,18 @@ namespace Exovance.Diagnostics.Cpu;
 
 public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
 {
-    public CpuTopologySnapshot Inspect()
+    public CpuTopologySnapshot Inspect() => InspectTopology(includeRatings: true);
+
+    public static CpuTopologySnapshot InspectTopology(bool includeRatings = false)
     {
         var (vendor, brand) = ReadCpuVendorAndBrand();
-        var cppcRatings = ReadSystemCppcEvents();
+        var cppcRatings = includeRatings ? ReadSystemCppcEvents() : null;
 
         var relAll = NativeCpuApi.QueryLogicalProcessorInfo(NativeCpuApi.RelationAll);
         var relNumaEx = NativeCpuApi.QueryLogicalProcessorInfo(NativeCpuApi.RelationNumaNodeExtended);
         var cpuSetBytes = NativeCpuApi.QuerySystemCpuSetInformation(includeCurrentProcess: true);
 
-        var descriptors = ParseNativeTopology(relAll, relNumaEx, cpuSetBytes, out string source);
+        var descriptors = ParseNativeTopology(relAll, relNumaEx, cpuSetBytes, out string source, out bool verified);
         if (descriptors.Count == 0)
         {
             // Safe fallback if native APIs fail in restricted sandbox (partition >64 across groups)
@@ -29,15 +31,21 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
             source = "Environment.ProcessorCount fallback";
         }
 
-        return CpuTopologyBuilder.Build(vendor, brand, descriptors, cppcRatings, source);
+        return CpuTopologyBuilder.Build(vendor, brand, descriptors, cppcRatings, source) with
+        {
+            CpuSetTopologyVerified = verified && RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
+                OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
+                NativeCpuApi.ActiveProcessorCount() == descriptors.Count
+        };
     }
 
     private static List<RawLogicalCpuDescriptor> ParseNativeTopology(
         byte[]? relationAllBuffer,
         byte[]? numaExBuffer,
         byte[]? cpuSetBuffer,
-        out string source)
+        out string source, out bool verified)
     {
+        verified = false;
         var coresByCpu = new Dictionary<(int Group, int Index), (int PhysCoreId, byte EffClass)>();
         var l3ByCpu = new Dictionary<(int Group, int Index), (int DomainId, long CacheBytes)>();
         var numaByCpu = new Dictionary<(int Group, int Index), int>();
@@ -180,7 +188,7 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
             {
                 int size = BitConverter.ToInt32(cpuSetBuffer, offset);
                 int type = BitConverter.ToInt32(cpuSetBuffer, offset + 4);
-                if (size <= 0 || offset + size > cpuSetBuffer.Length)
+                if (size < 8 || size > cpuSetBuffer.Length - offset || (type == 0 && size < 32))
                 {
                     break;
                 }
@@ -241,11 +249,18 @@ public sealed class WindowsCpuTopologyProvider : ICpuTopologyProvider
 
                 offset += size;
             }
+
+            var keys = result.Select(c => (c.Group, c.IndexInGroup)).ToHashSet();
+            bool complete = offset == cpuSetBuffer.Length && keys.Count == result.Count &&
+                result.Select(c => c.CpuSetId).Distinct().Count() == result.Count;
+            verified = complete && keys.SetEquals(coresByCpu.Keys);
+            // Never replace a complete RelationAll list with a partial CPU set buffer.
+            if (!complete || (!verified && coresByCpu.Count > 0)) result.Clear();
         }
 
         if (result.Count > 0)
         {
-            source = "GetSystemCpuSetInformation + GetLogicalProcessorInformationEx";
+            source = verified ? "GetSystemCpuSetInformation + GetLogicalProcessorInformationEx" : "GetSystemCpuSetInformation";
             return result;
         }
 
