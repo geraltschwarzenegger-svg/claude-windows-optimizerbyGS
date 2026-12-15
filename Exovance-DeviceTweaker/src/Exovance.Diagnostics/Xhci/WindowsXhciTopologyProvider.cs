@@ -222,7 +222,7 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
                 byte currentConfigVal = v1Buf[22];
                 bool isHub = v1Buf[24] != 0;
 
-                var operating = v1Buf[23] switch
+                var operating = connStatus != UsbConnectionStatus.DeviceConnected ? UsbNegotiatedSpeed.Unknown : v1Buf[23] switch
                 {
                     0 => UsbNegotiatedSpeed.LowSpeed,
                     1 => UsbNegotiatedSpeed.FullSpeed12Mbps,

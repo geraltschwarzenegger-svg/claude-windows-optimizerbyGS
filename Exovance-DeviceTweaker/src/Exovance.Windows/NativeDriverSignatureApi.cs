@@ -25,7 +25,7 @@ public static partial class NativeDriverSignatureApi
     private const uint WtdChoiceCatalog = 2;
     private const uint WtdStateActionVerify = 1;
     private const uint WtdStateActionClose = 2;
-    private const uint WtdCacheOnlyUrlRetrieval = 0x00000004;
+    private const uint WtdCacheOnlyUrlRetrieval = 0x00001000;
     private const uint WtdDisableMd2AndMd4 = 0x00002000;
     private const int TrustENoSignature = unchecked((int)0x800B0100);
 
@@ -154,7 +154,7 @@ public static partial class NativeDriverSignatureApi
 
             if (embeddedStatus == TrustENoSignature)
             {
-                return new DriverSignatureVerification(DriverSignatureStatus.NotSigned, null, "WinVerifyTrust (No embedded or catalog signature)", embeddedStatus);
+                return new DriverSignatureVerification(DriverSignatureStatus.Unavailable, null, "WinVerifyTrust (no embedded signature, catalog verification inconclusive)", embeddedStatus);
             }
 
             return new DriverSignatureVerification(DriverSignatureStatus.InvalidOrUntrusted, TryReadCertificateSigner(sysFilePath), $"WinVerifyTrust (0x{embeddedStatus:X8})", embeddedStatus);

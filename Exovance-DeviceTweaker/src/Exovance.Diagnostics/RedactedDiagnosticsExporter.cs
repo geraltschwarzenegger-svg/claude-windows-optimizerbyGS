@@ -201,13 +201,13 @@ public static partial class RedactedDiagnosticsExporter
                 sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS capabilities: {caps.Evidence}");
             }
             sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS registry: {FormatRss(n.RegistryRss)}");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS live: {FormatRss(n.LiveCimRss, n.LiveRssDiagnostic)}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS {(n.LiveCimRss is { CimSource: not 2 } ? "CIM (unconfirmed)" : "live")}: {FormatRss(n.LiveCimRss, n.LiveRssDiagnostic)}");
             if (n.LiveRssDiagnostic is { Reason: not null } diag && n.LiveCimRss is not null)
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"  RSS live note: {diag.Reason}");
             }
             // Never infer RSS queues from MSI-X vector count!
-            if (n.RegistryRss.NumQueues.HasValue && n.LiveCimRss?.NumQueues is null)
+            if (n.RegistryRss.NumQueues.HasValue && n.LiveCimRss is not { CimSource: 2, NumQueues: > 0 })
             {
                 sb.AppendLine("  Note: Live active RSS queue count is unconfirmed; MSI-X IRQ count does not confirm active RSS queues.");
             }

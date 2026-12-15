@@ -539,7 +539,7 @@ public sealed partial class MainForm : Form
         }
         var cpu = _snapshot?.Cpu;
         string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
-        string details = cpu is null ? "Device Tweaker 0.0.3" :
+        string details = cpu is null ? "Device Tweaker 0.0.4" :
             $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
             $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
         int w = Math.Max(1, right - cpuX);

@@ -228,11 +228,11 @@ public sealed class DeviceCardControl : Panel
         _rssPanel = new DoubleBufferedPanel();
         _rssPanel.Paint += PaintRssPanel;
 
-        _cmbRssMode = new ExovanceDropdown(_theme) { Enabled = rss.Enabled.HasValue || nic.LiveCimRss?.Enabled.HasValue == true };
+        _cmbRssMode = new ExovanceDropdown(_theme) { Enabled = rss.Enabled.HasValue || nic.LiveCimRss is { CimSource: 2, Enabled: not null } };
         _cmbRssMode.SetItems(["Keep Current (Safe)", "Custom RSS Bounds", "Disable RSS (*RSS=0)"], 0);
 
         _cmbRssProfile = new ExovanceDropdown(_theme);
-        var observedProfile = rss.Profile ?? nic.LiveCimRss?.Profile;
+        var observedProfile = rss.Profile ?? (nic.LiveCimRss?.CimSource == 2 ? nic.LiveCimRss.Profile : null);
         _initialRssIndex = Array.FindIndex(RssProfileOptions, p => p.Value == observedProfile);
         var labels = RssProfileOptions.Select(p => (object)p.Label).ToList();
         if (_initialRssIndex < 0)
@@ -253,20 +253,13 @@ public sealed class DeviceCardControl : Panel
         _cmbRssMax.SetItems(cpuOptions, maxDefault);
 
         var caps = nic.RssCapabilities;
-        _rssQueueValues = caps?.SupportedQueueValues is { Count: > 0 } supportedQueues
-            ? supportedQueues.ToArray()
-            : Enumerable.Range(
-                Math.Max(1, caps?.MinQueues ?? 1),
-                Math.Max(1, Math.Clamp(caps?.MaxQueues ?? group0CpuCount, 1, 16) - Math.Max(1, caps?.MinQueues ?? 1) + 1)).ToArray();
-
-        if (rss.NumQueues is int curQ && curQ > 0 && !_rssQueueValues.Contains(curQ))
-        {
-            _rssQueueValues = _rssQueueValues.Append(curQ).OrderBy(x => x).ToArray();
-        }
-
+        // A queue count is independent of CPU count and MSI-X vector count.
+        _rssQueueValues = caps is null ? [] : Enumerable.Range(1, 2048)
+            .Where(caps.IsQueueCountAllowed).ToArray();
         var queueOptions = _rssQueueValues.Select(i => (object)i.ToString(CultureInfo.InvariantCulture)).ToList();
-        int initialQIdx = rss.NumQueues.HasValue ? Array.IndexOf(_rssQueueValues, rss.NumQueues.Value) : -1;
-        if (initialQIdx < 0) initialQIdx = Math.Clamp(Array.IndexOf(_rssQueueValues, 2), 0, Math.Max(0, queueOptions.Count - 1));
+        int initialQIdx = queueOptions.Count;
+        queueOptions.Add(rss.NumQueues?.ToString(CultureInfo.InvariantCulture) is string q
+            ? $"{q} (=)" : "—");
         _cmbRssQueues = new ExovanceDropdown(_theme);
         _cmbRssQueues.SetItems(queueOptions, initialQIdx);
 
@@ -343,8 +336,8 @@ public sealed class DeviceCardControl : Panel
         custom = custom && _cmbRssProfile.SelectedIndex is >= 0 and < 5;
         _cmbRssBase!.Enabled = custom;
         _cmbRssMax!.Enabled = custom;
-        _cmbRssQueues!.Enabled = custom;
-        _cmbRssMaxProcs!.Enabled = custom;
+        _cmbRssQueues!.Enabled = custom && _rssQueueValues.Length > 0;
+        _cmbRssMaxProcs!.Enabled = custom && _device.NetworkDetails?.RssCapabilities?.SupportsMaxProcessors == true;
     }
 
     public ManualRssEdit? GetPendingRssEdit()
@@ -363,15 +356,15 @@ public sealed class DeviceCardControl : Panel
         }
 
         int profIdx = _cmbRssProfile!.SelectedIndex;
-        int qIdx = Math.Clamp(_cmbRssQueues!.SelectedIndex, 0, Math.Max(0, _rssQueueValues.Length - 1));
-        int? selectedQueues = _rssQueueValues.Length > 0 ? _rssQueueValues[qIdx] : Math.Max(1, _cmbRssQueues.SelectedIndex + 1);
+        int qIdx = _cmbRssQueues!.SelectedIndex;
+        int? selectedQueues = qIdx >= 0 && qIdx < _rssQueueValues.Length ? _rssQueueValues[qIdx] : null;
         return new ManualRssEdit(
             mode,
             profIdx >= 0 && profIdx < RssProfileOptions.Length ? RssProfileOptions[profIdx].Value : null,
             Math.Max(0, _cmbRssBase!.SelectedIndex),
             Math.Max(0, _cmbRssMax!.SelectedIndex),
             selectedQueues,
-            Math.Max(1, _cmbRssMaxProcs!.SelectedIndex + 1));
+            _cmbRssMaxProcs!.Enabled ? Math.Max(1, _cmbRssMaxProcs.SelectedIndex + 1) : null);
     }
 
     public ManualDeviceEdit GetPendingEdit()

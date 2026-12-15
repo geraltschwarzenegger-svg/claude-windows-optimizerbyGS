@@ -20,7 +20,8 @@ public sealed class RssCoreMapAndLiveXhciTests
             NetworkDriverModel.NetAdapterCx, "PE netadaptercx.sys", IsVirtual: false, null, IsModdedDriverLikely: true,
             new RssState(true, 3, 0, 15, 4, 4), null, true, ["Hybrid profile mismatch"], PowerSavingSupportState.Unsupported,
             MsiCapability.MsiX, true, null, 4, true, 0, 0x10UL, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal,
-            ClassRegistryPath: classKey);
+            ClassRegistryPath: classKey,
+            RssCapabilities: new([1, 2, 4], 1, 4, [3, 4], true, true, true, true, true, "Synthetic driver"));
 
         var dev = new PciDeviceSnapshot(
             nic.InstanceId, nic.FriendlyName, DeviceCategory.Network, GpuClass.Unknown, 0x10EC, 0x8168,

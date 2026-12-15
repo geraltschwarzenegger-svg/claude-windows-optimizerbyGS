@@ -98,12 +98,10 @@ public sealed record RssCapabilities(
 {
     public bool IsQueueCountAllowed(int queues)
     {
-        if (queues <= 0) return false;
+        if (!SupportsQueueCount || queues is <= 0 or > 2048) return false;
         if (SupportedQueueValues is { Count: > 0 })
             return SupportedQueueValues.Contains(queues);
-        if (MinQueues.HasValue && queues < MinQueues.Value) return false;
-        if (MaxQueues.HasValue && queues > MaxQueues.Value) return false;
-        return true;
+        return MaxQueues is > 0 && queues >= (MinQueues ?? 1) && queues <= MaxQueues.Value;
     }
 
     public bool IsProfileAllowed(int profile)

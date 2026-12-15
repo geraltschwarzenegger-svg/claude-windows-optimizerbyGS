@@ -175,6 +175,30 @@ public sealed class Version004Tests
         Assert.Contains(det3, d => d.Contains("IndirectionTable", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void RssNeverUsesForeignOrAmbiguousRows()
+    {
+        const string id = "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}";
+        var row = new RawCimRssRecord(id, "Ethernet", "Realtek", 2, true, 4, 2, 0, 4, 0, 2, 2, 4, 128, null);
+        var query = new CimRssQueryResult([row], null, null, DateTimeOffset.UtcNow, 1);
+        Assert.Null(NetworkDriverClassifier.MatchLiveCimRss(
+            "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}", "Ethernet", "Realtek", query).LiveState);
+        Assert.Null(NetworkDriverClassifier.MatchLiveCimRss(id, "Ethernet", "Realtek",
+            new CimRssQueryResult([row, row], null, null, DateTimeOffset.UtcNow, 1)).LiveState);
+        Assert.Null(NetworkDriverClassifier.MatchLiveCimRss(null, null, "Realtek", query).LiveState);
+        Assert.Equal(2, NetworkDriverClassifier.MatchLiveCimRss(id, "Renamed", "Realtek", query).LiveState!.NumQueues);
+    }
+
+    [Fact]
+    public void UsbNotificationFilterRegistersOnWindows()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var watcher = new NativeUsbHotplugWatcher(() => { });
+        Assert.True(watcher.IsActive);
+        watcher.Dispose();
+        Assert.False(watcher.IsActive);
+    }
+
     // T05: Balanced+bounds rejected; queues {1,2,4} exclude 3; unconfirmed field emits 0 writes; KeepCurrent = 0 writes.
     [Fact]
     public void T05_RssValidationEnforcesBalancedRuleDiscreteQueuesAndUnconfirmedFields()
@@ -196,6 +220,19 @@ public sealed class Version004Tests
             nic.InstanceId, nic.FriendlyName, DeviceCategory.Network, GpuClass.Unknown, 0x10EC, 0x8168,
             new(0, 3, 0, 0), MsiCapability.MsiX, true, null, 4, true, [1, 2, 3, 4], 0, null,
             IrqPolicy.MachineDefault, IrqPriority.Normal, PowerSavingSupportState.Disabled, NetworkDetails: nic);
+
+        foreach (var unavailable in new NetworkAdapterSnapshot[] {
+            nic with { RssCapabilities = null },
+            nic with { RssCapabilities = caps with { SupportsMaxProc = false } },
+            nic with { RegistryRss = nic.RegistryRss with { BaseProcessorGroup = 1 } },
+            nic with { RssCapabilities = caps with { SupportedQueueValues = null, MaxQueues = null } }
+        })
+        {
+            var (operations, failures, _) = RssPlanBuilder.BuildRssIntents(dev with { NetworkDetails = unavailable },
+                new ManualRssEdit(RssEditMode.EnabledCustom, 4, 2, 6, 2, 2), 16, false);
+            Assert.Empty(operations);
+            Assert.NotEmpty(failures);
+        }
 
         // Balanced (6) with bounds -> rejected
         var (_, errBal, _) = RssPlanBuilder.BuildRssIntents(dev, new ManualRssEdit(RssEditMode.EnabledCustom, 6, 2, 6, 2, 2), 16, false);

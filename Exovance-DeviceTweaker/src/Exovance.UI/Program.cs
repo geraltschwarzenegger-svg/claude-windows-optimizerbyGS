@@ -3,7 +3,7 @@ using Exovance.Diagnostics;
 namespace Exovance.UI;
 
 /// <summary>
-/// Entry point for Exovance Device Tweaker 0.0.3 (.NET 10 x64 WinForms native application).
+/// Entry point for Exovance Device Tweaker 0.0.4 (.NET 10 x64 WinForms native application).
 /// </summary>
 internal static class Program
 {

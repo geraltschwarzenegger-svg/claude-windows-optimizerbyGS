@@ -132,7 +132,12 @@ public static class NetworkDriverClassifier
     public static string NormalizeGuid(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-        return raw.Trim().Trim('{', '}').ToUpperInvariant();
+        // Some providers prefix or suffix InstanceID with the store identifier.
+        int first = raw.IndexOf('{');
+        int last = raw.LastIndexOf('}');
+        if (first >= 0 && last > first) raw = raw[first..(last + 1)];
+        return Guid.TryParse(raw, out var guid) && guid != Guid.Empty
+            ? guid.ToString("D").ToUpperInvariant() : string.Empty;
     }
 
     /// <summary>
@@ -184,35 +189,19 @@ public static class NetworkDriverClassifier
             if (matched.Count > 0) matchMethod = "InterfaceGuid";
         }
 
-        // 2. Secondary identity: exact NetConnectionID (Name), only if unique per store
+        // Descriptions are not unique, even when CIM happened to return only one NIC.
+        // Never allow a name match to override contradictory interface GUIDs.
         if (matched.Count == 0 && !string.IsNullOrWhiteSpace(netConnectionName))
         {
             var byName = query.Records
                 .Where(r => string.Equals(r.Name?.Trim(), netConnectionName.Trim(), StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            // Reject ambiguous match if multiple distinct GUIDs share the same name
-            var distinctGuids = byName.Select(r => NormalizeGuid(r.InstanceIdGuid)).Where(g => g.Length > 0).Distinct().Count();
-            if (byName.Count > 0 && distinctGuids <= 1)
+            var known = byName.Select(r => NormalizeGuid(r.InstanceIdGuid))
+                .Where(g => g.Length > 0).Distinct().ToList();
+            if (known.Count == 0 || (normGuid.Length == 0 && known.Count == 1))
             {
                 matched = byName;
                 matchMethod = "NetConnectionName";
-            }
-        }
-
-        // 3. Tertiary fallback: InterfaceDescription ONLY if strictly unique across all CIM records (never collides two identical NICs!)
-        if (matched.Count == 0 && !string.IsNullOrWhiteSpace(friendlyName))
-        {
-            var byDesc = query.Records
-                .Where(r => string.Equals(r.InterfaceDescription?.Trim(), friendlyName.Trim(), StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            var distinctAdapters = byDesc
-                .Select(r => NormalizeGuid(r.InstanceIdGuid) is { Length: > 0 } g ? g : (r.Name ?? string.Empty))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count();
-            if (byDesc.Count > 0 && distinctAdapters == 1)
-            {
-                matched = byDesc;
-                matchMethod = "UniqueDescription";
             }
         }
 
@@ -231,6 +220,13 @@ public static class NetworkDriverClassifier
         var chosen = matched
             .OrderBy(r => r.Source switch { 2 => 0, 3 => 1, null => 2, _ => 3 })
             .First();
+
+        if (matched.Count(r => r.Source == chosen.Source) != 1)
+        {
+            return (null, new LiveRssDiagnostic(LiveRssDiagnosticCode.AdapterNotMatched,
+                "MSFT_NetAdapterRssSettingData", chosen.Source, "Ambiguous RSS records for this interface.",
+                query.QueriedAtUtc, query.ElapsedMs));
+        }
 
         var activeIndirCpus = chosen.IndirectionProcessors?
             .Select(s => s.Split(':'))
@@ -273,7 +269,9 @@ public static class NetworkDriverClassifier
 
         LiveRssDiagnosticCode code = chosen.Source switch
         {
-            2 => state.NumQueues.HasValue || state.Enabled == false
+            2 => state.Enabled == false || (state.Enabled == true && state.NumQueues.HasValue &&
+                state.Profile.HasValue && state.BaseProcessor.HasValue && state.MaxProcessor.HasValue &&
+                state.MaxProcessors.HasValue && state.BaseProcessorGroup.HasValue && state.MaxProcessorGroup.HasValue)
                 ? LiveRssDiagnosticCode.OkOperational
                 : LiveRssDiagnosticCode.PartialData,
             3 => LiveRssDiagnosticCode.OkSystemOrRegistryStore,
@@ -294,6 +292,8 @@ public static class NetworkDriverClassifier
             LiveRssDiagnosticCode.OkOperational => null,
             LiveRssDiagnosticCode.OkSystemOrRegistryStore =>
                 "CIM returned Source=3 (persistent/system store rather than Source=2 active operational store; link may be down or driver reports persistent state).",
+            LiveRssDiagnosticCode.OkUnspecifiedSource =>
+                "Unknown CIM source. Operational state not confirmed.",
             LiveRssDiagnosticCode.MissingSource =>
                 "CIM returned RSS fields without a Source value; treat as unconfirmed operational state.",
             LiveRssDiagnosticCode.PartialData =>
@@ -484,7 +484,7 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
                 ? (null, new LiveRssDiagnostic(LiveRssDiagnosticCode.AdapterNotMatched, "Virtual adapter", null, "Virtual adapter (RSS not applicable).", cimQuery.QueriedAtUtc, cimQuery.ElapsedMs))
                 : NetworkDriverClassifier.MatchLiveCimRss(ifaceGuid, netConnName, friendlyName, cimQuery);
 
-            var (hasDrift, driftDetails) = NetworkDriverClassifier.DetectRssDrift(regRss, liveRss, _isHybridCpu);
+            var (hasDrift, driftDetails) = NetworkDriverClassifier.DetectRssDrift(regRss, liveRss?.CimSource == 2 ? liveRss : null, _isHybridCpu);
 
             var powerState = isVirtual ? PowerSavingSupportState.Unsupported : ReadPowerSavingState(instanceId);
 
@@ -652,7 +652,7 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
         {
             using var searcher = new ManagementObjectSearcher(
                 @"root\StandardCimv2",
-                "SELECT InstanceID, Name, InterfaceDescription, Source, Enabled, Profile, BaseProcessorNumber, BaseProcessorGroup, MaxProcessorNumber, MaxProcessorGroup, NumberOfReceiveQueues, MaxProcessors, NumberOfInterruptMessages, IndirectionTableEntryCount, IndirectionTable FROM MSFT_NetAdapterRssSettingData");
+                "SELECT * FROM MSFT_NetAdapterRssSettingData");
             searcher.Options.Timeout = TimeSpan.FromSeconds(5);
             using var results = searcher.Get();
 
@@ -660,22 +660,31 @@ public sealed class WindowsNetworkDriverInspector : INetworkDriverInspector
             {
                 using (obj)
                 {
-                    var indirList = ExtractIndirectionProcessors(obj["IndirectionTable"]);
+                    // WMI property sets vary by OS build and network provider.
+                    // Reading a missing indexer can throw and invalidate every other adapter.
+                    var fields = obj.Properties.Cast<PropertyData>()
+                        .ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+                    object? Field(string key)
+                    {
+                        try { return fields.GetValueOrDefault(key)?.Value; }
+                        catch (Exception ex) when (ex is ManagementException or COMException) { return null; }
+                    }
+                    var indirList = ExtractIndirectionProcessors(Field("IndirectionTable"));
                     records.Add(new RawCimRssRecord(
-                        InstanceIdGuid: obj["InstanceID"]?.ToString(),
-                        Name: obj["Name"]?.ToString(),
-                        InterfaceDescription: obj["InterfaceDescription"]?.ToString(),
-                        Source: TryToInt(obj["Source"]),
-                        Enabled: obj["Enabled"] is bool b ? b : null,
-                        Profile: TryToInt(obj["Profile"]),
-                        BaseProcessorNumber: TryToInt(obj["BaseProcessorNumber"]),
-                        BaseProcessorGroup: TryToInt(obj["BaseProcessorGroup"]),
-                        MaxProcessorNumber: TryToInt(obj["MaxProcessorNumber"]),
-                        MaxProcessorGroup: TryToInt(obj["MaxProcessorGroup"]),
-                        NumberOfReceiveQueues: TryToInt(obj["NumberOfReceiveQueues"]),
-                        MaxProcessors: TryToInt(obj["MaxProcessors"]),
-                        NumberOfInterruptMessages: TryToInt(obj["NumberOfInterruptMessages"]),
-                        IndirectionTableEntryCount: TryToInt(obj["IndirectionTableEntryCount"]),
+                        InstanceIdGuid: Field("InterfaceGuid")?.ToString() ?? Field("InstanceID")?.ToString(),
+                        Name: Field("Name")?.ToString(),
+                        InterfaceDescription: Field("InterfaceDescription")?.ToString(),
+                        Source: TryToInt(Field("Source")),
+                        Enabled: Field("Enabled") is bool b ? b : null,
+                        Profile: TryToInt(Field("Profile")),
+                        BaseProcessorNumber: TryToInt(Field("BaseProcessorNumber")),
+                        BaseProcessorGroup: TryToInt(Field("BaseProcessorGroup")),
+                        MaxProcessorNumber: TryToInt(Field("MaxProcessorNumber")),
+                        MaxProcessorGroup: TryToInt(Field("MaxProcessorGroup")),
+                        NumberOfReceiveQueues: TryToInt(Field("NumberOfReceiveQueues")),
+                        MaxProcessors: TryToInt(Field("MaxProcessors")),
+                        NumberOfInterruptMessages: TryToInt(Field("NumberOfInterruptMessages")),
+                        IndirectionTableEntryCount: TryToInt(Field("IndirectionTableEntryCount")),
                         IndirectionProcessors: indirList));
                 }
             }

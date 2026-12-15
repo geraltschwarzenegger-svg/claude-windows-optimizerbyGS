@@ -60,7 +60,7 @@ public static class RssPlanBuilder
             return (intents, errors, warnings);
         }
 
-        if (nic.RegistryRss.Enabled is null && nic.LiveCimRss?.Enabled is null)
+        if (nic.RegistryRss.Enabled is null && nic.LiveCimRss is not { CimSource: 2, Enabled: not null })
         {
             errors.Add($"{device.FriendlyName}: Driver does not expose RSS state. Keep current settings.");
             return (intents, errors, warnings);
@@ -91,6 +91,17 @@ public static class RssPlanBuilder
             return (intents, errors, warnings);
         }
         var caps = nic.RssCapabilities;
+        if (caps is not { SupportsProfile: true, SupportsBaseProc: true, SupportsMaxProc: true })
+        {
+            errors.Add($"{device.FriendlyName}: Driver support for the RSS profile and both CPU bounds could not be confirmed. Keep current settings.");
+            return (intents, errors, warnings);
+        }
+        if (nic.RegistryRss is { BaseProcessorGroup: > 0 } or { MaxProcessorGroup: > 0 } ||
+            nic.LiveCimRss is { BaseProcessorGroup: > 0 } or { MaxProcessorGroup: > 0 })
+        {
+            errors.Add($"{device.FriendlyName}: Custom RSS editing is limited to processor group 0.");
+            return (intents, errors, warnings);
+        }
         var validation = SafetyValidators.ValidateRssConfiguration(
             baseProc,
             maxProc,
@@ -120,7 +131,7 @@ public static class RssPlanBuilder
             StateValue.Text("1"),
             reason));
 
-        if (edit.Profile.HasValue && (caps is null || caps.SupportsProfile))
+        if (edit.Profile.HasValue && caps.SupportsProfile)
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*RSSProfile", OperationKind.NetworkRssValue),
@@ -128,7 +139,7 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        if (caps is null || caps.SupportsBaseProc)
+        if (caps.SupportsBaseProc)
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*RssBaseProcNumber", OperationKind.NetworkRssValue),
@@ -136,7 +147,7 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        if (caps is null || caps.SupportsMaxProc)
+        if (caps.SupportsMaxProc)
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*RssMaxProcNumber", OperationKind.NetworkRssValue),
@@ -144,7 +155,7 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        if (edit.NumQueues.HasValue && (caps is null || caps.SupportsQueueCount))
+        if (edit.NumQueues.HasValue && caps.SupportsQueueCount)
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*NumRssQueues", OperationKind.NetworkRssValue),
@@ -152,7 +163,7 @@ public static class RssPlanBuilder
                 reason));
         }
 
-        if (edit.MaxProcessors.HasValue && (caps is null || caps.SupportsMaxProcessors))
+        if (edit.MaxProcessors.HasValue && caps.SupportsMaxProcessors)
         {
             intents.Add(new PlanIntent(
                 new SettingTarget(device.InstanceId, classKey, "*MaxRssProcessors", OperationKind.NetworkRssValue),

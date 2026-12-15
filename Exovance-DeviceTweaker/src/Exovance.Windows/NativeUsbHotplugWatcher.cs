@@ -13,7 +13,9 @@ public sealed class NativeUsbHotplugWatcher : IDisposable
     private const int CmNotifyActionDeviceInterfaceArrival = 0;
     private const int CmNotifyActionDeviceInterfaceRemoval = 1;
 
-    [StructLayout(LayoutKind.Sequential)]
+    // cfgmgr32.h: 4 DWORDs and a union whose largest member is WCHAR InstanceId[200].
+    // Windows validates the full CM_NOTIFY_FILTER size, including for interface filters.
+    [StructLayout(LayoutKind.Sequential, Size = 16 + 200 * 2)]
     private struct CmNotifyFilterDeviceInterface
     {
         public uint cbSize;

@@ -383,7 +383,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             }
 
             var rss = nic.NetworkDetails?.LiveCimRss;
-            if (rss?.Enabled == true && rss.BaseProcessor is int first && rss.MaxProcessor is int last && first <= last)
+            if (rss is { Enabled: true, CimSource: 2, BaseProcessorGroup: 0, MaxProcessorGroup: 0 } && rss.BaseProcessor is int first && rss.MaxProcessor is int last && first <= last)
             {
                 bool inside = assigned[0] >= first && assigned[0] <= last;
                 reason += $" Live RSS CPU {first}–{last}: IRQ {(inside ? "inside" : "outside")} range. Independent settings, RSS unchanged.";
