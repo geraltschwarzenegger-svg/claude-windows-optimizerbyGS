@@ -1,0 +1,75 @@
+name: Build Device Tweaker 0.0.4 for Windows
+on:
+  push:
+    branches: [release/device-tweaker-004-590fbb0]
+    paths: [.github/workflows/device-tweaker-004.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 590fbb01326dbca133c259830c4c857077975617
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.405
+      - name: Run Device Tweaker tests
+        env:
+          EXOVANCE_TEST_ETW: "1"
+        working-directory: Exovance-DeviceTweaker/src
+        shell: pwsh
+        run: |
+          dotnet test Exovance.sln -c Release --logger "trx;LogFileName=tests.trx" --results-directory "$env:RUNNER_TEMP/results"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          [xml]$result = Get-Content -Raw "$env:RUNNER_TEMP/results/tests.trx"
+          $counts = $result.TestRun.ResultSummary.Counters
+          if ([int]$counts.passed -lt 186 -or $counts.passed -ne $counts.total) { throw "Incomplete tests" }
+          $etw = $result.TestRun.Results.UnitTestResult | Where-Object { $_.testName -like '*WindowsCapture_OptInSessionCollectsEventsAndStops' }
+          if ($etw.outcome -ne 'Passed' -or ([timespan]$etw.duration).TotalSeconds -lt 9) { throw "No live ETW capture" }
+          "Passed $($counts.passed) tests including ETW $($etw.duration)" >> $env:GITHUB_STEP_SUMMARY
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-test-results
+          path: ${{ runner.temp }}/results/tests.trx
+          retention-days: 3
+      - name: Publish standalone x64 executable
+        run: dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o dist
+      - name: Verify version and run read-only diagnostics
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist/Exovance-DeviceTweaker.exe
+          if ($exe.VersionInfo.FileVersion -ne '0.0.4.0') { throw 'Wrong file version' }
+          $process = Start-Process $exe.FullName -ArgumentList '--diagnose-readonly','--out','report.txt' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or !(Select-String -Quiet -SimpleMatch '0.0.4 DIAGNOSTIC' report.txt)) { throw 'Read-only diagnostics failed' }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Exovance-DeviceTweaker.exe" | Set-Content dist/Exovance-DeviceTweaker.exe.sha256 -Encoding ascii
+          Write-Host "SHA256 $hash"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: devicetweaker
+          path: dist/Exovance-DeviceTweaker.exe*
+          retention-days: 1
+  upload:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: devicetweaker
+      - name: Upload to existing draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          sha256sum -c Exovance-DeviceTweaker.exe.sha256
+          test "$(gh api repos/$GH_REPO/releases/483353112 --jq '[.draft,.tag_name,.target_commitish]|join(" ")')" = 'true exovance-devicetweaker-v0.0.4 590fbb01326dbca133c259830c4c857077975617'
+          gh release upload exovance-devicetweaker-v0.0.4 Exovance-DeviceTweaker.exe Exovance-DeviceTweaker.exe.sha256
