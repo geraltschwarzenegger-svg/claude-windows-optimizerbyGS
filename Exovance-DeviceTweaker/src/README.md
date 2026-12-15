@@ -1,4 +1,4 @@
-# Exovance Device Tweaker 0.0.1 (.NET 10 x64)
+# Exovance Device Tweaker 0.0.2 (.NET 10 x64)
 
 Исходники автономного приложения для Windows. [Описание, снимки экрана и журнал изменений](../README.md).
 
@@ -21,6 +21,8 @@ dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj `
   -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false
 ```
 
+В Windows с правами администратора переменная среды `EXOVANCE_TEST_ETW=1` включает дополнительный тест сбора реальных событий ISR/DPC на 10 секунд. По умолчанию проверяется обработка синтетических событий без запуска трассировки. Для ETW используется [Microsoft TraceEvent](https://github.com/microsoft/perfview) под лицензией MIT.
+
 ## Готовый EXE (GitHub Release)
 
-Скачать [Exovance-DeviceTweaker.exe (v0.0.1)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.1/Exovance-DeviceTweaker.exe)
+Скачать [Exovance-DeviceTweaker.exe (v0.0.2)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.2/Exovance-DeviceTweaker.exe)
