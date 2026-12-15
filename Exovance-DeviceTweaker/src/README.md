@@ -1,4 +1,4 @@
-# Exovance Device Tweaker 0.0.2 (.NET 10 x64)
+# Exovance Device Tweaker 0.0.3 (.NET 10 x64)
 
 Исходники автономного приложения для Windows. [Описание, снимки экрана и журнал изменений](../README.md).
 
@@ -25,4 +25,6 @@ dotnet publish Exovance-DeviceTweaker/src/Exovance.UI/Exovance.UI.csproj `
 
 ## Готовый EXE (GitHub Release)
 
-Скачать [Exovance-DeviceTweaker.exe (v0.0.2)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.2/Exovance-DeviceTweaker.exe)
+Скачать [Exovance-DeviceTweaker.exe (v0.0.3)](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/download/exovance-devicetweaker-v0.0.3/Exovance-DeviceTweaker.exe)
+
+В 0.0.3 проверка ReservedCpuSets находится в `Exovance.Core/ReservedCpuSetsModels.cs`. Источники топологии Windows сверяются в `WindowsCpuTopologyProvider`. При выполнении тестов реальные изменения реестра не требуются. Флаг `EXOVANCE_TEST_ETW=1` включает десятисекундную трассировку на Windows.
