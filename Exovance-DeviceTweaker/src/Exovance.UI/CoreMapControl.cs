@@ -200,7 +200,7 @@ public sealed class CoreMapControl : Control
             Color midColor;
             if (cell.Assignments.Count == 0)
             {
-                midText = cell.Cpu.IndexInGroup == 0 ? "OS Timers / DPC" : "Clean (Game Ready)";
+                midText = "No explicit affinity";
                 midColor = _theme.TextMuted;
             }
             else
@@ -224,6 +224,7 @@ public sealed class CoreMapControl : Control
                             ? "V-CACHE CCD"
                             : cell.IsLpELatencyWarning
                                 ? "LP-E LATENCY"
+                                : cell.CompactShared ? "COMPACT · SHARED"
                                 : cell.Cpu.CppcHighestPerformance is > 0
                                     ? $"CPPC {cell.Cpu.CppcHighestPerformance.Value}"
                                     : string.Empty;
@@ -240,15 +241,15 @@ public sealed class CoreMapControl : Control
         }
     }
 
-    private static string FormatShortDeviceTag(CoreMapDeviceAssignment a) => a.Category switch
+    private static string FormatShortDeviceTag(CoreMapDeviceAssignment a) => (a.Category switch
     {
         DeviceCategory.Gpu => "GPU",
-        DeviceCategory.UsbXhci => a.Priority == IrqPriority.High ? "xHCI ★" : "xHCI",
+        DeviceCategory.UsbXhci => "xHCI",
         DeviceCategory.Network => "NIC",
         DeviceCategory.Audio => "Audio",
-        DeviceCategory.Storage => "NVMe",
+        DeviceCategory.Storage => "Disk",
         _ => a.FriendlyName
-    };
+    }) + (a.Priority == IrqPriority.High ? " ★" : "");
 
     protected override void OnMouseMove(MouseEventArgs e)
     {

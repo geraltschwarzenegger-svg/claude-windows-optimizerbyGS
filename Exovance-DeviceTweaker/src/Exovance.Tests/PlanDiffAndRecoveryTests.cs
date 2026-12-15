@@ -75,9 +75,11 @@ public sealed class PlanDiffAndRecoveryTests
     }
 
     [Fact]
-    public void SafetyValidators_AllowsMsi32_AndBlocksDisablingMsiOnMsiOnlyHardware()
+    public void SafetyValidators_RejectsClassicMsi32_AndBlocksDisablingMsiOnMsiOnlyHardware()
     {
-        Assert.True(SafetyValidators.ValidateMsiRequest(true, 32, MsiCapability.Msi, 32, supportsIntx: true).IsValid);
+        Assert.True(SafetyValidators.ValidateMsiRequest(true, 16, MsiCapability.Msi, 32, true).IsValid);
+        Assert.True(SafetyValidators.ValidateMsiRequest(true, 32, MsiCapability.MsiX, 32, true).IsValid);
+        Assert.False(SafetyValidators.ValidateMsiRequest(true, 32, MsiCapability.Msi, 32, supportsIntx: true).IsValid);
         Assert.False(SafetyValidators.ValidateMsiRequest(true, 3, MsiCapability.Msi, 32, supportsIntx: true).IsValid);
         Assert.False(SafetyValidators.ValidateMsiRequest(false, null, MsiCapability.MsiX, 16, supportsIntx: false).IsValid);
         Assert.False(SafetyValidators.ValidatePciInstanceId(@"PCI\VEN_8086&DEV_06ED\..\BAD").IsValid);

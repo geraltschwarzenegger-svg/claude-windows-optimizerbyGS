@@ -116,4 +116,7 @@ public sealed record PciDeviceSnapshot(
     IrqPriority IrqPriority,
     PowerSavingSupportState PowerSavingState,
     XhciControllerSnapshot? XhciDetails = null,
-    NetworkAdapterSnapshot? NetworkDetails = null);
+    NetworkAdapterSnapshot? NetworkDetails = null,
+    string? IrqEvidence = null,
+    string? IrqSource = null,
+    int? IrqDescriptors = null);

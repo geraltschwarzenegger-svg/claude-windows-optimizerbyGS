@@ -161,10 +161,7 @@ public sealed class PlanDiffPreviewDialog : Form
 
             string summary = result.Status switch
             {
-                ApplyStatus.Succeeded =>
-                    $"Successfully applied and readback-verified {result.AppliedCount} change(s).\nNoOp skipped: {result.NoOpCount}." +
-                    (SavedBackupPath is not null ? $"\nBackup saved: {SavedBackupPath}" : string.Empty) +
-                    "\n\nReboot Windows for PCI IRQ / MSI registry changes to take full effect.",
+                ApplyStatus.Succeeded => string.Empty,
                 ApplyStatus.NoChangesNeeded => "System is already aligned with this plan (0 writes performed).",
                 ApplyStatus.StaleBaselineConflict =>
                     $"ABORTED BEFORE ANY WRITE (Stale Baseline).\n{result.FailureMessage}\nRefresh hardware state and review the updated diff.",
@@ -178,7 +175,7 @@ public sealed class PlanDiffPreviewDialog : Form
                 _ => $"APPLY ERROR: {result.Status}\n{result.FailureMessage}"
             };
 
-            MessageBox.Show(
+            if (result.Status != ApplyStatus.Succeeded) MessageBox.Show(
                 this,
                 summary,
                 "Exovance Transactional Apply",

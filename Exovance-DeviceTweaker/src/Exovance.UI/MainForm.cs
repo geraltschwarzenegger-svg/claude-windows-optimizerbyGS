@@ -11,7 +11,7 @@ using Exovance.Windows;
 
 namespace Exovance.UI;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private DpiTheme _theme;
     private ExovanceColorPalette _palette = ExovanceColorPalette.MidnightViolet;
@@ -141,6 +141,8 @@ public sealed class MainForm : Form
         _btnAutoPreview = new ExovanceButton(_theme, "AUTO OPTIMIZATION", ExovanceButtonVariant.PrimaryAccent);
         _btnAutoPreview.Click += (_, _) => ShowAutoPlanPreview();
 
+        _diagnostics = new ExovanceButton(_theme, "Diagnostics");
+        _diagnostics.Click += (_, _) => ShowDiagnostics();
         _btnAudit = new ExovanceButton(_theme, "AUDIT");
         _btnAudit.Click += (_, _) => ShowAuditSummary();
 
@@ -171,7 +173,7 @@ public sealed class MainForm : Form
         };
 
         _headerPanel.Controls.AddRange([
-            _profileSelector, _btnApplyPending, _btnAutoPreview, _btnAudit,
+            _profileSelector, _btnApplyPending, _btnAutoPreview, _btnAudit, _diagnostics,
             _btnBackup, _btnRestore, _btnReset, _btnExport, _btnRefresh, _btnTheme, _btnLang
         ]);
 
@@ -252,7 +254,7 @@ public sealed class MainForm : Form
         // Page 1: Interactive Core Map
         _coreMapToolbar = new Panel { Dock = DockStyle.Top };
         _coreMapModeSelector = new ExovanceDropdown(_theme);
-        _coreMapModeSelector.SetItems(["Live Current IRQ Layout", "Preview: Standard Auto Plan", "Preview: Compact Auto Plan"], 0);
+        _coreMapModeSelector.SetItems(["Live Current IRQ Layout", "Preview: Standard Auto Plan", "Preview: Compact Auto Plan", "Preview: Competitive · β"], 0);
         _coreMapModeSelector.SelectedIndexChanged += (_, _) => RenderCoreMap();
         _coreMapStatsLabel = new Label { AutoSize = true, UseMnemonic = false };
         _coreMapToolbar.Controls.AddRange([_coreMapModeSelector, _coreMapStatsLabel]);
@@ -324,7 +326,9 @@ public sealed class MainForm : Form
             pe.Graphics.Clear(_theme.BgSurface);
             pe.Graphics.DrawLine(_theme.PenBorder, 0, 0, _footerBar.Width, 0);
             var r = new Rectangle(_theme.Px(16), 0, Math.Max(40, _footerBar.Width - _theme.Px(32)), _footerBar.Height);
-            TextRenderer.DrawText(pe.Graphics, _footerText, _theme.FontSmall, r, _theme.TextSecondary,
+            string status = _history.Length > 0 && _snapshot is not null && !_refreshing && !_needsRefresh &&
+                !_deviceCards.Any(c => c.HasPendingChanges) ? _lastStatus + "     /     " : "";
+            TextRenderer.DrawText(pe.Graphics, status + _footerText, _theme.FontSmall, r, PendingRestart ? _theme.StatusWarn : _theme.TextSecondary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
 
@@ -366,6 +370,11 @@ public sealed class MainForm : Form
     private void ApplyLocalizedText()
     {
         Text = UiStrings.Get("AppTitle", _language);
+        _diagnostics.Text = L("Диагностика", "Diagnostics");
+        _hints.SetToolTip(_diagnostics, L("История, проверка после перезагрузки, сравнение TXT, замер ISR/DPC", "History, restart verification, TXT comparison and ISR/DPC capture"));
+        _hints.SetToolTip(_profileSelector, L("Standard разделяет устройства. Compact объединяет периферию. Competitive — эксперимент.", "Standard spreads devices. Compact groups I/O. Competitive is experimental."));
+        _hints.SetToolTip(_btnReset, L("Удаляет переопределения IRQ и лимиты MSI всех подходящих устройств. Сначала проверьте список.", "Removes IRQ overrides and MSI limits across eligible devices. Review first."));
+        _hints.SetToolTip(_btnApplyPending, L("Открыть список ручных правок", "Review manual edits"));
         _btnTheme.Text = L("Тема", "Theme");
         _btnLang.Text = L("EN", "RU");
         string[] labels = [L("Все", "All"), "GPU", "USB", L("Сеть", "Network"), L("Аудио", "Audio"), L("Диски", "Storage")];
@@ -401,7 +410,8 @@ public sealed class MainForm : Form
         int prevIdx = Math.Max(0, _profileSelector.SelectedIndex);
         _profileSelector.SetItems([
             UiStrings.Get("ProfileStandard", _language),
-            UiStrings.Get("ProfileCompact", _language)
+            UiStrings.Get("ProfileCompact", _language),
+            "Competitive · β"
         ], prevIdx);
 
         if (!_refreshing && !_needsRefresh) UpdateSummary();
@@ -435,7 +445,7 @@ public sealed class MainForm : Form
         }
         var cpu = _snapshot?.Cpu;
         string processor = cpu is null ? "Device Tweaker" : $"{cpu.BrandName}   {cpu.TotalPhysicalCores}C / {cpu.TotalLogicalCount}T";
-        string details = cpu is null ? "Device Tweaker 0.0.1" :
+        string details = cpu is null ? "Device Tweaker 0.0.2" :
             $"SMT {(cpu.HasSmt ? L("вкл.", "On") : L("выкл.", "Off"))}    ·    {(cpu.IsHybrid ? "Hybrid    ·    " : "")}" +
             $"{L("На CPU 0", "On CPU 0")}  {_liveCoreMap?.Core0DeviceCount}    ·    {L("Общие ядра", "Shared cores")}  {_liveCoreMap?.CollisionCoreCount}";
         int w = Math.Max(1, right - cpuX);
@@ -500,7 +510,7 @@ public sealed class MainForm : Form
             _profileSelector.UpdateTheme(_theme);
             _profileSelector.SetBounds(pad, y, P(158), btnH);
             x = _profileSelector.Right + gap;
-            foreach (var btn in new[] { _btnAutoPreview, _btnApplyPending, _btnAudit, _btnBackup, _btnRestore, _btnReset, _btnExport, _btnRefresh })
+            foreach (var btn in new[] { _btnAutoPreview, _btnApplyPending, _btnAudit, _diagnostics, _btnBackup, _btnRestore, _btnReset, _btnExport, _btnRefresh })
             {
                 btn.UpdateTheme(_theme);
                 string label = btn == _btnApplyPending ? UiStrings.Get("BtnApply", _language) + " (99)" : btn.Text;
@@ -697,7 +707,7 @@ public sealed class MainForm : Form
     private void SetEditingEnabled(bool enabled)
     {
         _devicesScrollHost.Enabled = enabled;
-        _btnAudit.Enabled = _btnExport.Enabled = _btnBackup.Enabled = _btnToggleRaw.Enabled = enabled;
+        _diagnostics.Enabled = _btnAudit.Enabled = _btnExport.Enabled = _btnBackup.Enabled = _btnToggleRaw.Enabled = enabled;
         UpdatePendingApplyButtonText();
     }
 
@@ -706,8 +716,9 @@ public sealed class MainForm : Form
         ArgumentNullException.ThrowIfNull(snap);
         if (_rawWorker is not null) StopRawInput();
         _snapshot = snap;
+        _lastStatus = LastStatus();
         _baselineUsb = snap.Usb;
-        _liveCoreMap = CoreMapAnalyzer.BuildFromLiveDevices(snap.Cpu, snap.Devices);
+        _liveCoreMap = CurrentLayout(snap);
 
         ApplyLocalizedText();
         RebuildDeviceCards(snap);
@@ -998,7 +1009,7 @@ public sealed class MainForm : Form
     private void ShowAutoPlanPreview()
     {
         if (_snapshot is null) return;
-        var profile = _profileSelector.SelectedIndex == 1 ? OptimizationProfile.Compact : OptimizationProfile.Standard;
+        var profile = SelectedProfile;
         var result = _planner.BuildPlan(
             Guid.NewGuid().ToString("N"),
             profile,
@@ -1032,6 +1043,8 @@ public sealed class MainForm : Form
             using var dlg = new PlanDiffPreviewDialog(plan, _stateStore, _elevated, topoSummary, warnings, _palette);
             dlg.ShowDialog(this);
             _needsRefresh = dlg.ApplyResult?.Status is ApplyStatus.Succeeded or ApplyStatus.RollbackPartialFailure;
+            if (dlg.ApplyResult is { Status: ApplyStatus.Succeeded } applied)
+                AfterApply(plan, applied, dlg.SavedBackupPath);
         }
         finally
         {
@@ -1043,7 +1056,7 @@ public sealed class MainForm : Form
     private void ShowAuditSummary()
     {
         if (_snapshot is null) return;
-        var profile = _profileSelector.SelectedIndex == 1 ? OptimizationProfile.Compact : OptimizationProfile.Standard;
+        var profile = SelectedProfile;
         var report = AutoAuditEngine.Generate(
             _planner,
             profile,
@@ -1111,6 +1124,7 @@ public sealed class MainForm : Form
             var plan = BackupSnapshotSerializer.BuildRestorePlan(doc, _stateStore);
             if (_snapshot is null || _snapshot.Cpu.IsMultiGroup || plan.Entries.Any(e => !_snapshot.CurrentRegistryStates.ContainsKey(e.Target.CanonicalId)))
                 throw new InvalidDataException("A backup target is absent from the current device scan.");
+            RestoreGuard.Check(plan, _snapshot.Devices, _snapshot.Cpu.Group0LogicalCount);
             OpenPlanDiffAndRefreshIfApplied(plan, $"Backup '{doc.Label}' ({doc.CapturedAtUtc:u})", Array.Empty<string>());
         }
         catch (Exception ex)
@@ -1245,18 +1259,24 @@ public sealed class MainForm : Form
             var cmp = _planner.BuildPlan("preview-cmp", OptimizationProfile.Compact, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates);
             mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, cmp);
         }
+        else if (_coreMapModeSelector.SelectedIndex == 3)
+        {
+            var beta = _planner.BuildPlan("preview-beta", OptimizationProfile.Competitive, _snapshot.Cpu, _snapshot.Devices, _snapshot.CurrentRegistryStates);
+            mapSnap = CoreMapAnalyzer.BuildFromPlannedDecisions(_snapshot.Cpu, beta);
+        }
         else
         {
-            mapSnap = CoreMapAnalyzer.BuildFromLiveDevices(_snapshot.Cpu, _snapshot.Devices);
+            mapSnap = CurrentLayout(_snapshot);
             _liveCoreMap = mapSnap;
         }
 
         _coreMapControl.Width = Math.Max(_theme.Px(600), _coreMapScrollHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - _theme.Px(6));
         _coreMapControl.BindSnapshot(mapSnap);
         _coreMapStatsLabel.Text =
-            $"Pinned Cores: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   " +
+            $"Pinned CPUs: {mapSnap.PinnedCoreCount}/{mapSnap.Cells.Count}   •   " +
             $"Core 0: {mapSnap.Core0DeviceCount}   •   " +
             $"Collisions: {mapSnap.CollisionCoreCount}   •   Issues: {mapSnap.Issues.Count}";
+        if (mapSnap.CompactSharedCount > 0) _coreMapStatsLabel.Text += $"   •   Compact: {mapSnap.CompactSharedCount}";
         _coreMapStatsLabel.ForeColor = mapSnap.Issues.Any(i => i.Severity == CoreMapIssueSeverity.Critical)
             ? _theme.StatusCritical
             : mapSnap.Issues.Count > 0 ? _theme.StatusWarn : _theme.StatusOk;
@@ -1276,7 +1296,7 @@ public sealed class MainForm : Form
         sb.AppendLine(CultureInfo.InvariantCulture, $"SMT Partner: {(c.SmtPartnerGlobalIndex.HasValue ? $"CPU {c.SmtPartnerGlobalIndex.Value} (Secondary={c.IsSmtSibling})" : "None")}  •  CPPC: Nominal={c.CppcNominalPerformance?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}, Highest={c.CppcHighestPerformance?.ToString(CultureInfo.InvariantCulture) ?? "N/A"}");
         if (cell.Assignments.Count == 0)
         {
-            sb.AppendLine("Assigned Devices: None (clean core ready for game threads).");
+            sb.AppendLine("No explicit device affinity. Windows may still schedule work here.");
         }
         else
         {
@@ -1287,6 +1307,7 @@ public sealed class MainForm : Form
             }
         }
 
+        if (cell.CompactShared) sb.AppendLine(L("Compact · Запланировано совместное использование CPU.", "Compact · Intentional shared CPU."));
         if (cell.HasAnyWarning)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"Warnings: DirectCollision={cell.HasDirectCollision}, SmtSiblingCollision={cell.HasSmtSiblingCollision}, Core0={cell.IsCore0Warning}, VCacheCCD={cell.IsVCacheCcdContention}, LP-E={cell.IsLpELatencyWarning}");
@@ -1367,6 +1388,7 @@ public sealed class MainForm : Form
         if (disposing)
         {
             _hotplugDebounceTimer.Stop();
+            _hints.Dispose();
             _hotplugDebounceTimer.Dispose();
             _rawWorker?.Dispose();
         }

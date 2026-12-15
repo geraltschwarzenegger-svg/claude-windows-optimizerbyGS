@@ -10,6 +10,14 @@ namespace Exovance.UI;
 public sealed class DeviceCardControl : Panel
 {
     private readonly int?[] _msiLimitOptions;
+    private readonly ToolTip _tips = new() { AutoPopDelay = 12000 };
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _tips.Dispose();
+        base.Dispose(disposing);
+    }
+
     private static readonly (string Label, int Value)[] RssProfileOptions =
     [
         ("Closest (1)", 1),
@@ -26,6 +34,11 @@ public sealed class DeviceCardControl : Panel
     internal void SetLanguage(UiLanguage language)
     {
         _language = language;
+        _tips.SetToolTip(_tglMsi, L("Разрешает прерывания сообщениями. Выбор MSI или MSI-X зависит от Windows и драйвера.", "Allows message interrupts. Windows and the driver select MSI or MSI-X."));
+        _tips.SetToolTip(_cmbMsiLimit, L("Потолок числа сообщений, не частота. По умолчанию выбор остаётся за драйвером.", "Upper bound on messages, not a rate. Driver default removes the override."));
+        _tips.SetToolTip(_cmbPolicy, L("Выбранные CPU (SpecCPU) задают маску прерываний устройства.", "Selected CPUs (SpecCPU) uses the checked processors for this device."));
+        _tips.SetToolTip(_cmbPriority, L("Приоритет прерываний устройства. Приоритет игры не меняется.", "Device interrupt priority. Does not change game process priority."));
+        _tips.SetToolTip(_affinityGrid, L("В одной рамке находятся потоки одного ядра.", "Threads inside one frame share a physical core."));
         _btnRevert.Text = L("Отменить правки", "Undo edits");
         _tglMsi.UnavailableText = L("Недоступно", "Unavailable");
         _tglMsi.OnText = L("Включено", "Enabled");
@@ -100,7 +113,7 @@ public sealed class DeviceCardControl : Panel
         ArgumentNullException.ThrowIfNull(group0Cpus);
 
         _msiLimitOptions = new int?[] { null, 1, 2, 4, 8, 16, 32 }
-            .Where(n => n is null || device.MsiMaxSupported is null || n <= device.MsiMaxSupported)
+            .Where(n => n is null || SafetyValidators.ValidateMsiRequest(true, n, device.MsiCapability, device.MsiMaxSupported, device.SupportsIntx).IsValid)
             .Append(device.MsiLimit).Distinct().Order().ToArray();
         _isReadOnly = readOnly || device.AffinityGroup != 0 || !SafetyValidators.ValidatePciInstanceId(device.InstanceId).IsValid ||
                       device.NetworkDetails?.IsVirtual == true || device.GpuClass == GpuClass.Virtual;
@@ -139,7 +152,8 @@ public sealed class DeviceCardControl : Panel
             Enabled = !_isReadOnly && device.MsiCapability != MsiCapability.None
         };
         _cmbMsiLimit.SetItems(
-            _msiLimitOptions.Select(o => (object)(o.HasValue ? o.Value.ToString(CultureInfo.InvariantCulture) : "Driver default")),
+            _msiLimitOptions.Select(o => (object)(o.HasValue ? SafetyValidators.ValidateMsiRequest(true, o, device.MsiCapability, device.MsiMaxSupported, device.SupportsIntx).IsValid
+                ? o.Value.ToString(CultureInfo.InvariantCulture) : $"{o}  (legacy)" : "Driver default")),
             Math.Max(0, Array.IndexOf(_msiLimitOptions, device.MsiLimit)));
         _cmbMsiLimit.SelectedIndexChanged += (_, _) => { if (!_suppressEvents) RecomputePending(); };
 
@@ -590,6 +604,8 @@ public sealed class DeviceCardControl : Panel
         string subtitle = string.IsNullOrEmpty(kind) ? string.Empty : "    /    " + kind;
         if (_device.MsiCapability != MsiCapability.None)
             subtitle += "    /    " + L("Поддержка ", "Supports ") + (_device.MsiCapability == MsiCapability.MsiX ? "MSI-X" : "MSI");
+        if (!string.IsNullOrEmpty(_device.IrqEvidence))
+            subtitle += "    /    " + _device.IrqEvidence;
         TextRenderer.DrawText(g, subtitle, _theme.FontSmall, new Rectangle(left + categoryW, P(38), width - categoryW, P(20)), _theme.TextMuted, flags);
 
         int swLabelX = _settingsWellRect.X + P(16);

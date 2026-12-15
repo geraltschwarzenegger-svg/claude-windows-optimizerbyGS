@@ -31,7 +31,8 @@ public sealed record CoreMapCellSummary(
     bool HasSmtSiblingCollision,
     bool IsCore0Warning,
     bool IsVCacheCcdContention,
-    bool IsLpELatencyWarning)
+    bool IsLpELatencyWarning,
+    bool CompactShared = false)
 {
     public bool HasAnyWarning => HasDirectCollision || HasSmtSiblingCollision || IsCore0Warning || IsVCacheCcdContention || IsLpELatencyWarning;
 }
@@ -43,6 +44,7 @@ public sealed record CoreMapSnapshot(
     IReadOnlyList<CoreMapIssue> Issues)
 {
     public int PinnedCoreCount => Cells.Count(c => c.Assignments.Count > 0);
+    public int CompactSharedCount => Cells.Count(c => c.CompactShared);
     public int CollisionCoreCount => Cells.Count(c => c.HasDirectCollision || c.HasSmtSiblingCollision);
     public int Core0DeviceCount => Cells.FirstOrDefault(c => c.Cpu.IndexInGroup == 0)?.Assignments.Count ?? 0;
 }
@@ -53,7 +55,7 @@ public sealed record CoreMapSnapshot(
 /// </summary>
 public static class CoreMapAnalyzer
 {
-    public static CoreMapSnapshot BuildFromLiveDevices(CpuTopologySnapshot cpu, IReadOnlyList<PciDeviceSnapshot> devices)
+    public static CoreMapSnapshot BuildFromLiveDevices(CpuTopologySnapshot cpu, IReadOnlyList<PciDeviceSnapshot> devices, OptimizationPlanResult? verifiedCompact = null)
     {
         ArgumentNullException.ThrowIfNull(cpu);
         ArgumentNullException.ThrowIfNull(devices);
@@ -79,7 +81,7 @@ public static class CoreMapAnalyzer
             }
         }
 
-        return Evaluate(cpu, "Live Current State", perCpu);
+        return Evaluate(cpu, "Live Current State", perCpu, verifiedCompact);
     }
 
     public static CoreMapSnapshot BuildFromPlannedDecisions(CpuTopologySnapshot cpu, OptimizationPlanResult planResult)
@@ -107,15 +109,27 @@ public static class CoreMapAnalyzer
             }
         }
 
-        return Evaluate(cpu, $"Planned Preview ({planResult.Profile})", perCpu);
+        return Evaluate(cpu, $"Planned Preview ({planResult.Profile})", perCpu, planResult);
     }
 
     private static CoreMapSnapshot Evaluate(
         CpuTopologySnapshot cpu,
         string modeLabel,
-        Dictionary<int, List<CoreMapDeviceAssignment>> perCpu)
+        Dictionary<int, List<CoreMapDeviceAssignment>> perCpu, OptimizationPlanResult? plan)
     {
         var group0 = cpu.Group0Cpus;
+        // Only a group explicitly consolidated by Compact qualifies. Never hide
+        // a GPU, a preserved mask, extra assignments or input sharing with a NIC.
+        bool PlannedShare(int index, IReadOnlyList<CoreMapDeviceAssignment> actual)
+        {
+            if (plan?.Profile != OptimizationProfile.Compact || actual.Count < 2) return false;
+            var expected = plan.Decisions.Where(d => !d.Skipped && d.AssignedLogicalCpus.Contains(index)).ToList();
+            return expected.Count == actual.Count &&
+                expected.All(d => d.Category is DeviceCategory.Audio or DeviceCategory.Network or DeviceCategory.UsbXhci) &&
+                expected.Select(d => d.Priority).Distinct().Count() == 1 &&
+                expected.All(d => actual.Any(a => a.DeviceInstanceId.Equals(d.DeviceInstanceId, StringComparison.OrdinalIgnoreCase)
+                    && a.Priority == d.Priority && a.Category == d.Category));
+        }
         var preferredGamingCcd = cpu.PreferredGamingCcd;
         bool hasOffGamingCcd = (cpu.IsDualCcd || cpu.IsMultiCcd) && preferredGamingCcd is not null;
 
@@ -144,7 +158,8 @@ public static class CoreMapAnalyzer
                 ? (IReadOnlyList<CoreMapDeviceAssignment>)list
                 : Array.Empty<CoreMapDeviceAssignment>();
 
-            bool directCollision = assigned.Count > 1;
+            bool compactShared = PlannedShare(c.IndexInGroup, assigned);
+            bool directCollision = assigned.Count > 1 && !compactShared;
             bool smtCollision = false;
             if (assigned.Count > 0 && c.SmtPartnerGlobalIndex.HasValue &&
                 devicesByPhysicalCore.TryGetValue(c.PhysicalCoreId, out var physDevices) &&
@@ -215,7 +230,7 @@ public static class CoreMapAnalyzer
                     "LP-E cores lack shared ring L3 cache and add extra interconnect latency for gaming I/O."));
             }
 
-            cells.Add(new CoreMapCellSummary(c, assigned, directCollision, smtCollision, core0Warn, vcacheContention, lpeWarn));
+            cells.Add(new CoreMapCellSummary(c, assigned, directCollision, smtCollision, core0Warn, vcacheContention, lpeWarn, compactShared));
         }
 
         return new CoreMapSnapshot(cpu, modeLabel, cells, issues);

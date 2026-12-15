@@ -39,7 +39,7 @@ public static partial class RedactedDiagnosticsExporter
     {
         ArgumentNullException.ThrowIfNull(snap);
         var sb = new StringBuilder();
-        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 0.0.1 DIAGNOSTIC REPORT (REDACTED) ===");
+        sb.AppendLine("=== EXOVANCE DEVICE TWEAKER 0.0.2 DIAGNOSTIC REPORT (REDACTED) ===");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Captured UTC : {snap.CapturedAtUtc:O}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CPU          : {snap.Cpu.BrandName} ({snap.Cpu.TotalPhysicalCores}C/{snap.Cpu.TotalLogicalCount}T)");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Topology     : Hybrid={snap.Cpu.IsHybrid} (LP-E={snap.Cpu.HasLowPowerECores}), DualCCD={snap.Cpu.IsDualCcd}, MultiCCD={snap.Cpu.IsMultiCcd}, MultiGroup={snap.Cpu.IsMultiGroup}");
@@ -50,13 +50,15 @@ public static partial class RedactedDiagnosticsExporter
         foreach (var device in snap.Devices.Where(d => d.InstanceId.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)))
         {
             string irqCount = device.LiveIrqVectors.Count == 0 ? "Unknown" : device.LiveIrqVectors.Count.ToString(CultureInfo.InvariantCulture);
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[{device.Category}] {device.FriendlyName} ({device.VendorId:X4}:{device.DeviceId:X4}) @ {device.Location.FormatBdf()}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  PnP  |  Allocation={device.IrqEvidence ?? "Unknown"}, descriptors={device.IrqDescriptors?.ToString(CultureInfo.InvariantCulture) ?? "?"}, source={device.IrqSource ?? "Unavailable"}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  Message limit={device.MsiLimit?.ToString(CultureInfo.InvariantCulture) ?? "Default/unread"}, hardware maximum={device.MsiMaxSupported?.ToString(CultureInfo.InvariantCulture) ?? "?"}");
             string support = device.MsiCapability switch
             {
                 MsiCapability.MsiX => "MSI-X",
                 MsiCapability.Msi => "MSI",
                 _ => "Not confirmed"
             };
-            sb.AppendLine(CultureInfo.InvariantCulture, $"[{device.Category}] {device.FriendlyName} ({device.VendorId:X4}:{device.DeviceId:X4})");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  Support={support}, MSI configured={device.MsiEnabled}, IRQ count={irqCount}, Policy={device.IrqPolicy}, Priority={device.IrqPriority}, Mask={(device.AffinityMask is ulong mask ? $"0x{mask:X}" : "Default")}");
         }
 

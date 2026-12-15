@@ -8,7 +8,15 @@ public sealed record LiveIrqAllocation(
     bool HasLegacyIntx,
     IReadOnlyList<int> Vectors,
     int DescriptorCount,
-    string SourceNote);
+    string SourceNote)
+{
+    // PnP descriptors describe the allocation, not the PCI control register.
+    public string Evidence => !IsStarted || HasLegacyIntx == HasMsiVectors ? "IRQ ?"
+        : HasLegacyIntx ? "INTx"
+        : DescriptorCount > 1 ? "MSI-X (PnP)"
+        : Vectors.Count > 1 ? "MSI (PnP)"
+        : "MSI / MSI-X (PnP)";
+}
 
 /// <summary>Reads x64 CM_RESOURCE_LIST snapshots. Message allocation does not prove the PCI MSI-X enable bit.</summary>
 public static class LiveIrqResourceParser

@@ -1,0 +1,144 @@
+using Exovance.Core;
+using Exovance.Diagnostics;
+using Exovance.Optimization;
+using Exovance.Recovery;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+
+namespace Exovance.UI;
+
+public sealed partial class MainForm
+{
+    private ChangeRecord[] _history = ChangeHistory.Load();
+    private readonly string _boot = ChangeHistory.BootId();
+    private readonly ToolTip _hints = new();
+    private ExovanceButton _diagnostics = null!;
+
+    private OptimizationProfile SelectedProfile => _profileSelector.SelectedIndex switch
+    {
+        1 => OptimizationProfile.Compact,
+        2 => OptimizationProfile.Competitive,
+        _ => OptimizationProfile.Standard
+    };
+
+    private bool PendingRestart => ChangeHistory.NeedsRestart(_history.FirstOrDefault(), _boot,
+        DateTimeOffset.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64));
+
+    private string _lastStatus = "";
+
+    private CoreMapSnapshot CurrentLayout(HardwareSystemSnapshot snap)
+    {
+        OptimizationPlanResult? compact = null;
+        if (_history.FirstOrDefault() is { Profile: "Compact" } last &&
+            last.Compare(snap.CurrentRegistryStates) is { Changed: 0, Missing: 0 })
+        {
+            var candidate = _planner.BuildPlan("verify", OptimizationProfile.Compact, snap.Cpu, snap.Devices, snap.CurrentRegistryStates);
+            if (!candidate.ExecutionPlan.HasWork && candidate.ExecutionPlan.BlockedCount == 0) compact = candidate;
+        }
+        return CoreMapAnalyzer.BuildFromLiveDevices(snap.Cpu, snap.Devices, compact);
+    }
+
+    private string LastStatus()
+    {
+        if (_snapshot is null || _history.FirstOrDefault() is not { } last)
+            return L("Сохранённых применений пока нет.", "No recorded changes yet.");
+        var check = last.Compare(_snapshot.CurrentRegistryStates);
+        return (PendingRestart ? L("↻ Нужна перезагрузка   ·   ", "↻ Restart pending   ·   ") : "") +
+            L($"Последнее применение: {last.Profile}   ·   Совпало {check.Match}   ·   Изменено {check.Changed}   ·   Нет данных {check.Missing}",
+              $"Last applied: {last.Profile}   ·   Matched {check.Match}   ·   Changed {check.Changed}   ·   Unknown {check.Missing}");
+    }
+
+    private void ShowDiagnostics()
+    {
+        if (_snapshot is null) return;
+        var snap = _snapshot;
+        var plan = _planner.BuildPlan("inspect", SelectedProfile, snap.Cpu, snap.Devices, snap.CurrentRegistryStates);
+        var sb = new StringBuilder().AppendLine().AppendLine(CultureInfo.InvariantCulture, $"IRQ  /  {SelectedProfile}");
+        if (!string.IsNullOrEmpty(plan.ProfileComparisonNote)) sb.AppendLine(plan.ProfileComparisonNote);
+        foreach (var d in plan.Decisions.Where(d => !d.Skipped))
+            sb.AppendLine(CultureInfo.InvariantCulture, $"{d.FriendlyName}   ·   {d.Priority}\r\n  {d.Reason}");
+        if (_liveCoreMap is not null)
+        {
+            foreach (var issue in _liveCoreMap.Issues) sb.AppendLine(CultureInfo.InvariantCulture, $"  ! {issue.Title} — {issue.Detail}");
+            foreach (var c in _liveCoreMap.Cells.Where(c => c.CompactShared)) sb.AppendLine(CultureInfo.InvariantCulture, $"  CPU {c.Cpu.IndexInGroup} · Compact share");
+        }
+        using var dialog = new DiagnosticsWindow(_language, _palette, _elevated,
+            RedactedDiagnosticsExporter.ExportSummary(snap), sb.ToString(), _history, LastStatus());
+        dialog.ShowDialog(this);
+    }
+
+    private void AfterApply(ExecutionPlan plan, TransactionApplyResult result, string? backup)
+    {
+        var record = ChangeRecord.FromResult(plan, result, _boot);
+        if (record is null) return;
+        _history = new[] { record }.Concat(_history).Take(25).ToArray();
+        string error = "";
+        try { ChangeHistory.Save(_history); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = L("История не сохранена. ", "History was not saved. ") + ex.Message;
+        }
+        _lastStatus = LastStatus();
+        _footerBar.Invalidate();
+        using var prompt = new RestartPrompt(_theme, _language, result.AppliedCount, backup, error);
+        if (prompt.ShowDialog(this) != DialogResult.Yes) return;
+        try
+        {
+            // With a non-zero timeout shutdown.exe implies /f. Never force-close apps.
+            using var proc = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"), "/r /t 0")
+                { UseShellExecute = false, CreateNoWindow = true });
+            if (proc is null || (proc.WaitForExit(1500) && proc.ExitCode != 0))
+                MessageBox.Show(this, L("Перезагрузите Windows вручную.", "Please restart Windows manually."));
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            MessageBox.Show(this, ex.Message, "Exovance");
+        }
+    }
+}
+
+internal sealed class RestartPrompt : Form
+{
+    internal RestartPrompt(DpiTheme theme, UiLanguage language, int count, string? backup, string error)
+    {
+        string L(string ru, string en) => language == UiLanguage.Ru ? ru : en;
+        Icon = AppIcon.Instance;
+        Text = "Exovance · " + L("Применено", "Applied");
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        AutoScaleMode = AutoScaleMode.None;
+        BackColor = theme.BgSurface;
+        ForeColor = theme.TextPrimary;
+        int P(int n) => theme.Px(n);
+        ClientSize = new Size(P(505), P(260));
+        var title = new Label { Text = L("↻  Перезагрузить ПК сейчас?", "↻  Restart your PC now?"),
+            Font = theme.FontHero, ForeColor = theme.AccentPrimary, AutoSize = true, Location = new Point(P(20), P(18)) };
+        var body = new TextBox
+        {
+            Text = L($"Записано и проверено изменений: {count}. Для применения настроек перезагрузите Windows. Сохраните открытые документы.",
+                $"{count} changes written and verified. Restart Windows for changes to take effect. Save your documents first.") +
+                (backup is null ? "" : "\r\n\r\n" + L("Копия: ", "Backup: ") + backup) + "\r\n" + error,
+            Font = theme.FontBody, ForeColor = theme.TextPrimary, BackColor = theme.BgSurface,
+            ReadOnly = true, Multiline = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical,
+            Bounds = new Rectangle(P(22), P(61), P(461), P(128))
+        };
+        var later = new ExovanceButton(theme, L("Нет, позже", "No, later"), ExovanceButtonVariant.PrimaryAccent);
+        var yes = new ExovanceButton(theme, L("Да, перезагрузить", "Yes, restart"));
+        yes.SetBounds(P(106), P(202), P(195), P(38));
+        later.SetBounds(P(312), P(202), P(168), P(38));
+        later.Click += (_, _) => DialogResult = DialogResult.No;
+        yes.Click += (_, _) => DialogResult = DialogResult.Yes;
+        Controls.AddRange([later, yes, title, body]);
+        ActiveControl = later;
+        KeyPreview = true;
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.No; };
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Exovance.Windows.NativeDarkThemeApi.ApplyImmersiveDarkWindowChrome(Handle);
+    }
+}

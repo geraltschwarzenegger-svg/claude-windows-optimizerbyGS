@@ -6,7 +6,8 @@ public enum OptimizationProfile
 {
     Standard,
     Compact,
-    Custom
+    Custom,
+    Competitive
 }
 
 public sealed record DeviceAllocationDecision(
@@ -53,7 +54,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         ArgumentNullException.ThrowIfNull(devices);
         ArgumentNullException.ThrowIfNull(currentStatesByCanonicalId);
 
-        if (profile == OptimizationProfile.Custom)
+        if (profile == OptimizationProfile.Custom || !Enum.IsDefined(profile))
         {
             var emptyPlan = PlanDiffEngine.Compute(snapshotId, "Custom", currentStatesByCanonicalId, Array.Empty<PlanIntent>());
             return new OptimizationPlanResult(profile, FormatTopologySummary(cpu), "Custom profile uses user-selected manual assignments.", Array.Empty<DeviceAllocationDecision>(), emptyPlan);
@@ -65,12 +66,13 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         var nonZeroPrimary = group0
             .Where(c => !c.IsSmtSibling && c.IndexInGroup != 0 && c.Tier != CoreTier.EfficiencyLowPower)
             .OrderBy(c => c.IndexInGroup)
+            .DistinctBy(c => c.PhysicalCoreId)
             .ToList();
 
         // Do not guess processor numbers when the native topology query failed. A
         // fallback count does not describe physical cores, SMT or processor groups.
         if (multiGroup || group0.Count != cpu.Group0LogicalCount || group0.Count is 0 or > 64 ||
-            group0.Any(c => c.IndexInGroup is < 0 or >= 64) ||
+            group0.Any(c => c.IndexInGroup < 0 || c.IndexInGroup >= group0.Count) ||
             group0.Select(c => c.IndexInGroup).Distinct().Count() != group0.Count ||
             nonZeroPrimary.Count == 0 || cpu.TopologySource == "Environment.ProcessorCount fallback")
         {
@@ -163,7 +165,33 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         devices = candidates;
         bool hasDiscreteGpu = devices.Any(d => d.Category == DeviceCategory.Gpu && d.GpuClass == GpuClass.Discrete);
 
-        // 1. Prefer two physical cores for each GPU where available.
+        static bool Input(PciDeviceSnapshot d) => d.XhciDetails is { } usb &&
+            (usb.HasHighRateGamingMouse || usb.FlattenEndpoints().Any(e => e.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle));
+        static int UsbLoad(PciDeviceSnapshot d) => d.XhciDetails?.FlattenEndpoints().Count(e =>
+            e.Role is UsbDeviceRole.Audio or UsbDeviceRole.AudioDuplex or UsbDeviceRole.Microphone
+                or UsbDeviceRole.Camera or UsbDeviceRole.Storage) ?? 0;
+
+        // Reserve even the primary thread of a core with a preserved SMT assignment.
+        ulong pinned = decisions.Where(d => d.AffinityGroup == 0 && d.Policy == IrqPolicy.SpecifiedProcessors)
+            .Aggregate(0UL, (m, d) => m | (d.AffinityMask ?? 0));
+        foreach (var d in devices.Where(d => d.IrqPolicy == IrqPolicy.SpecifiedProcessors &&
+            (d.XhciDetails?.IsUnused == true || (d.GpuClass == GpuClass.Integrated && hasDiscreteGpu))))
+            pinned |= d.AffinityMask ?? 0;
+        var reserved = group0.Where(c => (pinned & (1UL << c.IndexInGroup)) != 0)
+            .Select(c => c.PhysicalCoreId).ToHashSet();
+        foreach (var c in nonZeroPrimary.Where(c => reserved.Contains(c.PhysicalCoreId)))
+            usedCores.Add(c.IndexInGroup);
+
+        // Fall back to an unused eligible core before reusing a busy one.
+        highPriorityIoPool = highPriorityIoPool.Union(nonZeroPrimary).ToList();
+        lowPriorityIoPool = lowPriorityIoPool.Union(nonZeroPrimary).ToList();
+        gpuPool = gpuPool.Union(nonZeroPrimary.OrderByDescending(c => c.IndexInGroup)).ToList();
+        int mouseCount = devices.Count(d => d.Category == DeviceCategory.UsbXhci && d.XhciDetails?.IsUnused != true && Input(d));
+        bool competitive = profile == OptimizationProfile.Competitive;
+
+        // 1. Leave a free primary for input on small machines. Competitive also
+        // avoids spending a second CPU on a GPU with only one observed interrupt.
+
         var gpus = devices.Where(d => d.Category == DeviceCategory.Gpu).OrderBy(d => d.InstanceId, StringComparer.Ordinal).ToList();
         foreach (var gpu in gpus)
         {
@@ -173,10 +201,14 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 continue;
             }
 
-            var pair = PickDistinctCores(gpuPool, usedCores, desiredCount: 2, allowReuseIfExhausted: true);
+            int free = gpuPool.Count(c => !usedCores.Contains(c.IndexInGroup));
+            int wanted = (competitive && gpu.LiveIrqVectors.Count == 1) || free <= mouseCount + 1 ? 1 : 2;
+            var pair = PickDistinctCores(gpuPool, usedCores, wanted, allowReuseIfExhausted: true);
             pair.Sort();
             ulong mask = BuildMask(pair);
-            string reason = $"GPU affinity on {FormatCoreList(pair)}.";
+            string reason = $"GPU on {FormatCoreList(pair)}. " + (competitive && gpu.LiveIrqVectors.Count == 1
+                ? "Competitive: one IRQ observed, reserve capacity for input."
+                : wanted == 1 ? "Limited free cores, leave room for input." : "Separate physical cores where available.");
 
             decisions.Add(new DeviceAllocationDecision(
                 gpu.InstanceId, gpu.FriendlyName, DeviceCategory.Gpu, false,
@@ -187,7 +219,9 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
         // 2. Allocate xHCI USB Controllers (active mouse/gaming xHCI first!)
         var xhcis = devices
             .Where(d => d.Category == DeviceCategory.UsbXhci)
-            .OrderByDescending(d => d.XhciDetails?.HasHighRateGamingMouse == true)
+            .OrderByDescending(Input)
+            .ThenByDescending(d => d.XhciDetails?.HasHighRateGamingMouse == true)
+            .ThenByDescending(UsbLoad)
             .ThenByDescending(d => d.XhciDetails?.IsUnused == false)
             .ThenByDescending(d => d.XhciDetails?.Origin == XhciControllerOrigin.CpuDirect)
             .ThenBy(d => d.InstanceId, StringComparer.Ordinal)
@@ -204,8 +238,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 continue;
             }
 
-            bool isPrimaryMouse = xhci.XhciDetails?.HasHighRateGamingMouse == true ||
-                                  (xhci.XhciDetails?.FlattenEndpoints().Any(e => e.Role is UsbDeviceRole.Mouse or UsbDeviceRole.GamingDongle) == true);
+            bool isPrimaryMouse = Input(xhci);
 
             List<int> assigned;
             IrqPriority prio;
@@ -224,6 +257,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                     primaryMouseXhciCore = assigned[0];
                     reason = $"Primary gaming mouse xHCI assigned to non-0 core CPU {assigned[0]} (Priority=High).";
                 }
+                if (UsbLoad(xhci) > 0) reason += $" Shared USB controller: {UsbLoad(xhci)} audio/camera/storage endpoint(s).";
                 prio = IrqPriority.High;
             }
             else
@@ -240,7 +274,7 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                     {
                         compactSharedPeripheralCore = assigned[0];
                     }
-                    reason = cpu.IsHybrid && lowPriorityIoPool.Any(c => c.Tier == CoreTier.EfficiencyRing)
+                    reason = cpu.IsHybrid && lowPriorityIoPool.Any(c => c.IndexInGroup == assigned[0] && c.Tier == CoreTier.EfficiencyRing)
                         ? $"Secondary xHCI offloaded to Ring-E core CPU {assigned[0]}."
                         : $"Secondary xHCI assigned to non-0 core CPU {assigned[0]}.";
                 }
@@ -276,11 +310,18 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 {
                     compactSharedPeripheralCore = assigned[0];
                 }
-                reason = cpu.IsHybrid && lowPriorityIoPool.Any(c => c.Tier == CoreTier.EfficiencyRing)
+                reason = cpu.IsHybrid && lowPriorityIoPool.Any(c => c.IndexInGroup == assigned[0] && c.Tier == CoreTier.EfficiencyRing)
                     ? $"Physical NIC ({nic.NetworkDetails?.DriverModel}) offloaded to Ring-E core CPU {assigned[0]}."
                     : $"Physical NIC ({nic.NetworkDetails?.DriverModel}) assigned to non-0 core CPU {assigned[0]}.";
             }
 
+            var rss = nic.NetworkDetails?.LiveCimRss;
+            if (rss?.Enabled == true && rss.BaseProcessor is int first && rss.MaxProcessor is int last && first <= last)
+            {
+                bool inside = assigned[0] >= first && assigned[0] <= last;
+                reason += $" Live RSS CPU {first}–{last}: IRQ {(inside ? "inside" : "outside")} range. Independent settings, RSS unchanged.";
+            }
+            if (nic.NetworkDetails?.HasRssDrift == true) reason += " Check RSS drift in Network.";
             ulong mask = BuildMask(assigned);
             decisions.Add(new DeviceAllocationDecision(
                 nic.InstanceId, nic.FriendlyName, DeviceCategory.Network, false,
@@ -315,7 +356,9 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
             AppendDeviceIntents(intents, currentStatesByCanonicalId, audio, IrqPolicy.SpecifiedProcessors, IrqPriority.Normal, mask, reason);
         }
 
-        string? comparisonNote = null;
+        string? comparisonNote = competitive
+            ? "Experimental. Compare frame times before keeping this profile. MSI, RSS and GPU priority boost are not enabled by this profile."
+            : null;
         if (profile == OptimizationProfile.Compact)
         {
             int nonGpuPinned = decisions.Count(d => !d.Skipped && d.Category is DeviceCategory.UsbXhci or DeviceCategory.Network or DeviceCategory.Audio && d.AssignedLogicalCpus.Count > 0);
@@ -330,6 +373,11 @@ public sealed class UnifiedOptimizationPlanner : IOptimizationPlanner
                 : "No I/O core sharing in this Compact plan.";
         }
 
+        var shared = decisions.Where(d => !d.Skipped).SelectMany(d => d.AssignedLogicalCpus)
+            .GroupBy(i => i).Where(g => g.Count() > 1 || reserved.Contains(group0.First(c => c.IndexInGroup == g.Key).PhysicalCoreId))
+            .Select(g => g.Key).ToArray();
+        if (shared.Length > 0)
+            comparisonNote = $"Shared assignments: {FormatCoreList(shared)}. " + comparisonNote;
         var plan = PlanDiffEngine.Compute(snapshotId, profile.ToString(), currentStatesByCanonicalId, intents);
         return new OptimizationPlanResult(profile, FormatTopologySummary(cpu), comparisonNote, decisions, plan);
     }

@@ -69,7 +69,7 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 xhci.IrqPolicy,
                 xhci.IrqPriority,
                 xhci.PowerSavingState,
-                XhciDetails: enrichedXhci));
+                XhciDetails: enrichedXhci, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
         }
 
         usb = usb with { Controllers = usbControllers };
@@ -103,11 +103,21 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 nic.IrqPolicy,
                 nic.IrqPriority,
                 nic.PowerSavingState,
-                NetworkDetails: nic));
+                NetworkDetails: nic, IrqEvidence: nic.IsVirtual ? null : liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
         }
 
         // 3. Scan PCI GPUs, Audio controllers, and Storage (NVMe/AHCI) controllers
         ScanAdditionalPciClasses(devices, seenInstances);
+
+        // Label the controller only when there is PCI evidence. HDMI and DP share a GPU audio function.
+        foreach (var (d, i) in devices.Select((d, i) => (d, i)).ToArray())
+        {
+            if (d.Category != DeviceCategory.Audio) continue;
+            bool display = devices.Any(g => IsDisplayAudio(d, g));
+            string label = display ? "HDMI / DP" : d.Location.Bus == 0 && d.VendorId == 0x8086
+                ? "Intel HDA" : $"PCI {d.VendorId:X4}:{d.DeviceId:X4}";
+            devices[i] = d with { FriendlyName = $"{d.FriendlyName} · {label}" };
+        }
 
         // 4. Snapshot exact current registry states for every discovered PCI device (so PlanDiff & Stale-Check have real ground truth!)
         var currentStates = CaptureCurrentRegistryStates(devices);
@@ -119,6 +129,13 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
 
         return new HardwareSystemSnapshot(DateTimeOffset.UtcNow, cpu, usb, nics, sortedDevices, currentStates);
     }
+
+    public static bool IsDisplayAudio(PciDeviceSnapshot audio, PciDeviceSnapshot gpu) =>
+        audio.Category == DeviceCategory.Audio && gpu.Category == DeviceCategory.Gpu &&
+        audio.VendorId == gpu.VendorId && audio.Location.Bus >= 0 && audio.Location.Device >= 0 &&
+        audio.Location.Function >= 0 && gpu.Location.Function >= 0 &&
+        audio.Location.Segment == gpu.Location.Segment && audio.Location.Bus == gpu.Location.Bus &&
+        audio.Location.Device == gpu.Location.Device && audio.Location.Function != gpu.Location.Function;
 
     private static void ScanAdditionalPciClasses(List<PciDeviceSnapshot> devices, HashSet<string> seenInstances)
     {
@@ -193,7 +210,7 @@ public sealed class WindowsHardwareSystemScanner : IHardwareSystemScanner
                 maskVal.TryAsAffinityMask(),
                 policy,
                 prio,
-                PowerSavingSupportState.Unsupported));
+                PowerSavingSupportState.Unsupported, IrqEvidence: liveIrq.Evidence, IrqSource: liveIrq.SourceNote, IrqDescriptors: liveIrq.DescriptorCount));
         }
     }
 

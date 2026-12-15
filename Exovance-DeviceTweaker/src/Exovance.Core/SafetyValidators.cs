@@ -10,7 +10,7 @@ public sealed record ValidationResult(bool IsValid, string? ErrorMessage = null,
 
 public static partial class SafetyValidators
 {
-    private static readonly int[] ValidMsiLimits = [1, 2, 4, 8, 16, 32];
+    private static readonly int[] ValidMsiLimits = [1, 2, 4, 8, 16];
 
     [GeneratedRegex(@"^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}(&SUBSYS_[0-9A-F]{8})?(&REV_[0-9A-F]{2})?\\[0-9A-Z&_]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PciInstanceRegex();
@@ -69,7 +69,7 @@ public static partial class SafetyValidators
         {
             if (!ValidMsiLimits.Contains(limit))
             {
-                return ValidationResult.Fail($"Classic MSI limit must be a power of two in {{1, 2, 4, 8, 16, 32}} (got {limit}).");
+                return ValidationResult.Fail($"Classic MSI limit must be a power of two in {{1, 2, 4, 8, 16}} (got {limit}).");
             }
         }
         else if (capability == MsiCapability.MsiX && limit > 2048)
