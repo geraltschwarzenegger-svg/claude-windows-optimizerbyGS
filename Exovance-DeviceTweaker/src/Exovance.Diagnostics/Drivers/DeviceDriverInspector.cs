@@ -172,9 +172,9 @@ public static class DeviceDriverInspector
         {
             if (wmiRecord?.IsSigned == true)
             {
-                status = DriverSignatureStatus.ValidCatalog;
+                status = DriverSignatureStatus.PnpReportedSigned;
                 signer = wmiRecord.Signer;
-                source = "Win32_PnPSignedDriver (SYS binary missing on disk; catalog/PnP record only)";
+                source = "Win32_PnPSignedDriver (SYS binary missing on disk; PnP metadata only)";
                 notes.Add("SYS binary could not be inspected on disk; signature reflects PnP store record only.");
             }
             else
@@ -195,7 +195,7 @@ public static class DeviceDriverInspector
         {
             status = wmiRecord.IsSigned switch
             {
-                true => DriverSignatureStatus.ValidCatalog,
+                true => DriverSignatureStatus.PnpReportedSigned,
                 false => DriverSignatureStatus.NotSigned,
                 null => DriverSignatureStatus.Unknown
             };

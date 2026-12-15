@@ -350,6 +350,9 @@ public sealed class Version004Tests
             new DriverSignatureVerification(DriverSignatureStatus.ValidEmbedded, "Microsoft Windows Hardware Compatibility Publisher", "WinVerifyTrust (Embedded Authenticode)"),
             null);
         Assert.False(zeroPaddedSame.HasPackageSysVersionMismatch);
+        var metadataOnly = DeviceDriverInspector.BuildDetails("nic", null, null, "1.0", "oem.inf",
+            null, null, null, null, new WmiSignedDriverRecord("id", "nic", null, null, null, null, true, null));
+        Assert.Equal(DriverSignatureStatus.PnpReportedSigned, metadataOnly.SignatureStatus);
 
         var missingSys = DeviceDriverInspector.BuildDetails(
             "missingdrv", "missingdrv.sys", null, "1.0.0.0",
@@ -450,6 +453,10 @@ public sealed class Version004Tests
         Assert.Contains(endpoints, e => e.DeviceName.Contains("Razer Viper V4 Pro", StringComparison.OrdinalIgnoreCase) && e.IsComposite);
         Assert.Contains(endpoints, e => e.DeviceName.Contains("PD400X", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(endpoints, e => e.VidPid == "0000:0002" && e.HasDescriptorError);
+
+        // A FailedEnumeration status alone cannot prove which PnP node failed.
+        Assert.Contains(endpoints, e => e.InstanceId == pnp[2].InstanceId && e.KnownPortNumber is null);
+        Assert.DoesNotContain(endpoints, e => e.InstanceId == pnp[2].InstanceId && e.KnownPortNumber.HasValue);
 
         // Unknown port NEVER becomes 0!
         var unmatchedKb = endpoints.Single(e => e.DeviceName.Contains("IROK MG75V2 C12", StringComparison.OrdinalIgnoreCase));

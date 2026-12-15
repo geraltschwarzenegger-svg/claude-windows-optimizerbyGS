@@ -16,10 +16,10 @@ public static partial class RedactedDiagnosticsExporter
     [GeneratedRegex(@"\\Users\\[^\\/\s]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UserPathRegex();
 
-    [GeneratedRegex(@"(USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\)([0-9A-Z&_-]{10,})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"((?:USB|HID|PCI)\\(?:VID|VEN)_[0-9A-F]{4}&(?:PID|DEV)_[0-9A-F]{4}[^\s\\]*\\)([^\s\\]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UsbSerialRegex();
 
-    [GeneratedRegex(@"\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\{?\b[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\b\}?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GuidTokenRegex();
 
     [GeneratedRegex(@"\b(?:[0-9A-F]{2}[:-]){5}[0-9A-F]{2}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -106,6 +106,7 @@ public static partial class RedactedDiagnosticsExporter
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"{indent}  Error detail: {ep.DescriptorErrorDetail}");
             }
+            AppendDriverLine(sb, indent + "  ", ep.DriverDetails);
             if (ep.Children.Count > 0)
             {
                 AppendUsbEndpoints(sb, ep.Children, indentLevel + 1);
@@ -172,9 +173,9 @@ public static partial class RedactedDiagnosticsExporter
         sb.AppendLine("--- xHCI Controllers & USB Tree ---");
         foreach (var c in snap.Usb.Controllers)
         {
-            string hubSummary = c.RootHub is { } rh
+            string hubSummary = c.RootHub is { TotalPorts: > 0 } rh
                 ? $"RootHub ports={rh.TotalPorts} (connected={rh.ConnectedPortCount}, failed={rh.FailedPortCount})"
-                : $"RootPorts={c.TotalRootPorts}";
+                : "RootPorts=Unknown";
             sb.AppendLine(CultureInfo.InvariantCulture, $"[{c.Origin}] {c.FriendlyName} ({c.VendorId:X4}:{c.ProductId:X4}) @ {c.Location.FormatBdf()} · {hubSummary}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  MSI={c.MsiEnabled}, Policy={c.IrqPolicy}, Prio={c.IrqPriority}, Mask={(c.AffinityMask.HasValue ? $"0x{c.AffinityMask.Value:X}" : "Default")}, Power={c.PowerSavingState}");
             if (!string.IsNullOrWhiteSpace(c.RootHub?.DiagnosticError))

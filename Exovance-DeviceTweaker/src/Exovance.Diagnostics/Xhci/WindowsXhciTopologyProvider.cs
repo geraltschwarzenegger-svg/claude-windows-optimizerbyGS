@@ -327,14 +327,11 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
     {
         ArgumentNullException.ThrowIfNull(pnpDevicesUnderController);
 
-        var pnpByDriverKey = new Dictionary<string, PnpUsbDeviceMetadata>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in pnpDevicesUnderController)
-        {
-            if (!string.IsNullOrWhiteSpace(p.DriverKeyName))
-            {
-                pnpByDriverKey[p.DriverKeyName] = p;
-            }
-        }
+        var pnpByDriverKey = pnpDevicesUnderController
+            .Where(d => !string.IsNullOrWhiteSpace(d.DriverKeyName))
+            .GroupBy(d => d.DriverKeyName!, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => g.Single(), StringComparer.OrdinalIgnoreCase);
 
         var matchedPnpIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -357,20 +354,14 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
 
                 // Strict identity match by DriverKeyName first so two identical mice (same VID:PID) stay cleanly separated (T08).
                 PnpUsbDeviceMetadata? pnp = null;
-                if (!string.IsNullOrWhiteSpace(p.DriverKeyName) && pnpByDriverKey.TryGetValue(p.DriverKeyName, out var byKey))
+                if (!string.IsNullOrWhiteSpace(p.DriverKeyName) && pnpByDriverKey.TryGetValue(p.DriverKeyName, out var byKey) &&
+                    !matchedPnpIds.Contains(byKey.InstanceId))
                 {
                     pnp = byKey;
                     matchedPnpIds.Add(byKey.InstanceId);
                 }
-                else if (p.ConnectionStatus != UsbConnectionStatus.DeviceConnected || (p.VendorId == 0 && p.ProductId != 0))
-                {
-                    // Failed enumeration devices (e.g. USB\VID_0000&PID_0002) often have no DriverKeyName in IOCTL;
-                    // match an unclaimed failed PnP devnode with matching VID/PID or ProblemCode > 0.
-                    pnp = pnpDevicesUnderController.FirstOrDefault(d =>
-                        !matchedPnpIds.Contains(d.InstanceId) &&
-                        ((d.ProblemCode is > 0) || d.InstanceId.Contains("VID_0000", StringComparison.OrdinalIgnoreCase)));
-                    if (pnp is not null) matchedPnpIds.Add(pnp.InstanceId);
-                }
+                // A failed port and an unlocated PnP problem may be unrelated.
+                // Keep both observations separate if there is no proven identity.
 
                 UsbHubNode? childHubNode = null;
                 List<UsbEndpointNode> childEndpoints = [];
@@ -539,7 +530,7 @@ public sealed class WindowsXhciTopologyProvider : IUsbTopologyProvider
         var (rootHubNode, rootEndpoints) = BuildHubTreeFromProbes(rootProbe, pnpMeta);
         var flatAll = rootEndpoints.SelectMany(FlattenNode).ToList();
         bool isUnused = flatAll.Count == 0 || flatAll.All(p => p.IsHub && p.Children.Count == 0);
-        int totalPhysicalRootPorts = rootHubNode?.TotalPorts ?? rootEndpoints.Count;
+        int totalPhysicalRootPorts = rootHubNode?.TotalPorts ?? 0;
 
         var caps = NativeCfgMgrAndUsbApi.ReadInterruptCapabilities(instanceId);
         var driverDetails = DeviceDriverInspector.InspectDevice(instanceId, "USBXHCI", _preloadedSignedDrivers, _wmiSignedError);

@@ -36,6 +36,7 @@ public sealed partial class MainForm : Form
     private readonly HashSet<int> _stagedReservedCpus = new();
     private RawInputMonitorWorker? _rawWorker;
     private RawInputSnapshot? _lastCompletedRawSnapshot;
+    private Exovance.Diagnostics.Irq.InterruptTraceResult? _lastCompletedTrace;
     private DeviceCategory? _activeCategoryFilter;
     private readonly System.Windows.Forms.Timer _hotplugDebounceTimer;
     private NativeUsbHotplugWatcher? _usbHotplugWatcher;
@@ -357,8 +358,17 @@ public sealed partial class MainForm : Form
         _networkToolbar = new DoubleBufferedPanel { Dock = DockStyle.Top };
         _btnRealtekDownloads = new ExovanceButton(_theme, "Realtek Download Center");
         _btnRealtekDownloads.Click += (_, _) => OpenOfficialUrl("https://www.realtek.com/Download/List?cate_id=584");
-        _btnMsUpdateCatalog = new ExovanceButton(_theme, "Microsoft Update Catalog (10EC:8168)");
-        _btnMsUpdateCatalog.Click += (_, _) => OpenOfficialUrl("https://www.catalog.update.microsoft.com/Search.aspx?q=PCI%5CVEN_10EC%26DEV_8168");
+        _btnMsUpdateCatalog = new ExovanceButton(_theme, "Microsoft Update Catalog");
+        _btnMsUpdateCatalog.Click += (_, _) =>
+        {
+            int index = Math.Max(0, _networkListView.SelectedIndex);
+            if (index >= _displayedNetworks.Count) return;
+            var selected = _displayedNetworks[index];
+            if (selected.IsVirtual || !SafetyValidators.ValidatePciInstanceId(selected.InstanceId).IsValid) return;
+            // Only VEN/DEV go to the catalog, never the unique instance suffix.
+            string hardwareId = selected.InstanceId[..21];
+            OpenOfficialUrl("https://www.catalog.update.microsoft.com/Search.aspx?q=" + Uri.EscapeDataString(hardwareId));
+        };
         _networkToolbarHint = new Label { AutoSize = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
         _networkToolbar.Controls.AddRange([_btnRealtekDownloads, _btnMsUpdateCatalog, _networkToolbarHint]);
 
@@ -1087,8 +1097,8 @@ public sealed partial class MainForm : Form
     private void RenderNetworkInspector(HardwareSystemSnapshot snap)
     {
         _networkToolbarHint.Text = L(
-            "Realtek официально выпускает NDIS и NetAdapterCx (вкл. версии «Not Support Power Saving»).",
-            "Realtek officially ships NDIS & NetAdapterCx packages (including 'Not Support Power Saving' variants).");
+            "Каталог ищет драйверы по VEN и DEV выбранного PCI-адаптера.",
+            "Catalog search uses the selected PCI adapter’s VEN and DEV.");
 
         _displayedNetworks = snap.NetworkAdapters
             .OrderBy(n => n.IsVirtual)
@@ -1149,6 +1159,7 @@ public sealed partial class MainForm : Form
 
     private void RenderSelectedNetworkDetails()
     {
+        _btnRealtekDownloads.Enabled = _btnMsUpdateCatalog.Enabled = false;
         if (_displayedNetworks.Count == 0)
         {
             _networkDetailsBox.Text = L("Сетевые адаптеры не найдены.", "No network adapters discovered.");
@@ -1158,6 +1169,9 @@ public sealed partial class MainForm : Form
         int idx = _networkListView.SelectedIndex >= 0 ? _networkListView.SelectedIndex : 0;
         idx = Math.Clamp(idx, 0, _displayedNetworks.Count - 1);
         var nic = _displayedNetworks[idx];
+        _btnMsUpdateCatalog.Enabled = !nic.IsVirtual && SafetyValidators.ValidatePciInstanceId(nic.InstanceId).IsValid;
+        _btnRealtekDownloads.Enabled = _btnMsUpdateCatalog.Enabled &&
+            nic.InstanceId.StartsWith(@"PCI\VEN_10EC&", StringComparison.OrdinalIgnoreCase);
         var sb = new StringBuilder();
         sb.AppendLine(CultureInfo.InvariantCulture, $"{nic.FriendlyName}  •  Model={nic.DriverModel} ({nic.DriverModelEvidence})");
 
@@ -1443,7 +1457,7 @@ public sealed partial class MainForm : Form
         };
         if (sfd.ShowDialog(this) != DialogResult.OK) return;
 
-        var text = RedactedDiagnosticsExporter.ExportSummary(_snapshot, _lastTrace, _lastCompletedRawSnapshot, LastStatus());
+        var text = RedactedDiagnosticsExporter.ExportSummary(_snapshot, _lastCompletedTrace, _lastCompletedRawSnapshot, LastStatus());
         try { File.WriteAllText(sfd.FileName, text, Encoding.UTF8); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

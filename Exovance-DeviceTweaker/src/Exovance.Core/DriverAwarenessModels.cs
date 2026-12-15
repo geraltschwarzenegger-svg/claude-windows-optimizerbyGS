@@ -8,7 +8,8 @@ public enum DriverSignatureStatus
     NotSigned,
     InvalidOrUntrusted,
     FileMissing,
-    Unavailable
+    Unavailable,
+    PnpReportedSigned
 }
 
 /// <summary>
