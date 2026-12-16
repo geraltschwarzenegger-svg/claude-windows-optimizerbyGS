@@ -1,0 +1,897 @@
+//! Live, read-only PC hardware, deep driver metadata, and Windows Registry audit engine.
+//! Never writes to the registry or spawns PowerShell/CMD windows.
+
+use crate::{
+    gpu::{self, DisplayAdapterSummary, GpuAdapterDetails},
+    host,
+    launchers::{self, DisplaySnapshot},
+    network::{self, NetworkAdapter, NetworkMode},
+    power,
+    power_manager::{self, AuditItem, PowerBackend, SchemeSummary, WinPowerBackend},
+    registry::{
+        self, AuditSummary, Hive, RegEntryAudit, RegEntrySpec, RegStore, RegValue, WindowsRegistry,
+    },
+    tweaks::{self, NicStackInfo, LLC_SERVICE_DEFAULTS, SAFE_SERVICES},
+};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TweakOrigin {
+    Exovance,
+    Llc,
+    ExovanceAndLlc,
+}
+
+impl TweakOrigin {
+    pub fn label(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::Exovance, _) => "EXOVANCE",
+            (Self::Llc, true) => "LLC БАЗА",
+            (Self::Llc, false) => "LLC BASE",
+            (Self::ExovanceAndLlc, _) => "EXOVANCE + LLC",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpuInfo {
+    pub name: String,
+    pub vendor: String,
+    pub physical_cores: usize,
+    pub p_cores: usize,
+    pub e_cores: usize,
+    pub logical_threads: usize,
+    pub base_mhz: Option<u32>,
+    pub vbs_enabled: Option<u32>,
+    pub hvci_enabled: Option<u32>,
+}
+
+impl CpuInfo {
+    pub fn topology_label(&self) -> String {
+        if self.p_cores > 0 && self.e_cores > 0 {
+            format!(
+                "{}C ({}P + {}E) / {}T",
+                self.physical_cores, self.p_cores, self.e_cores, self.logical_threads
+            )
+        } else if self.physical_cores > 0 {
+            format!("{}C / {}T", self.physical_cores, self.logical_threads)
+        } else {
+            format!("{}T", self.logical_threads)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsInfo {
+    pub product_name: String,
+    pub display_version: String,
+    pub build_number: String,
+    pub ubr: Option<u32>,
+    pub windows_x64: bool,
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RamInfo {
+    pub total_mb: u64,
+    pub available_mb: u64,
+    pub memory_load_pct: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TweakCategoryAudit {
+    pub id: &'static str,
+    pub origin: TweakOrigin,
+    pub title_ru: &'static str,
+    pub title_en: &'static str,
+    pub what_ru: &'static str,
+    pub what_en: &'static str,
+    pub rows: Vec<RegEntryAudit>,
+    pub summary: AuditSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStateRow {
+    pub name: &'static str,
+    pub default_start: u32,
+    pub in_safe_list: bool,
+    pub current_start: Option<u32>,
+}
+
+impl ServiceStateRow {
+    pub fn start_mode_label(start: Option<u32>, ru: bool) -> &'static str {
+        match (start, ru) {
+            (Some(0), true) => "Загрузка (0)",
+            (Some(0), false) => "Boot (0)",
+            (Some(1), true) => "Система (1)",
+            (Some(1), false) => "System (1)",
+            (Some(2), true) => "Авто (2)",
+            (Some(2), false) => "Auto (2)",
+            (Some(3), true) => "Вручную (3)",
+            (Some(3), false) => "Manual (3)",
+            (Some(4), true) => "Отключена (4)",
+            (Some(4), false) => "Disabled (4)",
+            (Some(_), true) => "Другое",
+            (Some(_), false) => "Other",
+            (None, true) => "Не найдена",
+            (None, false) => "Missing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkAdapterAudit {
+    pub adapter: NetworkAdapter,
+    pub esports_rows: Vec<RegEntryAudit>,
+    pub esports_summary: AuditSummary,
+    pub original_llc_summary: AuditSummary,
+    pub powersaving_summary: AuditSummary,
+    pub green_eee_summary: AuditSummary,
+    pub rsc_uso_off_summary: AuditSummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PowerLiveState {
+    pub active_guid: Option<Uuid>,
+    pub active_name: String,
+    pub schemes: Vec<SchemeSummary>,
+    pub hiberboot_enabled: Option<u32>,
+    pub audit_items: Vec<AuditItem>,
+    pub audit_passed: usize,
+    pub audit_total: usize,
+    pub idledisable_ac: Option<u32>,
+    pub intsteer_ac: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSummaryItem {
+    pub path: PathBuf,
+    pub title: String,
+    pub created_at: String,
+    pub entry_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FullPcSnapshot {
+    pub collected_at: String,
+    pub cpu: CpuInfo,
+    pub os: OsInfo,
+    pub ram: Option<RamInfo>,
+    pub displays: Vec<DisplaySnapshot>,
+    pub all_display_adapters: Vec<DisplayAdapterSummary>,
+    pub gpu_adapters: Vec<GpuAdapterDetails>,
+    pub win32_priority_separation: Option<u32>,
+    pub hags_mode: Option<u32>,
+    pub mpo_overlay_test_mode: Option<u32>,
+    pub tdr_delay: Option<u32>,
+    pub tdr_level: Option<u32>,
+    pub categories: Vec<TweakCategoryAudit>,
+    pub services: Vec<ServiceStateRow>,
+    pub nic_stacks: Vec<NicStackInfo>,
+    pub network_adapters: Vec<NetworkAdapterAudit>,
+    pub power: PowerLiveState,
+    pub backups: Vec<BackupSummaryItem>,
+}
+
+impl FullPcSnapshot {
+    pub fn category(&self, id: &str) -> Option<&TweakCategoryAudit> {
+        self.categories.iter().find(|c| c.id == id)
+    }
+
+    pub fn total_registry_audited(&self) -> (usize, usize) {
+        let mut applied = 0usize;
+        let mut total = 0usize;
+        for c in &self.categories {
+            if c.id == "services_full" {
+                continue;
+            }
+            applied += c.summary.applied;
+            total += c.summary.total;
+        }
+        for g in &self.gpu_adapters {
+            applied += g.summary.applied;
+            total += g.summary.total;
+        }
+        (applied, total)
+    }
+
+    pub fn module_change_counts(&self) -> (usize, usize, usize) {
+        let mut full = 0usize;
+        let mut partial = 0usize;
+        let mut untouched = 0usize;
+        let mut tally = |applied: usize, total: usize, drift: usize| {
+            if total > 0 && applied == total {
+                full += 1;
+            } else if applied > 0 || drift > 0 {
+                partial += 1;
+            } else {
+                untouched += 1;
+            }
+        };
+        for g in &self.gpu_adapters {
+            tally(g.summary.applied, g.summary.total, g.summary.drift);
+        }
+        for c in &self.categories {
+            if c.id == "services_full" {
+                continue;
+            }
+            tally(c.summary.applied, c.summary.total, c.summary.drift);
+        }
+        for n in &self.network_adapters {
+            if !n.adapter.is_usb_or_rndis {
+                tally(
+                    n.esports_summary.applied,
+                    n.esports_summary.total,
+                    n.esports_summary.drift,
+                );
+            }
+        }
+        (full, partial, untouched)
+    }
+}
+
+fn read_str(store: &impl RegStore, hive: Hive, subkey: &str, name: &str) -> Option<String> {
+    match store.read_value(hive, subkey, name) {
+        Ok(Some(RegValue::String(s) | RegValue::ExpandString(s))) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read_dword(store: &impl RegStore, hive: Hive, subkey: &str, name: &str) -> Option<u32> {
+    match store.read_value(hive, subkey, name) {
+        Ok(Some(RegValue::Dword(v))) => Some(v),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn read_ram_info() -> Option<RamInfo> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
+    if ok == 0 {
+        return None;
+    }
+    Some(RamInfo {
+        total_mb: mem.ullTotalPhys / (1024 * 1024),
+        available_mb: mem.ullAvailPhys / (1024 * 1024),
+        memory_load_pct: mem.dwMemoryLoad,
+    })
+}
+
+#[cfg(not(windows))]
+fn read_ram_info() -> Option<RamInfo> {
+    None
+}
+
+/// Reads physical core count and Hybrid P/E core split via GetLogicalProcessorInformationEx.
+#[cfg(windows)]
+fn read_cpu_core_topology() -> (usize, usize, usize) {
+    use windows_sys::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    let mut len: u32 = 0;
+    unsafe {
+        GetLogicalProcessorInformationEx(RelationProcessorCore, std::ptr::null_mut(), &mut len);
+    }
+    if len == 0 {
+        return (0, 0, 0);
+    }
+    let mut buf = vec![0u8; len as usize];
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            buf.as_mut_ptr()
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return (0, 0, 0);
+    }
+
+    let mut total_cores = 0usize;
+    let mut classes = Vec::new();
+    let mut offset = 0usize;
+    while offset + 8 <= len as usize {
+        let ptr = unsafe {
+            buf.as_ptr()
+                .add(offset)
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
+        };
+        let entry = unsafe { &*ptr };
+        if entry.Size == 0 || offset + (entry.Size as usize) > len as usize {
+            break;
+        }
+        if entry.Relationship == RelationProcessorCore {
+            total_cores += 1;
+            let eff = unsafe { entry.Anonymous.Processor.EfficiencyClass };
+            classes.push(eff);
+        }
+        offset += entry.Size as usize;
+    }
+
+    let max_eff = classes.iter().copied().max().unwrap_or(0);
+    let min_eff = classes.iter().copied().min().unwrap_or(0);
+    if max_eff > min_eff {
+        let p_cores = classes.iter().filter(|&&c| c == max_eff).count();
+        let e_cores = total_cores.saturating_sub(p_cores);
+        (total_cores, p_cores, e_cores)
+    } else {
+        (total_cores, 0, 0)
+    }
+}
+
+#[cfg(not(windows))]
+fn read_cpu_core_topology() -> (usize, usize, usize) {
+    (0, 0, 0)
+}
+
+pub fn decode_win32_priority_separation(val: u32, ru: bool) -> String {
+    let quantum = match (val >> 4) & 0x3 {
+        1 => {
+            if ru {
+                "Длинные"
+            } else {
+                "Long"
+            }
+        }
+        2 => {
+            if ru {
+                "Короткие"
+            } else {
+                "Short"
+            }
+        }
+        _ => {
+            if ru {
+                "По умолчанию"
+            } else {
+                "Default"
+            }
+        }
+    };
+    let interval = match (val >> 2) & 0x3 {
+        1 => {
+            if ru {
+                "Переменные"
+            } else {
+                "Variable"
+            }
+        }
+        2 => {
+            if ru {
+                "Фиксированные"
+            } else {
+                "Fixed"
+            }
+        }
+        _ => {
+            if ru {
+                "По умолчанию"
+            } else {
+                "Default"
+            }
+        }
+    };
+    let boost = match val & 0x3 {
+        0 => "1:1 (No Boost)",
+        1 => "2:1 (Medium)",
+        2 => "3:1 (High)",
+        _ => "Default",
+    };
+    format!("0x{val:02X} ({val}) · {quantum} / {interval} / {boost}")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_category(
+    store: &impl RegStore,
+    id: &'static str,
+    origin: TweakOrigin,
+    title_ru: &'static str,
+    title_en: &'static str,
+    what_ru: &'static str,
+    what_en: &'static str,
+    ops: Vec<RegEntrySpec>,
+) -> TweakCategoryAudit {
+    let rows = registry::inspect_ops(store, &ops);
+    let summary = registry::summarize_audit(&rows);
+    TweakCategoryAudit {
+        id,
+        origin,
+        title_ru,
+        title_en,
+        what_ru,
+        what_en,
+        rows,
+        summary,
+    }
+}
+
+fn collect_power_state(
+    store: &impl RegStore,
+    backend: Option<&dyn PowerBackend>,
+) -> PowerLiveState {
+    let hiberboot_enabled = power::read_hiberboot_status(store);
+    let Some(pb) = backend else {
+        return PowerLiveState {
+            hiberboot_enabled,
+            ..Default::default()
+        };
+    };
+
+    let active_guid = match pb.active_scheme() {
+        Ok(id) => Some(id),
+        Err(err) => {
+            return PowerLiveState {
+                hiberboot_enabled,
+                error: Some(format!("{err:#}")),
+                ..Default::default()
+            };
+        }
+    };
+    let schemes = pb.list_schemes().unwrap_or_default();
+    let active_name = active_guid
+        .and_then(|id| schemes.iter().find(|s| s.id == id).map(|s| s.name.clone()))
+        .unwrap_or_else(|| {
+            active_guid
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "Unknown".into())
+        });
+
+    let mut state = PowerLiveState {
+        active_guid,
+        active_name,
+        schemes,
+        hiberboot_enabled,
+        ..Default::default()
+    };
+
+    if let Some(id) = active_guid {
+        if let Ok(items) = power_manager::audit_scheme_dyn(pb, id) {
+            state.audit_total = items.len();
+            state.audit_passed = items.iter().filter(|i| i.ok).count();
+            state.audit_items = items;
+        }
+        if let Ok((ac, _)) = pb.read_value(
+            id,
+            power_manager::SUB_PROCESSOR,
+            power_manager::SET_IDLE_DISABLE,
+        ) {
+            state.idledisable_ac = ac;
+        }
+        if let Ok((ac, _)) = pb.read_value(
+            id,
+            power_manager::SUB_INTSTEER,
+            power_manager::SET_INTSTEER_MODE,
+        ) {
+            state.intsteer_ac = ac;
+        }
+    }
+
+    state
+}
+
+pub fn collect_backups(data_root: Option<&Path>) -> Vec<BackupSummaryItem> {
+    let Some(root) = data_root else {
+        return Vec::new();
+    };
+    let Ok(paths) = registry::list_session_backups(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths.into_iter().take(60) {
+        if let Ok(snap) = registry::read_backup_snapshot(&path) {
+            out.push(BackupSummaryItem {
+                path,
+                title: snap.title,
+                created_at: snap.created_at,
+                entry_count: snap.entries.len(),
+            });
+        }
+    }
+    out
+}
+
+pub fn collect_live_snapshot(data_root: Option<&Path>) -> FullPcSnapshot {
+    let store = WindowsRegistry::new();
+    let backend = WinPowerBackend;
+    let power_ref: Option<&dyn PowerBackend> = if cfg!(windows) { Some(&backend) } else { None };
+    collect_snapshot_with_store(&store, power_ref, data_root, true)
+}
+
+pub fn collect_snapshot_with_store(
+    store: &impl RegStore,
+    power_backend: Option<&dyn PowerBackend>,
+    data_root: Option<&Path>,
+    include_live_hardware: bool,
+) -> FullPcSnapshot {
+    let cpu_key = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
+    let (physical_cores, p_cores, e_cores) = if include_live_hardware {
+        read_cpu_core_topology()
+    } else {
+        (0, 0, 0)
+    };
+    let cpu = CpuInfo {
+        name: read_str(store, Hive::Hklm, cpu_key, "ProcessorNameString")
+            .unwrap_or_else(|| "Unknown CPU".into()),
+        vendor: read_str(store, Hive::Hklm, cpu_key, "VendorIdentifier")
+            .unwrap_or_else(|| "x86_64".into()),
+        physical_cores,
+        p_cores,
+        e_cores,
+        logical_threads: std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1),
+        base_mhz: read_dword(store, Hive::Hklm, cpu_key, "~MHz"),
+        vbs_enabled: read_dword(
+            store,
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
+            "EnableVirtualizationBasedSecurity",
+        ),
+        hvci_enabled: read_dword(
+            store,
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+        ),
+    };
+
+    let cv_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let mut product_name =
+        read_str(store, Hive::Hklm, cv_key, "ProductName").unwrap_or_else(|| "Windows".into());
+    let build_number =
+        read_str(store, Hive::Hklm, cv_key, "CurrentBuildNumber").unwrap_or_default();
+    if build_number.parse::<u32>().unwrap_or(0) >= 22000 && product_name.contains("Windows 10") {
+        product_name = product_name.replace("Windows 10", "Windows 11");
+    }
+    let display_version = read_str(store, Hive::Hklm, cv_key, "DisplayVersion")
+        .or_else(|| read_str(store, Hive::Hklm, cv_key, "ReleaseId"))
+        .unwrap_or_default();
+    let ubr = read_dword(store, Hive::Hklm, cv_key, "UBR");
+
+    let os = OsInfo {
+        product_name,
+        display_version,
+        build_number,
+        ubr,
+        windows_x64: host::windows_x64(),
+        is_admin: host::is_admin(),
+    };
+
+    let ram = if include_live_hardware {
+        read_ram_info()
+    } else {
+        None
+    };
+    let displays = if include_live_hardware {
+        launchers::list_active_displays()
+    } else {
+        Vec::new()
+    };
+
+    let all_display_adapters = gpu::discover_all_display_adapters(store);
+    let targets = gpu::discover_gpu_targets(store, None, None).unwrap_or_default();
+    let gpu_adapters = targets
+        .iter()
+        .map(|t| gpu::inspect_gpu_adapter(store, t))
+        .collect();
+
+    let win32_priority_separation = read_dword(
+        store,
+        Hive::Hklm,
+        r"SYSTEM\CurrentControlSet\Control\PriorityControl",
+        "Win32PrioritySeparation",
+    );
+    let hags_mode = read_dword(
+        store,
+        Hive::Hklm,
+        r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "HwSchMode",
+    );
+    let tdr_delay = read_dword(
+        store,
+        Hive::Hklm,
+        r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "TdrDelay",
+    );
+    let tdr_level = read_dword(
+        store,
+        Hive::Hklm,
+        r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "TdrLevel",
+    );
+    let mpo_overlay_test_mode = read_dword(store, Hive::Hklm, gpu::DWM_KEY, "OverlayTestMode");
+
+    let categories = vec![
+        audit_category(
+            store,
+            "hags",
+            TweakOrigin::Llc,
+            "HAGS (Аппаратное планирование GPU)",
+            "HAGS (Hardware GPU Scheduling)",
+            "HwSchMode=2 в GraphicsDrivers",
+            "HwSchMode=2 in GraphicsDrivers",
+            tweaks::hags_enable_ops(),
+        ),
+        audit_category(
+            store,
+            "mpo",
+            TweakOrigin::Exovance,
+            "MPO (Multi-Plane Overlay отключён)",
+            "MPO Disabled (OverlayTestMode=5)",
+            "OverlayTestMode=5 в DWM (фикс фризов/мерцаний)",
+            "OverlayTestMode=5 in DWM",
+            gpu::mpo_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "fso",
+            TweakOrigin::Llc,
+            "FSO (Полноэкранные оптимизации выкл.)",
+            "Fullscreen Optimizations Off",
+            "GameConfigStore: отключение FSO",
+            "GameConfigStore: disable FSO",
+            tweaks::fso_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "game_bar",
+            TweakOrigin::Llc,
+            "Game Bar / DVR (отключён)",
+            "Game Bar / DVR Disabled",
+            "Отключает оверлей и фоновую запись GameDVR",
+            "Disables GameDVR overlay & capture",
+            tweaks::game_bar_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "game_mode",
+            TweakOrigin::Llc,
+            "Игровой режим Windows (выкл.)",
+            "Windows Game Mode Disabled",
+            "AllowAutoGameMode=0, AutoGameModeEnabled=0",
+            "AllowAutoGameMode=0, AutoGameModeEnabled=0",
+            tweaks::game_mode_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "mouse_accel",
+            TweakOrigin::Llc,
+            "Акселерация мыши (отключена)",
+            "Mouse Acceleration Disabled",
+            "MouseSpeed=0, Threshold1=0, Threshold2=0 (LLC V5)",
+            "MouseSpeed=0, Threshold1=0, Threshold2=0 (LLC V5)",
+            tweaks::mouse_acceleration_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "kernel",
+            TweakOrigin::ExovanceAndLlc,
+            "Ядро и таймеры (Kernel Latency)",
+            "Kernel & Clock Interrupts",
+            "SerializeTimerExpiration (LLC) + GlobalTimerRes & DisablePageCombining (Exovance)",
+            "SerializeTimerExpiration (LLC) + GlobalTimerRes & DisablePageCombining (Exovance)",
+            tweaks::kernel_latency_bundle_ops(),
+        ),
+        audit_category(
+            store,
+            "mmcss",
+            TweakOrigin::Llc,
+            "MMCSS и приоритет аудио",
+            "MMCSS & Audio Priority",
+            "Multimedia\\SystemProfile + приоритеты Audio / Pro Audio",
+            "Multimedia\\SystemProfile + Audio tasks",
+            tweaks::mmcss_optimize_ops(),
+        ),
+        audit_category(
+            store,
+            "notifications",
+            TweakOrigin::Llc,
+            "Уведомления Windows (отключены)",
+            "Windows Notifications Disabled",
+            "Отключает Toast / Центр уведомлений / Security (LLC V5, 14 ключей)",
+            "Disables Toast / Action Center / Security (LLC V5, 14 keys)",
+            tweaks::notifications_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "uac",
+            TweakOrigin::Llc,
+            "UAC (Контроль учётных записей выкл.)",
+            "UAC Disabled",
+            "EnableLUA=0 и политики Policies\\System",
+            "EnableLUA=0 and Policies\\System",
+            tweaks::uac_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "services_safe",
+            TweakOrigin::Exovance,
+            "Службы · Безопасный набор (11)",
+            "Services · Safe Preset (11)",
+            "Отключает только лишние службы без трогания PnP/ввода",
+            "Disables non-essential services safely",
+            tweaks::services_safe_disable_ops(),
+        ),
+        audit_category(
+            store,
+            "services_full",
+            TweakOrigin::Llc,
+            "Службы · Полный список LLC (19)",
+            "Services · Full LLC List (19)",
+            "Полный список из LLC CMD (вкл. bam, umbus, CompositeBus)",
+            "Full LLC CMD service disable list",
+            tweaks::services_full_disable_ops(),
+        ),
+    ];
+
+    let services = LLC_SERVICE_DEFAULTS
+        .iter()
+        .map(|&(name, default_start)| {
+            let subkey = format!(r"SYSTEM\CurrentControlSet\Services\{name}");
+            let current_start = read_dword(store, Hive::Hklm, &subkey, "Start");
+            ServiceStateRow {
+                name,
+                default_start,
+                in_safe_list: SAFE_SERVICES.contains(&name),
+                current_start,
+            }
+        })
+        .collect();
+
+    let nic_stacks = tweaks::detect_nic_stacks(store);
+    let wired = network::discover_wired_adapters(store).unwrap_or_default();
+    let network_adapters = wired
+        .into_iter()
+        .map(|adapter| {
+            let single = std::slice::from_ref(&adapter);
+            let esports_ops = network::build_network_ops(single, NetworkMode::EsportsLowJitter);
+            let esports_rows = registry::inspect_ops(store, &esports_ops);
+            let esports_summary = registry::summarize_audit(&esports_rows);
+
+            let orig_ops = network::build_network_ops(single, NetworkMode::OriginalLlc);
+            let original_llc_summary =
+                registry::summarize_audit(&registry::inspect_ops(store, &orig_ops));
+
+            let ps_ops = network::build_network_ops(single, NetworkMode::PowersavingOff);
+            let powersaving_summary =
+                registry::summarize_audit(&registry::inspect_ops(store, &ps_ops));
+
+            let green_names = [
+                "EnableGreenEthernet",
+                "*EEE",
+                "AdvancedEEE",
+                "EEEPlus",
+                "GigaLite",
+                "EEELinkAdvertisement",
+            ];
+            let green_rows: Vec<RegEntryAudit> = esports_rows
+                .iter()
+                .filter(|r| green_names.contains(&r.name.as_str()))
+                .cloned()
+                .collect();
+            let green_eee_summary = registry::summarize_audit(&green_rows);
+
+            let rsc_names = [
+                "*RscIPv4",
+                "*RscIPv6",
+                "ForceRscEnabled",
+                "*UdpRsc",
+                "*UsoIPv4",
+                "*UsoIPv6",
+            ];
+            let rsc_rows: Vec<RegEntryAudit> = esports_rows
+                .iter()
+                .filter(|r| rsc_names.contains(&r.name.as_str()))
+                .cloned()
+                .collect();
+            let rsc_uso_off_summary = registry::summarize_audit(&rsc_rows);
+
+            NetworkAdapterAudit {
+                adapter,
+                esports_rows,
+                esports_summary,
+                original_llc_summary,
+                powersaving_summary,
+                green_eee_summary,
+                rsc_uso_off_summary,
+            }
+        })
+        .collect();
+
+    let power = collect_power_state(store, power_backend);
+    let backups = collect_backups(data_root);
+
+    FullPcSnapshot {
+        collected_at: chrono::Local::now().format("%H:%M:%S").to_string(),
+        cpu,
+        os,
+        ram,
+        displays,
+        all_display_adapters,
+        gpu_adapters,
+        win32_priority_separation,
+        hags_mode,
+        mpo_overlay_test_mode,
+        tdr_delay,
+        tdr_level,
+        categories,
+        services,
+        nic_stacks,
+        network_adapters,
+        power,
+        backups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::MockRegistry;
+
+    #[test]
+    fn collects_full_pc_and_registry_state_from_mock_store() {
+        let mut reg = MockRegistry::new();
+        reg.seed(
+            Hive::Hklm,
+            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            "ProcessorNameString",
+            RegValue::String("Intel(R) Core(TM) i7-10700KF CPU @ 3.80GHz".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "ProductName",
+            RegValue::String("Windows 10 Pro".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "CurrentBuildNumber",
+            RegValue::String("26200".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            "DisplayVersion",
+            RegValue::String("25H2".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\PriorityControl",
+            "Win32PrioritySeparation",
+            RegValue::Dword(0x18),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "HwSchMode",
+            RegValue::Dword(2),
+        );
+
+        let snap = collect_snapshot_with_store(&reg, None, None, false);
+        assert_eq!(snap.cpu.name, "Intel(R) Core(TM) i7-10700KF CPU @ 3.80GHz");
+        assert_eq!(snap.os.product_name, "Windows 11 Pro");
+        assert_eq!(snap.os.display_version, "25H2");
+        assert_eq!(snap.win32_priority_separation, Some(0x18));
+        assert_eq!(snap.hags_mode, Some(2));
+        assert_eq!(snap.category("hags").unwrap().summary.applied, 1);
+        assert_eq!(snap.category("fso").unwrap().summary.applied, 0);
+        assert_eq!(snap.category("mouse_accel").unwrap().summary.total, 3);
+        assert_eq!(snap.category("notifications").unwrap().summary.total, 14);
+        assert!(decode_win32_priority_separation(0x18, true).contains("0x18"));
+    }
+}
