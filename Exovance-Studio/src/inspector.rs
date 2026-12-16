@@ -12,7 +12,7 @@ use crate::{
     registry::{
         self, AuditSummary, Hive, RegEntryAudit, RegEntrySpec, RegStore, RegValue, WindowsRegistry,
     },
-    tweaks::{self, NicStackInfo, LLC_SERVICE_DEFAULTS, SAFE_SERVICES},
+    tweaks::{self, LLC_SERVICE_DEFAULTS, SAFE_SERVICES},
 };
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -28,8 +28,7 @@ impl TweakOrigin {
     pub fn label(self, ru: bool) -> &'static str {
         match (self, ru) {
             (Self::Exovance, _) => "EXOVANCE",
-            (Self::Llc, true) => "LLC БАЗА",
-            (Self::Llc, false) => "LLC BASE",
+            (Self::Llc, _) => "LLC",
             (Self::ExovanceAndLlc, _) => "EXOVANCE + LLC",
         }
     }
@@ -79,22 +78,6 @@ impl OsInfo {
         match self.ubr {
             Some(u) if !self.build_number.is_empty() => format!("{}.{u}", self.build_number),
             _ => self.build_number.clone(),
-        }
-    }
-
-    pub fn generation_label(&self) -> &'static str {
-        if self.build_num >= 28000 {
-            "Windows 11 26H2+ (Bromine · WDDM 3.2+)"
-        } else if self.build_num >= 26300 {
-            "Windows 11 26H2 (Germanium · WDDM 3.2)"
-        } else if self.build_num >= 26200 {
-            "Windows 11 25H2 (WDDM 3.2)"
-        } else if self.build_num >= 26100 {
-            "Windows 11 24H2 (WDDM 3.2)"
-        } else if self.build_num >= 22000 {
-            "Windows 11 (WDDM 3.0/3.1)"
-        } else {
-            "Windows 10"
         }
     }
 }
@@ -248,7 +231,8 @@ pub struct FullPcSnapshot {
     pub tdr_level: Option<u32>,
     pub categories: Vec<TweakCategoryAudit>,
     pub services: Vec<ServiceStateRow>,
-    pub nic_stacks: Vec<NicStackInfo>,
+    pub mmcss_start: Option<u32>,
+    pub mmcss_audio_rows: Vec<RegEntryAudit>,
     pub network_adapters: Vec<NetworkAdapterAudit>,
     pub subsystems: SubsystemDrivers,
     pub power: PowerLiveState,
@@ -260,55 +244,41 @@ impl FullPcSnapshot {
         self.categories.iter().find(|c| c.id == id)
     }
 
+    fn module_summaries(&self) -> impl Iterator<Item = AuditSummary> + '_ {
+        let categories = self
+            .categories
+            .iter()
+            .filter(|c| c.id != "services_full")
+            .map(|c| c.summary);
+        let graphics = self.gpu_adapters.iter().map(|g| g.summary);
+        let network = self
+            .network_adapters
+            .iter()
+            .filter(|n| !n.adapter.is_usb_or_rndis)
+            .map(|n| n.esports_summary);
+        categories.chain(graphics).chain(network)
+    }
+
     pub fn total_registry_audited(&self) -> (usize, usize) {
-        let mut applied = 0usize;
-        let mut total = 0usize;
-        for c in &self.categories {
-            if c.id == "services_full" {
-                continue;
-            }
-            applied += c.summary.applied;
-            total += c.summary.total;
-        }
-        for g in &self.gpu_adapters {
-            applied += g.summary.applied;
-            total += g.summary.total;
-        }
-        (applied, total)
+        self.module_summaries().fold((0, 0), |(matched, total), s| {
+            (matched + s.applied, total + s.total)
+        })
     }
 
     pub fn module_change_counts(&self) -> (usize, usize, usize) {
-        let mut full = 0usize;
-        let mut partial = 0usize;
-        let mut untouched = 0usize;
-        let mut tally = |applied: usize, total: usize, drift: usize| {
-            if total > 0 && applied == total {
+        let mut full = 0;
+        let mut partial = 0;
+        let mut none = 0;
+        for s in self.module_summaries() {
+            if s.applied == 0 {
+                none += 1;
+            } else if s.applied == s.total {
                 full += 1;
-            } else if applied > 0 || drift > 0 {
-                partial += 1;
             } else {
-                untouched += 1;
-            }
-        };
-        for g in &self.gpu_adapters {
-            tally(g.summary.applied, g.summary.total, g.summary.drift);
-        }
-        for c in &self.categories {
-            if c.id == "services_full" {
-                continue;
-            }
-            tally(c.summary.applied, c.summary.total, c.summary.drift);
-        }
-        for n in &self.network_adapters {
-            if !n.adapter.is_usb_or_rndis {
-                tally(
-                    n.esports_summary.applied,
-                    n.esports_summary.total,
-                    n.esports_summary.drift,
-                );
+                partial += 1;
             }
         }
-        (full, partial, untouched)
+        (full, partial, none)
     }
 }
 
@@ -873,12 +843,12 @@ pub fn collect_snapshot_with_store(
         audit_category(
             store,
             "kernel",
-            TweakOrigin::ExovanceAndLlc,
-            "Ядро и таймеры (Kernel Latency)",
-            "Kernel & Clock Interrupts",
-            "SerializeTimerExpiration (LLC) + GlobalTimerRes & DisablePageCombining (Exovance)",
-            "SerializeTimerExpiration (LLC) + GlobalTimerRes & DisablePageCombining (Exovance)",
-            tweaks::kernel_latency_bundle_ops(),
+            TweakOrigin::Llc,
+            "Прерывания таймера · Core 0",
+            "Clock interrupts · Core 0",
+            "SerializeTimerExpiration = 1",
+            "SerializeTimerExpiration = 1",
+            tweaks::clock_interrupts_core0_ops(),
         ),
         audit_category(
             store,
@@ -914,10 +884,10 @@ pub fn collect_snapshot_with_store(
             store,
             "services_safe",
             TweakOrigin::Exovance,
-            "Службы · Безопасный набор (11)",
-            "Services · Safe Preset (11)",
-            "Отключает только лишние службы без трогания PnP/ввода",
-            "Disables non-essential services safely",
+            "Службы · Основной набор (11)",
+            "Services · Basic preset (11)",
+            "Включает печать, индексирование и службы AMD",
+            "Includes printing, search indexing and AMD services",
             tweaks::services_safe_disable_ops(),
         ),
         audit_category(
@@ -946,7 +916,6 @@ pub fn collect_snapshot_with_store(
         })
         .collect();
 
-    let nic_stacks = tweaks::detect_nic_stacks(store);
     let wired = network::discover_wired_adapters(store).unwrap_or_default();
     let network_adapters = wired
         .into_iter()
@@ -1025,7 +994,8 @@ pub fn collect_snapshot_with_store(
         tdr_level,
         categories,
         services,
-        nic_stacks,
+        mmcss_start: read_dword(store, Hive::Hklm, tweaks::MMCSS_SERVICE_KEY, "Start"),
+        mmcss_audio_rows: registry::inspect_ops(store, &tweaks::mmcss_fix_audio_stutters_ops()),
         network_adapters,
         subsystems,
         power,
@@ -1037,6 +1007,33 @@ pub fn collect_snapshot_with_store(
 mod tests {
     use super::*;
     use crate::registry::MockRegistry;
+
+    #[test]
+    fn mmcss_audio_and_standard_have_separate_match_counts() {
+        let mut reg = crate::registry::MockRegistry::new();
+        reg.seed_key(Hive::Hklm, tweaks::MMCSS_SERVICE_KEY);
+        registry::apply_with_backup(&mut reg, "Standard", &tweaks::mmcss_optimize_ops(), None)
+            .unwrap();
+        registry::apply_with_backup(&mut reg, "Start", &tweaks::mmcss_enable_ops(), None).unwrap();
+        let base = collect_snapshot_with_store(&reg, None, None, false);
+        assert_eq!(base.mmcss_start, Some(2));
+        assert_eq!(base.category("mmcss").unwrap().summary.applied, 15);
+        assert_eq!(registry::summarize_audit(&base.mmcss_audio_rows).applied, 0);
+        registry::apply_with_backup(
+            &mut reg,
+            "Audio",
+            &tweaks::mmcss_fix_audio_stutters_ops(),
+            None,
+        )
+        .unwrap();
+        let audio = collect_snapshot_with_store(&reg, None, None, false);
+        assert_eq!(audio.category("mmcss").unwrap().summary.applied, 8);
+        assert_eq!(
+            registry::summarize_audit(&audio.mmcss_audio_rows).applied,
+            7
+        );
+        assert_eq!(audio.mmcss_start, Some(2));
+    }
 
     #[test]
     fn collects_full_pc_and_registry_state_from_mock_store() {

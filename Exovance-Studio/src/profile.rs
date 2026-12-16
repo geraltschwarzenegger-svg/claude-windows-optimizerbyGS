@@ -89,6 +89,7 @@ pub struct NicDriftAlert {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileDriftReport {
     pub os_updated: bool,
+    pub unresolved_devices: Vec<String>,
     pub old_os_build: String,
     pub new_os_build: String,
     pub gpu_alerts: Vec<GpuDriftAlert>,
@@ -101,7 +102,9 @@ pub struct ProfileDriftReport {
 
 impl ProfileDriftReport {
     pub fn has_drift(&self) -> bool {
-        self.total_drifted_keys > 0
+        self.os_updated
+            || !self.unresolved_devices.is_empty()
+            || self.total_drifted_keys > 0
             || self.power_scheme_drifted
             || self.win32_priority_drifted
             || !self.drifted_categories.is_empty()
@@ -141,7 +144,7 @@ pub fn load_profile(data_root: &Path) -> Option<PcProfile> {
     let path = profile_path(data_root);
     let raw = fs::read_to_string(path).ok()?;
     let parsed: PcProfile = serde_json::from_str(&raw).ok()?;
-    if parsed.schema_version == 0 {
+    if parsed.schema_version != PROFILE_SCHEMA_VERSION {
         return None;
     }
     Some(parsed)
@@ -151,13 +154,10 @@ pub fn save_profile(data_root: &Path, profile: &PcProfile) -> Result<PathBuf> {
     fs::create_dir_all(data_root)
         .with_context(|| format!("Не удалось создать папку профиля {}", data_root.display()))?;
     let path = profile_path(data_root);
-    let tmp = data_root.join("profile.json.tmp");
+    let tmp = data_root.join(format!("profile-{}.tmp", uuid::Uuid::new_v4()));
     let json = serde_json::to_string_pretty(profile)?;
     fs::write(&tmp, json.as_bytes())
         .with_context(|| format!("Не удалось записать {}", tmp.display()))?;
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-    }
     fs::rename(&tmp, &path)
         .with_context(|| format!("Не удалось сохранить профиль {}", path.display()))?;
     Ok(path)
@@ -193,49 +193,43 @@ fn find_live_gpu<'a>(
     saved: &GpuProfileTarget,
     live: &'a [GpuAdapterDetails],
 ) -> Option<&'a GpuAdapterDetails> {
-    if let Some(id) = &saved.matching_device_id {
-        if let Some(found) = live.iter().find(|g| {
-            g.matching_device_id
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case(id))
-        }) {
-            return Some(found);
-        }
-    }
-    if let Some(found) = live.iter().find(|g| {
+    let mut candidates = live.iter().filter(|g| {
         g.target.vendor.label().eq_ignore_ascii_case(&saved.vendor)
-            && g.target.name.eq_ignore_ascii_case(&saved.name)
-    }) {
-        return Some(found);
-    }
-    let same_vendor: Vec<&GpuAdapterDetails> = live
-        .iter()
-        .filter(|g| g.target.vendor.label().eq_ignore_ascii_case(&saved.vendor))
-        .collect();
-    if same_vendor.len() == 1 {
-        return Some(same_vendor[0]);
-    }
-    None
+            && match saved
+                .matching_device_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+            {
+                Some(id) => g
+                    .matching_device_id
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(id)),
+                None => !saved.name.is_empty() && g.target.name.eq_ignore_ascii_case(&saved.name),
+            }
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
 }
 
 fn find_live_nic<'a>(
     saved: &NicProfileTarget,
     live: &'a [NetworkAdapterAudit],
 ) -> Option<&'a NetworkAdapterAudit> {
-    if !saved.component_id.is_empty() {
-        if let Some(found) = live.iter().find(|n| {
-            n.adapter
-                .component_id
-                .eq_ignore_ascii_case(&saved.component_id)
-        }) {
-            return Some(found);
-        }
-    }
-    live.iter().find(|n| {
-        n.adapter
-            .driver_desc
-            .eq_ignore_ascii_case(&saved.driver_desc)
-    })
+    let mut candidates = live.iter().filter(|n| {
+        !n.adapter.is_usb_or_rndis
+            && if saved.component_id.is_empty() {
+                !saved.driver_desc.is_empty()
+                    && n.adapter
+                        .driver_desc
+                        .eq_ignore_ascii_case(&saved.driver_desc)
+            } else {
+                n.adapter
+                    .component_id
+                    .eq_ignore_ascii_case(&saved.component_id)
+            }
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
 }
 
 /// Captures a complete desired PcProfile from whatever is currently active/applied on this PC.
@@ -247,7 +241,9 @@ pub fn capture_profile_from_snapshot(snap: &FullPcSnapshot) -> PcProfile {
         os_build_full: snap.os.full_build_string(),
         gpus: Vec::new(),
         nics: Vec::new(),
-        win32_priority_separation: snap.win32_priority_separation,
+        win32_priority_separation: snap
+            .win32_priority_separation
+            .filter(|&value| value == 0x18),
         power_scheme_guid: snap.power.active_guid.map(|g| g.to_string()),
         power_scheme_name: if snap.power.active_name.is_empty() {
             None
@@ -369,6 +365,7 @@ pub fn evaluate_drift(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileDrif
     // 1. GPU Driver Watchdog
     for saved in &profile.gpus {
         let Some(live) = find_live_gpu(saved, &snap.gpu_adapters) else {
+            report.unresolved_devices.push(saved.name.clone());
             continue;
         };
         let wanted: HashSet<&str> = saved.selected_keys.iter().map(String::as_str).collect();
@@ -408,6 +405,7 @@ pub fn evaluate_drift(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileDrif
     // 2. NIC Driver Watchdog
     for saved in &profile.nics {
         let Some(live) = find_live_nic(saved, &snap.network_adapters) else {
+            report.unresolved_devices.push(saved.driver_desc.clone());
             continue;
         };
         let Some(mode) = parse_network_mode(&saved.mode) else {
@@ -464,7 +462,10 @@ pub fn evaluate_drift(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileDrif
     }
 
     // 3. Win32PrioritySeparation
-    if let Some(wanted_prio) = profile.win32_priority_separation {
+    if let Some(wanted_prio) = profile
+        .win32_priority_separation
+        .filter(|&value| value == 0x18)
+    {
         if snap.win32_priority_separation != Some(wanted_prio) {
             report.win32_priority_drifted = true;
             report.total_drifted_keys += 1;
@@ -505,7 +506,7 @@ fn ops_for_category(cat_id: &str) -> Option<Vec<RegEntrySpec>> {
         "game_mode" => Some(tweaks::game_mode_disable_ops()),
         "mouse_accel" => Some(tweaks::mouse_acceleration_disable_ops()),
         "notifications" => Some(tweaks::notifications_disable_ops()),
-        "kernel" => Some(tweaks::kernel_latency_bundle_ops()),
+        "kernel" => Some(tweaks::clock_interrupts_core0_ops()),
         "mmcss" => Some(tweaks::mmcss_optimize_ops()),
         "uac" => Some(tweaks::uac_disable_ops()),
         "services_safe" => Some(tweaks::services_safe_disable_ops()),
@@ -589,7 +590,10 @@ pub fn build_resync_plan(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileR
     }
 
     // 3. Win32PrioritySeparation
-    if let Some(wanted_prio) = profile.win32_priority_separation {
+    if let Some(wanted_prio) = profile
+        .win32_priority_separation
+        .filter(|&value| value == 0x18)
+    {
         if snap.win32_priority_separation != Some(wanted_prio) {
             plan.ops
                 .extend(tweaks::win32_priority_separation_ops(wanted_prio));
@@ -598,7 +602,7 @@ pub fn build_resync_plan(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileR
         }
     }
 
-    // 4. Categories (build-aware for MPO on Win11 25H2/26H2+)
+    // 4. Restore the selected registry categories.
     for (cat_id, &wanted_enabled) in &profile.categories {
         if !wanted_enabled {
             continue;
@@ -640,6 +644,22 @@ mod tests {
         inspector,
         registry::{apply_with_backup, Hive, MockRegistry, RegValue},
     };
+
+    #[test]
+    fn legacy_profile_only_resyncs_llc_clock_and_ignores_non_llc_quantum() {
+        let reg = MockRegistry::new();
+        let snap = inspector::collect_snapshot_with_store(&reg, None, None, false);
+        let mut profile = PcProfile {
+            win32_priority_separation: Some(0x26),
+            ..Default::default()
+        };
+        profile.categories.insert("kernel".to_owned(), true);
+        assert_eq!(snap.category("kernel").unwrap().summary.total, 1);
+        assert_eq!(
+            build_resync_plan(&profile, &snap).ops,
+            tweaks::clock_interrupts_core0_ops()
+        );
+    }
 
     fn seed_nvidia_pc(reg: &mut MockRegistry, slot: &str, driver_ver: &str, build: &str, ubr: u32) {
         let pnp = r"PCI\VEN_10DE&DEV_2882&SUBSYS_000010DE&REV_A1\4&1234&0&0008";
@@ -721,6 +741,28 @@ mod tests {
             "InfPath",
             RegValue::String(format!("oem{slot}.inf")),
         );
+    }
+
+    #[test]
+    fn profile_ignores_replacement_and_ambiguous_adapters() {
+        let mut reg = MockRegistry::new();
+        seed_nvidia_pc(&mut reg, "0000", "32.0.15.9186", "26200", 4000);
+        let slot = format!(r"{CLASS_PREFIX}\{DISPLAY_CLASS_GUID}\0000");
+        let ops = gpu::build_gpu_ops(GpuVendor::Nvidia, true, &slot).unwrap();
+        apply_with_backup(&mut reg, "GPU", &ops, None).unwrap();
+        let mut snap = inspector::collect_snapshot_with_store(&reg, None, None, false);
+        let saved = capture_profile_from_snapshot(&snap);
+        let original = snap.gpu_adapters[0].clone();
+        snap.gpu_adapters.push(original.clone());
+        assert!(find_live_gpu(&saved.gpus[0], &snap.gpu_adapters).is_none());
+        snap.gpu_adapters.pop();
+        snap.gpu_adapters[0].matching_device_id = Some("other".into());
+        snap.gpu_adapters[0].target.name = "Replacement".into();
+        assert_eq!(
+            evaluate_drift(&saved, &snap).unresolved_devices,
+            vec![original.target.name]
+        );
+        assert!(build_resync_plan(&saved, &snap).ops.is_empty());
     }
 
     #[test]

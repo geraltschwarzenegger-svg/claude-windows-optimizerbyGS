@@ -1,7 +1,7 @@
 //! Native, read-only diagnostic report. This module never applies system tweaks.
 use crate::{
     bundle::Bundle,
-    gpu, host,
+    gpu, host, network,
     power::{self, PowerCommand},
     registry::{Hive, RegStore, RegValue, WindowsRegistry},
 };
@@ -75,7 +75,17 @@ fn collect_gpu_targets(store: &impl RegStore) -> Vec<Value> {
         .unwrap_or_default()
         .into_iter()
         .map(|target| {
+            let info = gpu::inspect_gpu_adapter(store, &target);
             json!({
+                "driver_version":info.driver_version,
+                "driver_date":info.driver_date,
+                "provider":info.provider_name,
+                "inf_path":info.inf_path,
+                "sys_file":info.sys_file,
+                "vram_bytes":info.vram_bytes,
+                "registry_matches":info.summary.applied,
+                "registry_total":info.summary.total,
+                "registry_unreadable":info.summary.access_denied,
                 "vendor": target.vendor.label(),
                 "name": target.name,
                 "instance_id": target.instance_id,
@@ -119,10 +129,6 @@ pub fn collect_with_store(
             "NVIDIA Profile Inspector",
             &["Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe"][..],
         ),
-        (
-            "Power Scheme Manager",
-            &["Resources/POWER-SCHEME-MANAGER/POWER-SCHEME-MANAGER.exe"][..],
-        ),
     ]
     .into_iter()
     .map(|(name, paths)| {
@@ -133,6 +139,20 @@ pub fn collect_with_store(
     })
     .collect::<Vec<_>>();
 
+    let ethernet = match network::discover_wired_adapters(store) {
+        Ok(adapters) => json!({"adapters":adapters.iter().map(|a|json!({
+            "name":a.driver_desc,
+            "service":a.service,
+            "driver_version":a.driver_version,
+            "driver_date":a.driver_date,
+            "provider":a.provider_name,
+            "inf_path":a.inf_path,
+            "sys_file":a.sys_file,
+            "stack_hint":(a.driver_stack!=network::DriverStack::Unknown).then(||a.driver_stack.label()),
+            "usb_or_rndis":a.is_usb_or_rndis,
+        })).collect::<Vec<_>>()}),
+        Err(error) => json!({"adapters":[],"error":error.to_string()}),
+    };
     let mut errors = Vec::new();
     let schemes = match power::list(runner) {
         Ok(rows) => rows
@@ -168,6 +188,8 @@ pub fn collect_with_store(
         "resource_root": bundle.external(),
         "resource_source": if bundle.external().is_some() { "external" } else { "embedded" },
         "resources": resources,
+        "power_manager": "built-in",
+        "ethernet": ethernet,
         "power": {
             "active_guid": active_guid,
             "schemes": schemes,
@@ -250,6 +272,12 @@ mod tests {
             .any(|resource| resource["name"] == "Exovance v2.3 (Arsenza)"
                 && resource["present"] == true));
         assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["power_manager"], "built-in");
+        assert!(report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["present"] == true));
         assert!(report["power"]["errors"].as_array().unwrap().is_empty());
     }
 
@@ -313,6 +341,22 @@ mod tests {
             ),
         );
 
+        store.seed(
+            Hive::Hklm,
+            &format!(r"{}\{}\0000", gpu::CLASS_PREFIX, gpu::DISPLAY_CLASS_GUID),
+            "DriverVersion",
+            RegValue::String("32.0.15.9186".into()),
+        );
+        let nic = format!(r"{}\0001", network::NET_CLASS_KEY);
+        for (name, value) in [
+            ("DriverDesc", RegValue::String("Realtek".into())),
+            ("NetCfgInstanceId", RegValue::String("example".into())),
+            ("Characteristics", RegValue::Dword(4)),
+            ("*IfType", RegValue::Dword(6)),
+            ("DriverVersion", RegValue::String("1.2.3.4".into())),
+        ] {
+            store.seed(Hive::Hklm, &nic, name, value);
+        }
         let mut runner = FakePower {
             calls: Vec::new(),
             fail: false,
@@ -322,6 +366,15 @@ mod tests {
         assert_eq!(report["kernel_tweaks"]["VbsEnabled"], 0);
         assert!(report["kernel_tweaks"]["EnableLUA"].is_null());
         assert_eq!(report["gpu_targets"][0]["name"], "NVIDIA GeForce RTX 4090");
+        assert_eq!(
+            report["gpu_targets"][0]["driver_version"],
+            "591.86 (32.0.15.9186)"
+        );
+        assert_eq!(
+            report["ethernet"]["adapters"][0]["driver_version"],
+            "1.2.3.4"
+        );
+        assert!(report["ethernet"]["adapters"][0]["stack_hint"].is_null());
     }
 
     #[test]

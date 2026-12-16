@@ -2,7 +2,7 @@ use crate::{
     journal::Journal,
     model::{Entry, Help},
     registry::{
-        self, ApplyReport, BackupSnapshot, Hive, RegEntrySpec, RegStore, RegValue, RestoreReport,
+        self, ApplyReport, BackupSnapshot, Hive, RegEntrySpec, RegStore, RestoreReport,
         WindowsRegistry,
     },
     ui::Ui,
@@ -10,8 +10,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::{
-    fs::{self, File},
-    io::Read,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -23,8 +22,7 @@ const GAME_BAR_KEY: &str = r"SOFTWARE\Microsoft\GameBar";
 const HAGS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
 const PRIORITY_CONTROL_KEY: &str = r"SYSTEM\CurrentControlSet\Control\PriorityControl";
 const KERNEL_SESSION_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
-const MEMORY_MGMT_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
-const MMCSS_SERVICE_KEY: &str = r"SYSTEM\CurrentControlSet\Services\MMCSS";
+pub(crate) const MMCSS_SERVICE_KEY: &str = r"SYSTEM\CurrentControlSet\Services\MMCSS";
 const MMCSS_PROFILE_KEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
 const MMCSS_AUDIO_KEY: &str =
@@ -33,9 +31,6 @@ const MMCSS_PRO_AUDIO_KEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Pro Audio";
 const MMCSS_PLAYBACK_KEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Playback";
-const NIC_CLASS_KEY: &str =
-    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
-
 pub const SAFE_SERVICES: &[&str] = &[
     "Themes",
     "Spooler",
@@ -71,30 +66,6 @@ pub const LLC_SERVICE_DEFAULTS: &[(&str, u32)] = &[
     ("AMD Crash Defender Service", 2),
     ("AMD External Events Utility", 2),
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverStack {
-    Ndis,
-    NetAdapterCx,
-}
-
-impl DriverStack {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ndis => "NDIS",
-            Self::NetAdapterCx => "NetAdapterCx",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NicStackInfo {
-    pub class_subkey: String,
-    pub driver_desc: String,
-    pub service: String,
-    pub image_path: Option<String>,
-    pub stack: DriverStack,
-}
 
 pub fn uac_disable_ops() -> Vec<RegEntrySpec> {
     [
@@ -275,58 +246,6 @@ pub fn clock_interrupts_core0_ops() -> Vec<RegEntrySpec> {
     )]
 }
 
-pub fn global_timer_resolution_ops() -> Vec<RegEntrySpec> {
-    vec![RegEntrySpec::dword(
-        Hive::Hklm,
-        KERNEL_SESSION_KEY,
-        "GlobalTimerResolutionRequests",
-        1,
-        true,
-    )]
-}
-
-pub fn disable_page_combining_ops() -> Vec<RegEntrySpec> {
-    vec![RegEntrySpec::dword(
-        Hive::Hklm,
-        MEMORY_MGMT_KEY,
-        "DisablePageCombining",
-        1,
-        true,
-    )]
-}
-
-pub fn kernel_latency_bundle_ops() -> Vec<RegEntrySpec> {
-    vec![
-        RegEntrySpec::dword(
-            Hive::Hklm,
-            KERNEL_SESSION_KEY,
-            "SerializeTimerExpiration",
-            1,
-            true,
-        ),
-        RegEntrySpec::dword(
-            Hive::Hklm,
-            KERNEL_SESSION_KEY,
-            "GlobalTimerResolutionRequests",
-            1,
-            true,
-        ),
-        RegEntrySpec::dword(Hive::Hklm, MEMORY_MGMT_KEY, "DisablePageCombining", 1, true),
-    ]
-}
-
-pub fn clock_interrupts_restore_ops() -> Vec<RegEntrySpec> {
-    vec![
-        RegEntrySpec::delete(Hive::Hklm, KERNEL_SESSION_KEY, "SerializeTimerExpiration"),
-        RegEntrySpec::delete(
-            Hive::Hklm,
-            KERNEL_SESSION_KEY,
-            "GlobalTimerResolutionRequests",
-        ),
-        RegEntrySpec::delete(Hive::Hklm, MEMORY_MGMT_KEY, "DisablePageCombining"),
-    ]
-}
-
 fn service_subkey(service: &str) -> String {
     format!(r"SYSTEM\CurrentControlSet\Services\{service}")
 }
@@ -466,16 +385,6 @@ pub fn mmcss_fix_audio_stutters_ops() -> Vec<RegEntrySpec> {
     ops
 }
 
-pub fn mmcss_disable_network_throttling_ops() -> Vec<RegEntrySpec> {
-    vec![RegEntrySpec::dword(
-        Hive::Hklm,
-        MMCSS_PROFILE_KEY,
-        "NetworkThrottlingIndex",
-        0xffff_ffff,
-        true,
-    )]
-}
-
 /// Disables Windows pointer acceleration (LLC V5 exact registry preset).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn mouse_acceleration_disable_ops() -> Vec<RegEntrySpec> {
@@ -487,17 +396,6 @@ pub fn mouse_acceleration_disable_ops() -> Vec<RegEntrySpec> {
     ]
 }
 
-/// Restores Windows default pointer acceleration (1 / 6 / 10).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn mouse_acceleration_enable_ops() -> Vec<RegEntrySpec> {
-    let key = r"Control Panel\Mouse";
-    vec![
-        RegEntrySpec::sz(Hive::Hkcu, key, "MouseSpeed", "1", true),
-        RegEntrySpec::sz(Hive::Hkcu, key, "MouseThreshold1", "6", true),
-        RegEntrySpec::sz(Hive::Hkcu, key, "MouseThreshold2", "10", true),
-    ]
-}
-
 /// Disables Windows Toast / Action Center / Security notifications (LLC V5 exact 14-key preset).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
@@ -505,9 +403,9 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
     let settings = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings";
     let policy_push = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications";
     let policy_explorer = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
-    let adv_explorer = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let explorer_policy = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let policy_sec = r"SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications";
-    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\System";
+    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications";
     vec![
         RegEntrySpec::dword(Hive::Hkcu, push, "ToastEnabled", 0, true),
         RegEntrySpec::dword(
@@ -573,7 +471,13 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
             1,
             true,
         ),
-        RegEntrySpec::dword(Hive::Hkcu, adv_explorer, "TaskbarNoNotification", 1, true),
+        RegEntrySpec::dword(
+            Hive::Hkcu,
+            explorer_policy,
+            "TaskbarNoNotification",
+            1,
+            true,
+        ),
         RegEntrySpec::dword(Hive::Hklm, policy_sec, "DisableNotifications", 1, true),
         RegEntrySpec::dword(
             Hive::Hklm,
@@ -583,185 +487,13 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
             true,
         ),
         RegEntrySpec::dword(
-            Hive::Hklm,
+            Hive::Hkcu,
             policy_acct,
             "DisableAccountNotifications",
             1,
             true,
         ),
     ]
-}
-
-/// Restores Windows notifications defaults by removing the 14 notification policy overrides.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn notifications_enable_ops() -> Vec<RegEntrySpec> {
-    let push = r"SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications";
-    let settings = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings";
-    let policy_push = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications";
-    let policy_explorer = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
-    let adv_explorer = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-    let policy_sec = r"SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications";
-    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\System";
-    vec![
-        RegEntrySpec::dword(Hive::Hkcu, push, "ToastEnabled", 1, true),
-        RegEntrySpec::dword(
-            Hive::Hkcu,
-            settings,
-            "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
-            1,
-            true,
-        ),
-        RegEntrySpec::delete(Hive::Hkcu, policy_push, "NoToastApplicationNotification"),
-        RegEntrySpec::delete(Hive::Hklm, policy_push, "NoToastApplicationNotification"),
-        RegEntrySpec::delete(
-            Hive::Hkcu,
-            policy_push,
-            "NoToastApplicationNotificationOnLockScreen",
-        ),
-        RegEntrySpec::delete(Hive::Hkcu, policy_push, "NoTileApplicationNotification"),
-        RegEntrySpec::delete(Hive::Hkcu, policy_push, "DisallowNotificationMirroring"),
-        RegEntrySpec::delete(Hive::Hklm, policy_push, "NoCloudApplicationNotification"),
-        RegEntrySpec::delete(Hive::Hkcu, policy_explorer, "DisableNotificationCenter"),
-        RegEntrySpec::delete(Hive::Hklm, policy_explorer, "DisableNotificationCenter"),
-        RegEntrySpec::delete(Hive::Hkcu, adv_explorer, "TaskbarNoNotification"),
-        RegEntrySpec::delete(Hive::Hklm, policy_sec, "DisableNotifications"),
-        RegEntrySpec::delete(Hive::Hklm, policy_sec, "DisableEnhancedNotifications"),
-        RegEntrySpec::delete(Hive::Hklm, policy_acct, "DisableAccountNotifications"),
-    ]
-}
-
-pub fn classify_driver_bytes(bytes: &[u8]) -> DriverStack {
-    if bytes
-        .windows(10)
-        .any(|window| window.eq_ignore_ascii_case(b"NetAdapter"))
-    {
-        DriverStack::NetAdapterCx
-    } else {
-        DriverStack::Ndis
-    }
-}
-
-fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
-    let n = needle.as_bytes();
-    if n.is_empty() || haystack.len() < n.len() {
-        return None;
-    }
-    haystack
-        .as_bytes()
-        .windows(n.len())
-        .position(|w| w.eq_ignore_ascii_case(n))
-}
-
-fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = text.get(..prefix.len())?;
-    if head.eq_ignore_ascii_case(prefix) {
-        Some(&text[prefix.len()..])
-    } else {
-        None
-    }
-}
-
-fn replace_ignore_ascii_case(text: &str, needle: &str, replacement: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = find_ascii_case_insensitive(rest, needle) {
-        out.push_str(&rest[..idx]);
-        out.push_str(replacement);
-        rest = &rest[idx + needle.len()..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn resolve_driver_image_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    let mut path_str = if let Some(rest) = trimmed.strip_prefix('"') {
-        match rest.find('"') {
-            Some(end) => &rest[..end],
-            None => rest,
-        }
-    } else if let Some(idx) = find_ascii_case_insensitive(trimmed, ".sys") {
-        &trimmed[..idx + 4]
-    } else {
-        trimmed.split_whitespace().next().unwrap_or(trimmed)
-    }
-    .to_string();
-
-    let system_root = std::env::var("SystemRoot")
-        .or_else(|_| std::env::var("windir"))
-        .unwrap_or_else(|_| r"C:\Windows".to_string());
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&path_str, r"\??\") {
-        path_str = rest.to_string();
-    }
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&path_str, r"\SystemRoot") {
-        path_str = format!("{system_root}{rest}");
-    } else if strip_prefix_ignore_ascii_case(&path_str, "System32").is_some() {
-        return PathBuf::from(&system_root).join(&path_str);
-    }
-    path_str = replace_ignore_ascii_case(&path_str, "%SystemRoot%", &system_root);
-
-    PathBuf::from(path_str)
-}
-
-fn read_reg_text(store: &impl RegStore, hive: Hive, subkey: &str, name: &str) -> Option<String> {
-    match store.read_value(hive, subkey, name).ok().flatten()? {
-        RegValue::String(s) | RegValue::ExpandString(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        _ => None,
-    }
-}
-
-fn classify_driver_file(path: &Path) -> DriverStack {
-    let Ok(file) = File::open(path) else {
-        return DriverStack::Ndis;
-    };
-    let mut buf = Vec::new();
-    if file.take(1_048_576).read_to_end(&mut buf).is_err() {
-        return DriverStack::Ndis;
-    }
-    classify_driver_bytes(&buf)
-}
-
-pub fn detect_nic_stacks(store: &impl RegStore) -> Vec<NicStackInfo> {
-    let mut subkeys = store
-        .enum_subkeys(Hive::Hklm, NIC_CLASS_KEY)
-        .unwrap_or_default();
-    subkeys.sort();
-
-    let mut out = Vec::new();
-    for sub in subkeys {
-        let adapter_key = format!(r"{NIC_CLASS_KEY}\{sub}");
-        let ndi_key = format!(r"{adapter_key}\Ndi");
-        let Some(service_raw) = read_reg_text(store, Hive::Hklm, &ndi_key, "Service") else {
-            continue;
-        };
-        let service = service_raw.trim_end_matches('.').trim().to_string();
-        if service.is_empty() {
-            continue;
-        }
-        let driver_desc = read_reg_text(store, Hive::Hklm, &adapter_key, "DriverDesc")
-            .unwrap_or_else(|| service.clone());
-        let image_path = read_reg_text(store, Hive::Hklm, &service_subkey(&service), "ImagePath");
-        let stack = match &image_path {
-            Some(raw) => classify_driver_file(&resolve_driver_image_path(raw)),
-            None => DriverStack::Ndis,
-        };
-        out.push(NicStackInfo {
-            class_subkey: sub,
-            driver_desc,
-            service,
-            image_path,
-            stack,
-        });
-    }
-    out
 }
 
 fn status(log: &Journal) -> String {
@@ -1157,48 +889,21 @@ pub fn run_hags(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
     }
 }
 
-pub fn run_win32_priority_separation(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
+pub fn run_win32_priority_separation(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<()> {
     loop {
         let entries = vec![
             menu_entry(
                 0,
-                "0x18 (24) - Low Latency Corp (Fixed Short, High Foreground)",
+                "0x18 (24) · LLC",
                 "0x18",
-                "Стандартный выбор LLC: фиксированный короткий квант с высоким приоритетом активного окна.",
+                "Длинный фиксированный квант без увеличения доли активного окна.",
                 "Записывает Win32PrioritySeparation = 0x18 (24).",
                 r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
                 "Основной пресет LLC.",
             ),
-            menu_entry(
-                1,
-                "0x26 (38) - Short Variable High Foreground Boost",
-                "0x26",
-                "Классический игровой вариант: короткий переменный квант с максимальным бустом.",
-                "Записывает Win32PrioritySeparation = 0x26 (38).",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
-                "Альтернатива для тестирования плавности frametime.",
-            ),
-            menu_entry(
-                2,
-                "0x02 (2) - Windows Default",
-                "0x02",
-                "Стандартное значение планировщика Windows по умолчанию.",
-                "Записывает Win32PrioritySeparation = 0x02 (2).",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl",
-                "Используй для возврата к поведению Windows по умолчанию.",
-            ),
-            menu_entry(
-                3,
-                "Откат из резервной копии",
-                "rollback",
-                "Восстановить прежние значения из backup-*.json.",
-                "Открывает список сохранённых резервных копий.",
-                "logs/rust",
-                "Безопасный возврат.",
-            ),
-            Entry::action(4, "Back", "back"),
+            Entry::action(1, "Назад", "back"),
         ];
-        let Some(choice) = ui.choose("Win32PrioritySeparation · Rust", &entries, &status(log))?
+        let Some(choice) = ui.choose("Win32PrioritySeparation · LLC", &entries, &status(log))?
         else {
             return Ok(());
         };
@@ -1210,27 +915,12 @@ pub fn run_win32_priority_separation(ui: &mut Ui, root: &Path, log: &mut Journal
                 "win32_priority_18",
                 &win32_priority_separation_ops(0x18),
             )?,
-            1 => apply_and_report(
-                ui,
-                log,
-                "Win32PrioritySeparation 0x26",
-                "win32_priority_26",
-                &win32_priority_separation_ops(0x26),
-            )?,
-            2 => apply_and_report(
-                ui,
-                log,
-                "Win32PrioritySeparation Default (0x02)",
-                "win32_priority_02",
-                &win32_priority_separation_ops(0x02),
-            )?,
-            3 => run_rollback_menu(ui, root, log)?,
             _ => return Ok(()),
         }
     }
 }
 
-pub fn run_clock_interrupts(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
+pub fn run_clock_interrupts(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<()> {
     loop {
         let entries = vec![
             menu_entry(
@@ -1242,55 +932,9 @@ pub fn run_clock_interrupts(ui: &mut Ui, root: &Path, log: &mut Journal) -> Resu
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
                 "Экспериментальный параметр; проверяй стабильность после перезагрузки.",
             ),
-            menu_entry(
-                1,
-                "GlobalTimerResolutionRequests = 1 (Win11 22H2+)",
-                "global_timer",
-                "Распространение запросов разрешения таймера на все процессы в Windows 11 22H2+.",
-                "Записывает GlobalTimerResolutionRequests = 1.",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel",
-                "Документированный параметр Win11 22H2+ для утилит 0.5 мс таймера.",
-            ),
-            menu_entry(
-                2,
-                "DisablePageCombining = 1 (Memory Management)",
-                "page_combining",
-                "Отключает фоновое объединение страниц памяти в ядре.",
-                "Записывает DisablePageCombining = 1.",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
-                "Может снизить фоновые скачки DPC ценой чуть большего расхода RAM.",
-            ),
-            menu_entry(
-                3,
-                "Kernel Latency Bundle (Все 3 параметра = 1)",
-                "bundle",
-                "Объединённый набор: SerializeTimerExpiration, GlobalTimerResolutionRequests и DisablePageCombining.",
-                "Записывает все 3 параметра ядра и памяти в 1.",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\{kernel, Memory Management}",
-                "Рекомендуется протестировать и сравнить с базой; откат удалит созданные ключи.",
-            ),
-            menu_entry(
-                4,
-                "Restore Defaults (Удалить необязательные параметры)",
-                "restore",
-                "Удаляет SerializeTimerExpiration, GlobalTimerResolutionRequests и DisablePageCombining.",
-                "Удаляет указанные параметры из реестра (при отсутствии не меняет систему).",
-                r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\{kernel, Memory Management}",
-                "Возвращает поведение ядра Windows к состоянию по умолчанию.",
-            ),
-            menu_entry(
-                5,
-                "Откат из резервной копии",
-                "rollback",
-                "Восстановить прежние значения из backup-*.json.",
-                "Открывает список сохранённых резервных копий.",
-                "logs/rust",
-                "Безопасный возврат.",
-            ),
-            Entry::action(6, "Back", "back"),
+            Entry::action(1, "Назад", "back"),
         ];
-        let Some(choice) = ui.choose("Clock Interrupts & Kernel · Rust", &entries, &status(log))?
-        else {
+        let Some(choice) = ui.choose("Clock Interrupts · LLC", &entries, &status(log))? else {
             return Ok(());
         };
         match choice {
@@ -1301,35 +945,6 @@ pub fn run_clock_interrupts(ui: &mut Ui, root: &Path, log: &mut Journal) -> Resu
                 "clock_interrupts_core0",
                 &clock_interrupts_core0_ops(),
             )?,
-            1 => apply_and_report(
-                ui,
-                log,
-                "GlobalTimerResolutionRequests",
-                "global_timer_resolution",
-                &global_timer_resolution_ops(),
-            )?,
-            2 => apply_and_report(
-                ui,
-                log,
-                "DisablePageCombining",
-                "disable_page_combining",
-                &disable_page_combining_ops(),
-            )?,
-            3 => apply_and_report(
-                ui,
-                log,
-                "Kernel Latency Bundle",
-                "kernel_latency_bundle",
-                &kernel_latency_bundle_ops(),
-            )?,
-            4 => apply_and_report(
-                ui,
-                log,
-                "Restore Clock & Kernel Defaults",
-                "clock_interrupts_restore",
-                &clock_interrupts_restore_ops(),
-            )?,
-            5 => run_rollback_menu(ui, root, log)?,
             _ => return Ok(()),
         }
     }
@@ -1423,18 +1038,8 @@ pub fn run_services(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
     }
 }
 
-pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
+pub fn run_mmcss(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<()> {
     loop {
-        let nics = detect_nic_stacks(&WindowsRegistry::new());
-        let nic_summary = if nics.is_empty() {
-            "NIC: не обнаружено".to_string()
-        } else {
-            nics.iter()
-                .map(|n| format!("{} [{}]", n.driver_desc, n.stack.as_str()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-
         let entries = vec![
             menu_entry(
                 0,
@@ -1472,36 +1077,9 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
                 MMCSS_PROFILE_KEY,
                 "Используй при реальных заиканиях и треске звука.",
             ),
-            menu_entry(
-                4,
-                "Disable Network Throttling (NetworkThrottlingIndex = 0xffffffff)",
-                "net_throttle_off",
-                "Полностью отключает сетевое троттлирование мультимедиа-планировщика.",
-                "Записывает NetworkThrottlingIndex = 0xffffffff.",
-                MMCSS_PROFILE_KEY,
-                "Полезно для тестов, если фоновое аудио конкурирует с сетевым трафиком.",
-            ),
-            menu_entry(
-                5,
-                "Проверить стек NIC (NDIS vs NetAdapterCx)",
-                "detect_nic",
-                &format!("Обнаруженные адаптеры: {nic_summary}"),
-                "Читает драйверы сетевых адаптеров из реестра и проверяет бинарник .sys на NetAdapterCx.",
-                NIC_CLASS_KEY,
-                "Только чтение — реестр не изменяется.",
-            ),
-            menu_entry(
-                6,
-                "Откат из резервной копии",
-                "rollback",
-                "Восстановить прежние значения из backup-*.json.",
-                "Открывает список сохранённых резервных копий.",
-                "logs/rust",
-                "Безопасный возврат.",
-            ),
-            Entry::action(7, "Back", "back"),
+            Entry::action(4, "Назад", "back"),
         ];
-        let Some(choice) = ui.choose("MMCSS · Rust", &entries, &status(log))? else {
+        let Some(choice) = ui.choose("MMCSS · LLC", &entries, &status(log))? else {
             return Ok(());
         };
         match choice {
@@ -1527,34 +1105,6 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
                 "mmcss_fix_audio",
                 &mmcss_fix_audio_stutters_ops(),
             )?,
-            4 => apply_and_report(
-                ui,
-                log,
-                "Disable MMCSS Network Throttling",
-                "mmcss_net_throttling_off",
-                &mmcss_disable_network_throttling_ops(),
-            )?,
-            5 => {
-                let text = if nics.is_empty() {
-                    "Сетевые адаптеры с Ndi\\Service не обнаружены.".to_string()
-                } else {
-                    nics.iter()
-                        .map(|n| {
-                            format!(
-                                "[{}] {} ({})\n   Служба: {}\n   Драйвер: {}",
-                                n.class_subkey,
-                                n.driver_desc,
-                                n.stack.as_str(),
-                                n.service,
-                                n.image_path.as_deref().unwrap_or("<нет ImagePath>")
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n")
-                };
-                ui.text("Стек сетевых адаптеров", &text, &status(log))?;
-            }
-            6 => run_rollback_menu(ui, root, log)?,
             _ => return Ok(()),
         }
     }
@@ -1579,7 +1129,7 @@ pub fn handle_route(ui: &mut Ui, root: &Path, route: &str, log: &mut Journal) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::{MockRegistry, RegAction};
+    use crate::registry::{MockRegistry, RegAction, RegValue};
 
     #[test]
     fn uac_presets_have_exact_counts_and_values() {
@@ -1681,12 +1231,6 @@ mod tests {
             )]
         );
         assert_eq!(clock_interrupts_core0_ops().len(), 1);
-        assert_eq!(kernel_latency_bundle_ops().len(), 3);
-        assert_eq!(clock_interrupts_restore_ops().len(), 3);
-        assert!(matches!(
-            clock_interrupts_restore_ops()[0].action,
-            RegAction::DeleteValue
-        ));
     }
 
     #[test]
@@ -1741,20 +1285,20 @@ mod tests {
         assert_eq!(mmcss_disable_ops().len(), 1);
         assert_eq!(mmcss_optimize_ops().len(), 15);
         assert_eq!(mmcss_fix_audio_stutters_ops().len(), 7);
-        assert_eq!(
-            mmcss_disable_network_throttling_ops(),
-            vec![RegEntrySpec::dword(
-                Hive::Hklm,
-                MMCSS_PROFILE_KEY,
-                "NetworkThrottlingIndex",
-                0xffff_ffff,
-                true
-            )]
-        );
+        assert!(mmcss_optimize_ops().contains(&RegEntrySpec::dword(
+            Hive::Hklm,
+            MMCSS_PROFILE_KEY,
+            "NetworkThrottlingIndex",
+            10,
+            true
+        )));
     }
 
     #[test]
     fn classify_driver_bytes_distinguishes_netadaptercx_and_ndis() {
+        use crate::network::{
+            detect_driver_stack_from_bytes as classify_driver_bytes, DriverStack,
+        };
         assert_eq!(
             classify_driver_bytes(b"\x00\x01NetAdapterCx.sys\x00"),
             DriverStack::NetAdapterCx
@@ -1767,83 +1311,19 @@ mod tests {
             classify_driver_bytes(b"MZ...NDIS680...rt640x64.sys"),
             DriverStack::Ndis
         );
-        assert_eq!(classify_driver_bytes(b""), DriverStack::Ndis);
-    }
-
-    #[test]
-    fn detect_nic_stacks_reads_mock_registry_and_driver_binary() {
-        let tmp = std::env::temp_dir().join(format!("exovance-nic-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&tmp).unwrap();
-        let cx_sys = tmp.join("rtcx21x64.sys");
-        let ndis_sys = tmp.join("e1d68x64.sys");
-        fs::write(&cx_sys, b"MZ\x90\x00NetAdapterCx\x00").unwrap();
-        fs::write(&ndis_sys, b"MZ\x90\x00NDIS_MINIPORT\x00").unwrap();
-
-        let mut reg = MockRegistry::new();
-        reg.seed(
-            Hive::Hklm,
-            &format!(r"{NIC_CLASS_KEY}\0001"),
-            "DriverDesc",
-            RegValue::String("Realtek Gaming 2.5GbE".into()),
-        );
-        reg.seed(
-            Hive::Hklm,
-            &format!(r"{NIC_CLASS_KEY}\0001\Ndi"),
-            "Service",
-            RegValue::String("rtcx21".into()),
-        );
-        reg.seed(
-            Hive::Hklm,
-            &service_subkey("rtcx21"),
-            "ImagePath",
-            RegValue::ExpandString(cx_sys.display().to_string()),
-        );
-
-        reg.seed(
-            Hive::Hklm,
-            &format!(r"{NIC_CLASS_KEY}\0002"),
-            "DriverDesc",
-            RegValue::String("Intel I219-V".into()),
-        );
-        reg.seed(
-            Hive::Hklm,
-            &format!(r"{NIC_CLASS_KEY}\0002\Ndi"),
-            "Service",
-            RegValue::String("e1dexpress".into()),
-        );
-        reg.seed(
-            Hive::Hklm,
-            &service_subkey("e1dexpress"),
-            "ImagePath",
-            RegValue::String(ndis_sys.display().to_string()),
-        );
-        reg.seed_key(Hive::Hklm, &format!(r"{NIC_CLASS_KEY}\Properties"));
-
-        let stacks = detect_nic_stacks(&reg);
-        assert_eq!(stacks.len(), 2);
-        assert_eq!(stacks[0].class_subkey, "0001");
-        assert_eq!(stacks[0].stack, DriverStack::NetAdapterCx);
-        assert_eq!(stacks[1].class_subkey, "0002");
-        assert_eq!(stacks[1].stack, DriverStack::Ndis);
-
-        fs::remove_dir_all(tmp).unwrap();
+        assert_eq!(classify_driver_bytes(b""), DriverStack::Unknown);
     }
 
     #[test]
     fn llc_v5_mouse_acceleration_and_notifications_presets_match() {
         let mouse_off = mouse_acceleration_disable_ops();
-        let mouse_on = mouse_acceleration_enable_ops();
         assert_eq!(mouse_off.len(), 3);
-        assert_eq!(mouse_on.len(), 3);
         assert!(mouse_off
             .iter()
             .all(|op| op.hive == Hive::Hkcu && op.subkey == r"Control Panel\Mouse"));
 
         let notif_off = notifications_disable_ops();
-        let notif_on = notifications_enable_ops();
         assert_eq!(notif_off.len(), 14);
-        assert_eq!(notif_on.len(), 14);
-
         let mut mock = MockRegistry::new();
         let report = registry::apply_with_backup(&mut mock, "Mouse + Notif", &mouse_off, None)
             .expect("apply mouse_off");
