@@ -10,8 +10,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::{
-    fs::{self, File},
-    io::Read,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -72,20 +71,7 @@ pub const LLC_SERVICE_DEFAULTS: &[(&str, u32)] = &[
     ("AMD External Events Utility", 2),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverStack {
-    Ndis,
-    NetAdapterCx,
-}
-
-impl DriverStack {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ndis => "NDIS",
-            Self::NetAdapterCx => "NetAdapterCx",
-        }
-    }
-}
+use crate::network::{detect_driver_stack_from_file, DriverStack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NicStackInfo {
@@ -630,17 +616,6 @@ pub fn notifications_enable_ops() -> Vec<RegEntrySpec> {
     ]
 }
 
-pub fn classify_driver_bytes(bytes: &[u8]) -> DriverStack {
-    if bytes
-        .windows(10)
-        .any(|window| window.eq_ignore_ascii_case(b"NetAdapter"))
-    {
-        DriverStack::NetAdapterCx
-    } else {
-        DriverStack::Ndis
-    }
-}
-
 fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
     let n = needle.as_bytes();
     if n.is_empty() || haystack.len() < n.len() {
@@ -718,17 +693,6 @@ fn read_reg_text(store: &impl RegStore, hive: Hive, subkey: &str, name: &str) ->
     }
 }
 
-fn classify_driver_file(path: &Path) -> DriverStack {
-    let Ok(file) = File::open(path) else {
-        return DriverStack::Ndis;
-    };
-    let mut buf = Vec::new();
-    if file.take(1_048_576).read_to_end(&mut buf).is_err() {
-        return DriverStack::Ndis;
-    }
-    classify_driver_bytes(&buf)
-}
-
 pub fn detect_nic_stacks(store: &impl RegStore) -> Vec<NicStackInfo> {
     let mut subkeys = store
         .enum_subkeys(Hive::Hklm, NIC_CLASS_KEY)
@@ -750,8 +714,8 @@ pub fn detect_nic_stacks(store: &impl RegStore) -> Vec<NicStackInfo> {
             .unwrap_or_else(|| service.clone());
         let image_path = read_reg_text(store, Hive::Hklm, &service_subkey(&service), "ImagePath");
         let stack = match &image_path {
-            Some(raw) => classify_driver_file(&resolve_driver_image_path(raw)),
-            None => DriverStack::Ndis,
+            Some(raw) => detect_driver_stack_from_file(&resolve_driver_image_path(raw)),
+            None => DriverStack::Unknown,
         };
         out.push(NicStackInfo {
             class_subkey: sub,
@@ -1430,7 +1394,7 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
             "NIC: не обнаружено".to_string()
         } else {
             nics.iter()
-                .map(|n| format!("{} [{}]", n.driver_desc, n.stack.as_str()))
+                .map(|n| format!("{} [{}]", n.driver_desc, n.stack.label()))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1544,7 +1508,7 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
                                 "[{}] {} ({})\n   Служба: {}\n   Драйвер: {}",
                                 n.class_subkey,
                                 n.driver_desc,
-                                n.stack.as_str(),
+                                n.stack.label(),
                                 n.service,
                                 n.image_path.as_deref().unwrap_or("<нет ImagePath>")
                             )
@@ -1755,6 +1719,7 @@ mod tests {
 
     #[test]
     fn classify_driver_bytes_distinguishes_netadaptercx_and_ndis() {
+        use crate::network::detect_driver_stack_from_bytes as classify_driver_bytes;
         assert_eq!(
             classify_driver_bytes(b"\x00\x01NetAdapterCx.sys\x00"),
             DriverStack::NetAdapterCx
@@ -1767,7 +1732,7 @@ mod tests {
             classify_driver_bytes(b"MZ...NDIS680...rt640x64.sys"),
             DriverStack::Ndis
         );
-        assert_eq!(classify_driver_bytes(b""), DriverStack::Ndis);
+        assert_eq!(classify_driver_bytes(b""), DriverStack::Unknown);
     }
 
     #[test]

@@ -81,22 +81,6 @@ impl OsInfo {
             _ => self.build_number.clone(),
         }
     }
-
-    pub fn generation_label(&self) -> &'static str {
-        if self.build_num >= 28000 {
-            "Windows 11 26H2+ (Bromine · WDDM 3.2+)"
-        } else if self.build_num >= 26300 {
-            "Windows 11 26H2 (Germanium · WDDM 3.2)"
-        } else if self.build_num >= 26200 {
-            "Windows 11 25H2 (WDDM 3.2)"
-        } else if self.build_num >= 26100 {
-            "Windows 11 24H2 (WDDM 3.2)"
-        } else if self.build_num >= 22000 {
-            "Windows 11 (WDDM 3.0/3.1)"
-        } else {
-            "Windows 10"
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -274,6 +258,14 @@ impl FullPcSnapshot {
             applied += g.summary.applied;
             total += g.summary.total;
         }
+        for n in self
+            .network_adapters
+            .iter()
+            .filter(|n| !n.adapter.is_usb_or_rndis)
+        {
+            applied += n.esports_summary.applied;
+            total += n.esports_summary.total;
+        }
         (applied, total)
     }
 
@@ -281,10 +273,10 @@ impl FullPcSnapshot {
         let mut full = 0usize;
         let mut partial = 0usize;
         let mut untouched = 0usize;
-        let mut tally = |applied: usize, total: usize, drift: usize| {
+        let mut tally = |applied: usize, total: usize, _drift: usize| {
             if total > 0 && applied == total {
                 full += 1;
-            } else if applied > 0 || drift > 0 {
+            } else if applied > 0 {
                 partial += 1;
             } else {
                 untouched += 1;

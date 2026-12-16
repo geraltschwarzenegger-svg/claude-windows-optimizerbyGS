@@ -142,7 +142,7 @@ pub fn summarize_audit(rows: &[RegEntryAudit]) -> AuditSummary {
     summary
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RegAction {
     Set { value: RegValue, create_key: bool },
     DeleteValue,
@@ -258,6 +258,8 @@ pub struct BackupEntry {
     pub subkey: String,
     pub name: String,
     pub previous: Option<RegValue>,
+    #[serde(default)]
+    pub operation: Option<RegAction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -322,11 +324,23 @@ pub fn apply_with_backup(
         ..Default::default()
     };
 
+    // Only tests using an in-memory store may opt out of persistent backups.
+    #[cfg(not(test))]
+    if !ops.is_empty() && backup_dir.is_none() {
+        bail!("Нет папки резервных копий. Запись в реестр отменена.");
+    }
     let mut priors = Vec::with_capacity(ops.len());
     for op in ops {
         let prior = store
             .read_value(op.hive, &op.subkey, &op.name)
-            .unwrap_or(None);
+            .with_context(|| {
+                format!(
+                    "Не удалось сохранить исходное значение {}\\{}\\{}",
+                    op.hive.as_prefix(),
+                    op.subkey,
+                    op.name
+                )
+            })?;
         priors.push(prior);
     }
 
@@ -338,7 +352,7 @@ pub fn apply_with_backup(
             )
         })?;
         let snapshot = BackupSnapshot {
-            version: 1,
+            version: 2,
             title: title.to_string(),
             created_at: chrono::Local::now().to_rfc3339(),
             entries: ops
@@ -349,6 +363,7 @@ pub fn apply_with_backup(
                     subkey: op.subkey.clone(),
                     name: op.name.clone(),
                     previous: previous.clone(),
+                    operation: Some(op.action.clone()),
                 })
                 .collect(),
         };
@@ -453,6 +468,7 @@ pub fn apply_with_backup(
         }
     }
 
+    report.failed += report.verify_mismatches.len();
     Ok(report)
 }
 
@@ -479,7 +495,38 @@ pub fn restore_backup_file(store: &mut impl RegStore, backup_path: &Path) -> Res
         ..Default::default()
     };
 
+    if !matches!(snapshot.version, 1 | 2)
+        || (snapshot.version == 2 && snapshot.entries.iter().any(|e| e.operation.is_none()))
+    {
+        bail!("Неизвестный или неполный формат резервной копии");
+    }
     for entry in &snapshot.entries {
+        // Legacy v1 snapshots lack a postcondition. New backups must never
+        // overwrite a third value written later by Windows or a driver.
+        if let Some(operation) = &entry.operation {
+            let expected = match operation {
+                RegAction::Set { value, .. } => Some(value),
+                RegAction::DeleteValue => None,
+            };
+            match store.read_value(entry.hive, &entry.subkey, &entry.name) {
+                Ok(current) if current == entry.previous => {
+                    report.skipped += 1;
+                    continue;
+                }
+                Ok(current) if current.as_ref() == expected => {}
+                result => {
+                    report.failed += 1;
+                    let why = result.err().map_or_else(
+                        || "значение изменено после бэкапа".into(),
+                        |e| e.to_string(),
+                    );
+                    report
+                        .errors
+                        .push(format!("{}\\{}: {why}", entry.subkey, entry.name));
+                    continue;
+                }
+            }
+        }
         match &entry.previous {
             Some(value) => {
                 match store.write_value(entry.hive, &entry.subkey, &entry.name, value, true) {
@@ -993,6 +1040,7 @@ struct MockKey {
 #[cfg(test)]
 #[derive(Debug, Default, Clone)]
 pub struct MockRegistry {
+    denied_read: Option<String>,
     keys: std::collections::BTreeMap<(Hive, String), MockKey>,
 }
 
@@ -1056,6 +1104,9 @@ impl RegStore for MockRegistry {
     }
 
     fn read_value(&self, hive: Hive, subkey: &str, name: &str) -> Result<Option<RegValue>> {
+        if self.denied_read.as_deref() == Some(name) {
+            bail!("Access denied");
+        }
         let lower_key = subkey.trim_matches('\\').to_ascii_lowercase();
         Ok(self
             .keys
@@ -1125,6 +1176,36 @@ mod tests {
     }
 
     #[test]
+    fn preflight_read_failure_aborts_entire_batch() {
+        let mut reg = MockRegistry::new();
+        reg.denied_read = Some("B".into());
+        let ops = ["A", "B"].map(|name| RegEntrySpec::dword(Hive::Hkcu, "Test", name, 1, true));
+        assert!(apply_with_backup(&mut reg, "Test", &ops, None).is_err());
+        assert!(reg.keys.is_empty());
+    }
+
+    #[test]
+    fn restore_protects_later_edits_and_is_idempotent() {
+        let mut reg = MockRegistry::new();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let ops = ["A", "B"].map(|name| RegEntrySpec::dword(Hive::Hkcu, "Test", name, 1, true));
+        let path = apply_with_backup(&mut reg, "Test", &ops, Some(&dir))
+            .unwrap()
+            .backup_path
+            .unwrap();
+        reg.seed(Hive::Hkcu, "Test", "B", RegValue::Dword(7));
+        let first = restore_backup_file(&mut reg, &path).unwrap();
+        assert_eq!((first.deleted, first.failed), (1, 1));
+        let second = restore_backup_file(&mut reg, &path).unwrap();
+        assert_eq!((second.skipped, second.failed), (1, 1));
+        assert_eq!(
+            reg.read_value(Hive::Hkcu, "Test", "B").unwrap(),
+            Some(RegValue::Dword(7))
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn apply_with_backup_and_restore_roundtrips_created_updated_and_deleted() {
         let root = std::env::temp_dir().join(format!("exovance-reg-test-{}", uuid::Uuid::new_v4()));
         let session_dir = root.join("logs").join("rust").join("session-1");
@@ -1189,7 +1270,8 @@ mod tests {
         assert_eq!(listed, vec![backup_path.clone()]);
 
         let restore_report = restore_backup_file(&mut reg, &backup_path).unwrap();
-        assert_eq!(restore_report.restored, 3);
+        assert_eq!(restore_report.restored, 2);
+        assert_eq!(restore_report.skipped, 1);
         assert_eq!(restore_report.deleted, 1);
         assert_eq!(restore_report.failed, 0);
 
