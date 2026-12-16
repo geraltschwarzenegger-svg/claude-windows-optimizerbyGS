@@ -865,6 +865,148 @@ mod native {
 
 pub use native::WinPowerBackend;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct PowerSubgroupData {
+    pub id: Uuid,
+    pub name: String,
+    pub settings: Vec<PowerSettingInfo>,
+}
+
+/// Loads EVERY subgroup and EVERY setting (visible + hidden) of a power scheme via powrprof.dll.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn load_full_scheme_tree(
+    backend: &dyn PowerBackend,
+    scheme: Uuid,
+) -> Result<Vec<PowerSubgroupData>> {
+    let subgroups = backend.list_subgroups(scheme)?;
+    let mut out = Vec::with_capacity(subgroups.len());
+    for (id, name) in subgroups {
+        let settings = backend.list_settings(scheme, id).unwrap_or_default();
+        if !settings.is_empty() {
+            out.push(PowerSubgroupData { id, name, settings });
+        }
+    }
+    Ok(out)
+}
+
+/// Extracts the first RFC-4122 GUID from `powercfg.exe` output text (UTF-8 safe for Cyrillic/localized output).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn extract_first_guid(text: &str) -> Option<Uuid> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 36 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 36 {
+        let win = &bytes[i..i + 36];
+        if win[8] == b'-' && win[13] == b'-' && win[18] == b'-' && win[23] == b'-' {
+            if let Ok(slice) = std::str::from_utf8(win) {
+                if let Ok(id) = Uuid::parse_str(slice) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Duplicates an existing Windows power scheme cleanly via `powercfg /duplicatescheme`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn duplicate_scheme(source: Uuid) -> Result<Uuid> {
+    let out = crate::host::run(
+        "powercfg.exe",
+        &["/duplicatescheme".into(), source.to_string()],
+    )?;
+    extract_first_guid(&out)
+        .ok_or_else(|| anyhow::anyhow!("powercfg /duplicatescheme не вернул GUID: {}", out.trim()))
+}
+
+/// Renames a Windows power scheme via `powercfg /changename`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn rename_scheme(scheme: Uuid, new_name: &str) -> Result<()> {
+    let clean = crate::model::clean(new_name).trim().to_string();
+    if clean.is_empty() {
+        bail!("Имя схемы питания не может быть пустым.");
+    }
+    let _ = crate::host::run(
+        "powercfg.exe",
+        &["/changename".into(), scheme.to_string(), clean],
+    )?;
+    Ok(())
+}
+
+/// Deletes an inactive Windows power scheme (refuses to delete the active scheme).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn delete_scheme(backend: &dyn PowerBackend, scheme: Uuid) -> Result<()> {
+    let active = backend.active_scheme()?;
+    if active == scheme {
+        bail!("Нельзя удалить активную схему питания — сначала переключитесь на другую схему.");
+    }
+    let _ = crate::host::run("powercfg.exe", &["/delete".into(), scheme.to_string()])?;
+    Ok(())
+}
+
+/// Exports a Windows power scheme into a `.pow` file.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn export_scheme_pow(scheme: Uuid, out_path: &std::path::Path) -> Result<std::path::PathBuf> {
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if out_path.exists() {
+        let _ = std::fs::remove_file(out_path);
+    }
+    let _ = crate::host::run(
+        "powercfg.exe",
+        &[
+            "/export".into(),
+            out_path.to_string_lossy().into_owned(),
+            scheme.to_string(),
+        ],
+    )?;
+    Ok(out_path.to_path_buf())
+}
+
+/// Imports a `.pow` file into Windows Power Schemes and returns its new GUID.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn import_scheme_pow(pow_path: &std::path::Path) -> Result<Uuid> {
+    if !pow_path.is_file() {
+        bail!("Файл схемы питания не найден: {}", pow_path.display());
+    }
+    let out = crate::host::run(
+        "powercfg.exe",
+        &["/import".into(), pow_path.to_string_lossy().into_owned()],
+    )?;
+    extract_first_guid(&out)
+        .ok_or_else(|| anyhow::anyhow!("powercfg /import не вернул GUID: {}", out.trim()))
+}
+
+/// Toggles visibility (`Attributes = 2` visible vs `1` hidden) of a single power setting with JSON backup.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn set_setting_visibility(
+    store: &mut impl RegStore,
+    subgroup: Uuid,
+    setting: Uuid,
+    visible: bool,
+    log_dir: Option<&std::path::Path>,
+) -> Result<registry::ApplyReport> {
+    let subkey =
+        format!(r"SYSTEM\CurrentControlSet\Control\Power\PowerSettings\{subgroup}\{setting}");
+    let attr = if visible { 2u32 } else { 1u32 };
+    let ops = vec![RegEntrySpec::dword(
+        Hive::Hklm,
+        subkey,
+        "Attributes",
+        attr,
+        false,
+    )];
+    let title = if visible {
+        format!("Power Setting Unhide ({setting})")
+    } else {
+        format!("Power Setting Hide ({setting})")
+    };
+    registry::apply_with_backup(store, &title, &ops, log_dir)
+}
+
 fn active_scheme_label(backend: &impl PowerBackend) -> Result<(Uuid, String)> {
     let active = backend.active_scheme()?;
     let schemes = backend.list_schemes().unwrap_or_default();
@@ -1711,5 +1853,45 @@ mod tests {
         let text = compare_schemes_diff(&backend, a, "Esports", b, "Balanced").unwrap();
         assert!(text.contains("Отличий: 1"));
         assert!(text.contains("900"));
+    }
+
+    #[test]
+    fn rust_power_scheme_manager_tree_visibility_and_safety_work() {
+        let a = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let mut backend = MockPowerBackend::with_scheme(a, "Exovance v2");
+        backend
+            .values
+            .insert((a, SUB_VIDEO, SET_DISPLAY_OFF), (Some(0), Some(0)));
+        backend
+            .values
+            .insert((a, SUB_PROCESSOR, SET_IDLE_DISABLE), (Some(0), Some(0)));
+
+        let tree = load_full_scheme_tree(&backend, a).unwrap();
+        assert!(!tree.is_empty());
+        assert!(tree.iter().any(|sg| sg.id == SUB_PROCESSOR));
+
+        // Active scheme deletion must fail closed
+        assert!(delete_scheme(&backend, a).is_err());
+
+        // GUID extraction from localized powercfg output
+        let parsed = extract_first_guid(
+            "Схема управления питанием GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+        );
+        assert_eq!(
+            parsed,
+            Some(uuid::uuid!("381b4222-f694-41f0-9685-ff5bb260df2e"))
+        );
+
+        // Single setting visibility toggle with backup + readback
+        let mut reg = crate::registry::MockRegistry::new();
+        let subkey = format!(
+            r"SYSTEM\CurrentControlSet\Control\Power\PowerSettings\{SUB_PROCESSOR}\{SET_IDLE_DISABLE}"
+        );
+        reg.seed(Hive::Hklm, &subkey, "Attributes", RegValue::Dword(1));
+        let report =
+            set_setting_visibility(&mut reg, SUB_PROCESSOR, SET_IDLE_DISABLE, true, None).unwrap();
+        assert_eq!(report.updated, 1);
+        assert_eq!(report.verified, 1);
+        assert!(report.verify_mismatches.is_empty());
     }
 }

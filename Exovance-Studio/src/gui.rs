@@ -11,7 +11,7 @@ use crate::{
     launchers,
     network::{self, NetworkMode},
     power,
-    power_manager::{self, PowerBackend, WinPowerBackend},
+    power_manager::{self, PowerBackend, PowerSubgroupData, SettingKind, WinPowerBackend},
     profile::{self, PcProfile, ProfileDriftReport},
     registry::{
         self, BackupSnapshot, Hive, RegDiffStatus, RegEntryAudit, RegEntrySpec, RegValue,
@@ -26,7 +26,7 @@ use eframe::egui::{
 };
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -83,6 +83,20 @@ enum DashboardFilter {
     OnlyLlc,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerSubTab {
+    ProfilesAndAudit,
+    FullSchemeManager,
+    SchemeDiff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerVisFilter {
+    All,
+    HiddenOnly,
+    VisibleOnly,
+}
+
 #[derive(Debug, Clone)]
 struct ConsoleEntry {
     time: String,
@@ -121,6 +135,33 @@ enum WorkerCommand {
         id_b: Uuid,
         name_b: String,
     },
+    LoadPowerTree(Uuid),
+    WritePowerSetting {
+        scheme: Uuid,
+        subgroup: Uuid,
+        setting: Uuid,
+        name: String,
+        ac: Option<u32>,
+        dc: Option<u32>,
+    },
+    DuplicatePowerScheme(Uuid),
+    RenamePowerScheme {
+        scheme: Uuid,
+        new_name: String,
+    },
+    DeletePowerScheme(Uuid),
+    ExportPowerScheme {
+        scheme: Uuid,
+        name: String,
+    },
+    ImportPowerScheme(PathBuf),
+    UnhideAllPowerSettings,
+    SetPowerSettingVisibility {
+        scheme: Uuid,
+        subgroup: Uuid,
+        setting: Uuid,
+        visible: bool,
+    },
     RestoreBackup(PathBuf),
     ApplyMaxRefreshRate,
     LaunchTool(String),
@@ -142,9 +183,16 @@ enum PowerProfileChoice {
 enum WorkerEvent {
     Snapshot(Box<FullPcSnapshot>),
     Profile(Option<PcProfile>),
+    PowerTree {
+        scheme: Uuid,
+        subgroups: Vec<PowerSubgroupData>,
+    },
     PowerDiff(String),
     Log(ConsoleEntry),
-    Toast { level: LogLevel, text: String },
+    Toast {
+        level: LogLevel,
+        text: String,
+    },
     Busy(bool),
 }
 
@@ -181,7 +229,17 @@ struct ExovanceGuiApp {
     net_show_keys: bool,
     net_search: String,
 
-    // Power scheme diff viewer
+    // Power scheme manager & diff viewer
+    power_subtab: PowerSubTab,
+    power_mgr_scheme: Option<Uuid>,
+    power_mgr_loaded_for: Option<Uuid>,
+    power_mgr_tree: Vec<PowerSubgroupData>,
+    power_mgr_subgroup: Option<Uuid>,
+    power_mgr_search: String,
+    power_mgr_vis_filter: PowerVisFilter,
+    power_mgr_drafts: HashMap<(Uuid, Uuid), (Option<u32>, Option<u32>)>,
+    power_mgr_rename_buf: String,
+    power_mgr_import_buf: String,
     power_diff_target: Option<Uuid>,
     power_diff_text: Option<String>,
 
@@ -389,6 +447,16 @@ impl ExovanceGuiApp {
             selected_nic_idx: 0,
             net_show_keys: false,
             net_search: String::new(),
+            power_subtab: PowerSubTab::ProfilesAndAudit,
+            power_mgr_scheme: None,
+            power_mgr_loaded_for: None,
+            power_mgr_tree: Vec::new(),
+            power_mgr_subgroup: None,
+            power_mgr_search: String::new(),
+            power_mgr_vis_filter: PowerVisFilter::All,
+            power_mgr_drafts: HashMap::new(),
+            power_mgr_rename_buf: String::new(),
+            power_mgr_import_buf: String::new(),
             power_diff_target: None,
             power_diff_text: None,
             selected_backup_path: None,
@@ -439,6 +507,23 @@ impl ExovanceGuiApp {
                         _ => None,
                     };
                     self.saved_profile = prof;
+                }
+                WorkerEvent::PowerTree { scheme, subgroups } => {
+                    self.power_mgr_drafts.clear();
+                    for sg in &subgroups {
+                        for st in &sg.settings {
+                            self.power_mgr_drafts
+                                .insert((sg.id, st.setting), (st.ac, st.dc));
+                        }
+                    }
+                    self.power_mgr_scheme = Some(scheme);
+                    self.power_mgr_loaded_for = Some(scheme);
+                    self.power_mgr_tree = subgroups;
+                    if let Some(sel) = self.power_mgr_subgroup {
+                        if !self.power_mgr_tree.iter().any(|s| s.id == sel) {
+                            self.power_mgr_subgroup = None;
+                        }
+                    }
                 }
                 WorkerEvent::PowerDiff(text) => {
                     self.power_diff_text = Some(text);
@@ -807,6 +892,315 @@ fn worker_loop(
                         let msg = format!("Ошибка сравнения схем: {err:#}");
                         worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
                         worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::LoadPowerTree(scheme) => {
+                let pb = WinPowerBackend;
+                match power_manager::load_full_scheme_tree(&pb, scheme) {
+                    Ok(subgroups) => {
+                        let total_st: usize = subgroups.iter().map(|s| s.settings.len()).sum();
+                        let _ = evt_tx.send(WorkerEvent::PowerTree { scheme, subgroups });
+                        worker_log(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Info,
+                            format!(
+                                "Power Scheme Manager: загружено {total_st} параметров схемы {scheme}"
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        let msg = format!("Ошибка чтения параметров схемы питания: {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::WritePowerSetting {
+                scheme,
+                subgroup,
+                setting,
+                name,
+                ac,
+                dc,
+            } => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для изменения параметров схемы питания.",
+                    );
+                } else {
+                    let mut pb = WinPowerBackend;
+                    let is_active = pb.active_scheme().ok() == Some(scheme);
+                    let mut res = pb.write_value(scheme, subgroup, setting, ac, dc);
+                    if res.is_ok() && is_active {
+                        res = pb.set_active_scheme(scheme);
+                    }
+                    match res {
+                        Ok(()) => {
+                            let msg =
+                                format!("Параметр «{name}» обновлён (AC={:?} · DC={:?}).", ac, dc);
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            if let Ok(subgroups) = power_manager::load_full_scheme_tree(&pb, scheme)
+                            {
+                                let _ = evt_tx.send(WorkerEvent::PowerTree { scheme, subgroups });
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка записи «{name}»: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::DuplicatePowerScheme(source) => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для клонирования схемы питания.",
+                    );
+                } else {
+                    match power_manager::duplicate_scheme(source) {
+                        Ok(new_id) => {
+                            let msg = format!("Создана копия схемы питания: {new_id}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            let pb = WinPowerBackend;
+                            if let Ok(subgroups) = power_manager::load_full_scheme_tree(&pb, new_id)
+                            {
+                                let _ = evt_tx.send(WorkerEvent::PowerTree {
+                                    scheme: new_id,
+                                    subgroups,
+                                });
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка клонирования схемы: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::RenamePowerScheme { scheme, new_name } => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для переименования схемы.",
+                    );
+                } else {
+                    match power_manager::rename_scheme(scheme, &new_name) {
+                        Ok(()) => {
+                            let msg = format!("Схема переименована в «{new_name}».");
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка переименования: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::DeletePowerScheme(scheme) => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для удаления схемы.",
+                    );
+                } else {
+                    let pb = WinPowerBackend;
+                    match power_manager::delete_scheme(&pb, scheme) {
+                        Ok(()) => {
+                            let msg = format!("Схема питания {scheme} удалена.");
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            if let Ok(active) = pb.active_scheme() {
+                                if let Ok(subgroups) =
+                                    power_manager::load_full_scheme_tree(&pb, active)
+                                {
+                                    let _ = evt_tx.send(WorkerEvent::PowerTree {
+                                        scheme: active,
+                                        subgroups,
+                                    });
+                                }
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка удаления схемы: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::ExportPowerScheme { scheme, name } => {
+                let safe_name: String = name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .take(40)
+                    .collect();
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                let dir = data_root
+                    .clone()
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("power-exports");
+                let out_path = dir.join(format!("{safe_name}-{stamp}.pow"));
+                match power_manager::export_scheme_pow(scheme, &out_path) {
+                    Ok(saved) => {
+                        let msg = format!("Схема экспортирована: {}", saved.display());
+                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                        let _ = host::open_folder(&dir);
+                    }
+                    Err(err) => {
+                        let msg = format!("Ошибка экспорта .pow: {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::ImportPowerScheme(path) => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для импорта .pow схемы.",
+                    );
+                } else {
+                    match power_manager::import_scheme_pow(&path) {
+                        Ok(new_id) => {
+                            let msg = format!(
+                                "Схема из {} импортирована (GUID: {new_id}).",
+                                path.display()
+                            );
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            let pb = WinPowerBackend;
+                            if let Ok(subgroups) = power_manager::load_full_scheme_tree(&pb, new_id)
+                            {
+                                let _ = evt_tx.send(WorkerEvent::PowerTree {
+                                    scheme: new_id,
+                                    subgroups,
+                                });
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка импорта .pow: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::UnhideAllPowerSettings => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для раскрытия скрытых параметров питания.",
+                    );
+                } else if let Some(log) = journal.as_mut() {
+                    let mut store = WindowsRegistry::new();
+                    let backup_dir = log.directory.clone();
+                    match power_manager::unhide_all_power_settings(&mut store, &backup_dir, log) {
+                        Ok(report) => {
+                            let msg = format!(
+                                "Раскрыты скрытые параметры питания Windows: обновлено {}, без изменений {}, ошибок {} (JSON-бэкап создан).",
+                                report.updated, report.unchanged, report.failed
+                            );
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            let pb = WinPowerBackend;
+                            if let Ok(active) = pb.active_scheme() {
+                                if let Ok(subgroups) =
+                                    power_manager::load_full_scheme_tree(&pb, active)
+                                {
+                                    let _ = evt_tx.send(WorkerEvent::PowerTree {
+                                        scheme: active,
+                                        subgroups,
+                                    });
+                                }
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка раскрытия скрытых параметров: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::SetPowerSettingVisibility {
+                scheme,
+                subgroup,
+                setting,
+                visible,
+            } => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Нужны права Администратора для изменения видимости параметра.",
+                    );
+                } else if let Some(log) = journal.as_mut() {
+                    let mut store = WindowsRegistry::new();
+                    match power_manager::set_setting_visibility(
+                        &mut store,
+                        subgroup,
+                        setting,
+                        visible,
+                        Some(&log.directory),
+                    ) {
+                        Ok(_) => {
+                            let msg = if visible {
+                                format!(
+                                    "Параметр {setting} раскрыт в панели Windows (Attributes=2)."
+                                )
+                            } else {
+                                format!("Параметр {setting} скрыт в панели Windows (Attributes=1).")
+                            };
+                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                            let pb = WinPowerBackend;
+                            if let Ok(subgroups) = power_manager::load_full_scheme_tree(&pb, scheme)
+                            {
+                                let _ = evt_tx.send(WorkerEvent::PowerTree { scheme, subgroups });
+                            }
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка изменения видимости: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
                     }
                 }
             }
@@ -3623,13 +4017,79 @@ impl ExovanceGuiApp {
 
         section_header(
             ui,
-            self.t("Электропитание · Exovance v2 Power Manager", "Power Manager · Exovance v2"),
             self.t(
-                "Схема Exovance v2 сохраняет C-states (IDLEDISABLE=0) для отсутствия перегрева и фризов, при этом убирает сон USB/NVMe/экрана.",
-                "Exovance v2 preserves CPU C-states (IDLEDISABLE=0) to prevent heat & throttling while eliminating USB/NVMe/display sleep.",
+                "Электропитание · Exovance v2 & Rust Power Scheme Manager",
+                "Power · Exovance v2 & Native Rust Power Scheme Manager",
+            ),
+            self.t(
+                "Схема Exovance v2 (IDLEDISABLE=0) + полноценный нативный Rust-редактор всех схем, подгрупп и скрытых параметров питания Windows через powrprof.dll.",
+                "Exovance v2 (IDLEDISABLE=0) + full native Rust Power Scheme Manager for all Windows schemes, subgroups, and hidden settings via powrprof.dll.",
             ),
         );
         ui.add_space(10.0);
+
+        // 3-tab sub-navigation bar inside Power
+        ui.horizontal_wrapped(|ui| {
+            for (st, ru_lbl, en_lbl) in [
+                (
+                    PowerSubTab::ProfilesAndAudit,
+                    "Профили и эталон Exovance v2",
+                    "Profiles & Exovance v2 Audit",
+                ),
+                (
+                    PowerSubTab::FullSchemeManager,
+                    "★ Rust Power Scheme Manager (Все параметры)",
+                    "★ Rust Power Scheme Manager (All Settings)",
+                ),
+                (
+                    PowerSubTab::SchemeDiff,
+                    "Сравнение схем (Diff AC/DC)",
+                    "Compare Schemes (AC/DC Diff)",
+                ),
+            ] {
+                let selected = self.power_subtab == st;
+                let mut btn = egui::Button::new(
+                    RichText::new(self.t(ru_lbl, en_lbl))
+                        .size(13.0)
+                        .strong()
+                        .color(if selected {
+                            Color32::WHITE
+                        } else {
+                            TEXT_SECONDARY
+                        }),
+                )
+                .corner_radius(CornerRadius::same(16));
+                if selected {
+                    btn = btn.fill(ACCENT_VIOLET);
+                } else {
+                    btn = btn.fill(BG_CARD_ALT);
+                }
+                if ui.add(btn).clicked() {
+                    self.power_subtab = st;
+                    if st == PowerSubTab::FullSchemeManager {
+                        let target = self
+                            .power_mgr_scheme
+                            .or(snap.power.active_guid)
+                            .or_else(|| snap.power.schemes.first().map(|s| s.id));
+                        if let Some(id) = target {
+                            if self.power_mgr_loaded_for != Some(id) {
+                                self.send(WorkerCommand::LoadPowerTree(id));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(12.0);
+
+        if self.power_subtab == PowerSubTab::FullSchemeManager {
+            self.render_rust_power_scheme_manager(ui, &snap);
+            return;
+        }
+        if self.power_subtab == PowerSubTab::SchemeDiff {
+            self.render_power_diff_tab(ui, &snap);
+            return;
+        }
 
         // Active Scheme + One-Click Exovance v2 / Arsenza / LLC Balanced
         card_frame().show(ui, |ui| {
@@ -3856,63 +4316,595 @@ impl ExovanceGuiApp {
                     });
             }
         });
+    }
 
-        // Scheme Diff Comparison Card
-        if snap.power.schemes.len() > 1 {
-            ui.add_space(12.0);
+    fn render_power_diff_tab(&mut self, ui: &mut egui::Ui, snap: &FullPcSnapshot) {
+        if snap.power.schemes.len() < 2 {
             card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(self.t(
-                            "Сравнить активную схему с другой (Diff AC/DC):",
-                            "Compare Active Scheme Against Another (AC/DC Diff):",
-                        ))
-                        .size(14.0)
+                ui.label(
+                    RichText::new(self.t(
+                        "В Windows найдена только одна схема питания — клонируйте или импортируйте схему в Rust Power Scheme Manager для сравнения.",
+                        "Only one power scheme found in Windows — duplicate or import a scheme to compare.",
+                    ))
+                    .color(TEXT_SECONDARY),
+                );
+            });
+            return;
+        }
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t(
+                        "Сравнить активную схему с другой (Diff AC/DC):",
+                        "Compare Active Scheme Against Another (AC/DC Diff):",
+                    ))
+                    .size(14.5)
+                    .strong()
+                    .color(ACCENT_LAVENDER),
+                );
+                for s in &snap.power.schemes {
+                    if Some(s.id) == snap.power.active_guid {
+                        continue;
+                    }
+                    let selected = self.power_diff_target == Some(s.id);
+                    if ui.selectable_label(selected, &s.name).clicked() {
+                        self.power_diff_target = Some(s.id);
+                        if let Some(active_id) = snap.power.active_guid {
+                            self.send(WorkerCommand::ComparePowerSchemes {
+                                id_a: active_id,
+                                name_a: snap.power.active_name.clone(),
+                                id_b: s.id,
+                                name_b: s.name.clone(),
+                            });
+                        }
+                    }
+                }
+            });
+            if let Some(ref diff) = self.power_diff_text {
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(BG_INPUT)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("power_diff_scroll")
+                            .max_height(460.0)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(diff)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            });
+                    });
+            }
+        });
+    }
+
+    fn render_rust_power_scheme_manager(&mut self, ui: &mut egui::Ui, snap: &FullPcSnapshot) {
+        let selected_scheme = self
+            .power_mgr_scheme
+            .filter(|id| snap.power.schemes.iter().any(|s| s.id == *id))
+            .or(snap.power.active_guid)
+            .or_else(|| snap.power.schemes.first().map(|s| s.id));
+
+        let Some(scheme_id) = selected_scheme else {
+            card_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new(self.t(
+                        "Схемы питания Windows не найдены.",
+                        "No Windows power schemes found.",
+                    ))
+                    .color(ACCENT_AMBER),
+                );
+            });
+            return;
+        };
+
+        if self.power_mgr_loaded_for != Some(scheme_id) && !self.busy {
+            self.send(WorkerCommand::LoadPowerTree(scheme_id));
+        }
+
+        let scheme_info = snap.power.schemes.iter().find(|s| s.id == scheme_id);
+        let scheme_name = scheme_info
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| scheme_id.to_string());
+        let is_active = scheme_info.is_some_and(|s| s.active);
+
+        // Top Scheme Selector + Lifecycle Actions Card
+        accent_card(ui, ACCENT_VIOLET, 108.0, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t("СХЕМА ДЛЯ РЕДАКТИРОВАНИЯ:", "TARGET SCHEME:"))
+                        .size(11.5)
                         .strong()
                         .color(ACCENT_LAVENDER),
+                );
+                for s in &snap.power.schemes {
+                    let is_sel = s.id == scheme_id;
+                    let lbl = if s.active {
+                        format!("● {}", s.name)
+                    } else {
+                        s.name.clone()
+                    };
+                    let mut btn = egui::Button::new(RichText::new(lbl).color(if is_sel {
+                        Color32::WHITE
+                    } else if s.active {
+                        ACCENT_CYAN
+                    } else {
+                        TEXT_PRIMARY
+                    }));
+                    if is_sel {
+                        btn = btn.fill(ACCENT_VIOLET);
+                    }
+                    if ui.add_enabled(!self.busy, btn).clicked() {
+                        self.power_mgr_scheme = Some(s.id);
+                        self.power_mgr_rename_buf = s.name.clone();
+                        self.send(WorkerCommand::LoadPowerTree(s.id));
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                pill_badge(ui, &scheme_id.to_string(), TEXT_MUTED);
+                if is_active {
+                    pill_badge(ui, self.t("АКТИВНАЯ", "ACTIVE"), ACCENT_CYAN);
+                }
+                if !is_active
+                    && ui
+                        .add_enabled(
+                            !self.busy,
+                            egui::Button::new(
+                                RichText::new(self.t("Сделать активной", "Activate"))
+                                    .strong()
+                                    .color(Color32::BLACK),
+                            )
+                            .fill(ACCENT_CYAN),
+                        )
+                        .clicked()
+                {
+                    self.send(WorkerCommand::SwitchPowerScheme(scheme_id));
+                }
+                if ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new(self.t("Клонировать", "Duplicate")),
+                    )
+                    .clicked()
+                {
+                    self.send(WorkerCommand::DuplicatePowerScheme(scheme_id));
+                }
+                if ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new(self.t("Экспорт .pow", "Export .pow")),
+                    )
+                    .clicked()
+                {
+                    self.send(WorkerCommand::ExportPowerScheme {
+                        scheme: scheme_id,
+                        name: scheme_name.clone(),
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        !self.busy,
+                        egui::Button::new(
+                            RichText::new(self.t(
+                                "Раскрыть ВСЕ скрытые параметры (с бэкапом)",
+                                "Unhide ALL Hidden Settings (with Backup)",
+                            ))
+                            .color(ACCENT_LAVENDER),
+                        ),
+                    )
+                    .clicked()
+                {
+                    self.send(WorkerCommand::UnhideAllPowerSettings);
+                }
+                if !is_active {
+                    let del_btn = egui::Button::new(
+                        RichText::new(self.t("Удалить схему", "Delete Scheme"))
+                            .color(ACCENT_CRIMSON),
+                    )
+                    .stroke(Stroke::new(1.0_f32, ACCENT_CRIMSON));
+                    if ui.add_enabled(!self.busy, del_btn).clicked() {
+                        self.send(WorkerCommand::DeletePowerScheme(scheme_id));
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            let rename_hint = self
+                .t("Новое имя схемы...", "New scheme name...")
+                .to_string();
+            let import_hint = self
+                .t("Путь к файлу .pow для импорта...", "Path to .pow file...")
+                .to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.power_mgr_rename_buf)
+                        .desired_width(210.0)
+                        .hint_text(rename_hint),
+                );
+                if ui
+                    .add_enabled(
+                        !self.busy && !self.power_mgr_rename_buf.trim().is_empty(),
+                        egui::Button::new(self.t("Переименовать", "Rename")),
+                    )
+                    .clicked()
+                {
+                    let new_name = self.power_mgr_rename_buf.trim().to_string();
+                    self.send(WorkerCommand::RenamePowerScheme {
+                        scheme: scheme_id,
+                        new_name,
+                    });
+                }
+                ui.separator();
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.power_mgr_import_buf)
+                        .desired_width(290.0)
+                        .hint_text(import_hint),
+                );
+                if ui
+                    .add_enabled(
+                        !self.busy && !self.power_mgr_import_buf.trim().is_empty(),
+                        egui::Button::new(self.t("Импорт .pow", "Import .pow")),
+                    )
+                    .clicked()
+                {
+                    let cleaned = self
+                        .power_mgr_import_buf
+                        .trim()
+                        .trim_matches('"')
+                        .to_string();
+                    self.send(WorkerCommand::ImportPowerScheme(PathBuf::from(cleaned)));
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        if self.power_mgr_tree.is_empty() {
+            card_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(self.t(
+                            "Загрузка всех подгрупп и скрытых параметров из powrprof.dll...",
+                            "Loading all subgroups & hidden power settings from powrprof.dll...",
+                        ))
+                        .color(ACCENT_LAVENDER),
                     );
-                    for s in &snap.power.schemes {
-                        if Some(s.id) == snap.power.active_guid {
-                            continue;
+                });
+            });
+            return;
+        }
+
+        // Search + Visibility Filter + Subgroup Chips
+        let total_all: usize = self.power_mgr_tree.iter().map(|s| s.settings.len()).sum();
+        let hidden_all: usize = self
+            .power_mgr_tree
+            .iter()
+            .flat_map(|s| s.settings.iter())
+            .filter(|st| st.hidden == Some(true))
+            .count();
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let search_hint = self
+                .t(
+                    "Поиск (IDLEDISABLE, USB, NVMe, Boost, Parking, GUID...)",
+                    "Search (IDLEDISABLE, USB, NVMe, Boost, GUID...)",
+                )
+                .to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.power_mgr_search)
+                        .desired_width(300.0)
+                        .hint_text(search_hint),
+                );
+                ui.separator();
+                for (vf, ru_l, en_l) in [
+                    (
+                        PowerVisFilter::All,
+                        format!("Все ({total_all})"),
+                        format!("All ({total_all})"),
+                    ),
+                    (
+                        PowerVisFilter::HiddenOnly,
+                        format!("Скрытые ({hidden_all})"),
+                        format!("Hidden ({hidden_all})"),
+                    ),
+                    (
+                        PowerVisFilter::VisibleOnly,
+                        format!("Видимые ({})", total_all.saturating_sub(hidden_all)),
+                        format!("Visible ({})", total_all.saturating_sub(hidden_all)),
+                    ),
+                ] {
+                    let lbl = if self.ru { ru_l } else { en_l };
+                    if ui
+                        .selectable_label(self.power_mgr_vis_filter == vf, lbl)
+                        .clicked()
+                    {
+                        self.power_mgr_vis_filter = vf;
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            let cur_sg_label = self
+                .power_mgr_subgroup
+                .and_then(|id| {
+                    self.power_mgr_tree
+                        .iter()
+                        .find(|s| s.id == id)
+                        .map(|s| format!("{} ({})", s.name, s.settings.len()))
+                })
+                .unwrap_or_else(|| {
+                    format!("{} ({total_all})", self.t("Все подгруппы", "All Subgroups"))
+                });
+            let sg_chips: Vec<(Uuid, String, usize)> = self
+                .power_mgr_tree
+                .iter()
+                .map(|sg| (sg.id, sg.name.clone(), sg.settings.len()))
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t("Подгруппа:", "Subgroup:"))
+                        .size(12.5)
+                        .strong()
+                        .color(ACCENT_LAVENDER),
+                );
+                egui::ComboBox::from_id_salt("rust_psm_subgroup_combo")
+                    .width(330.0)
+                    .selected_text(cur_sg_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                self.power_mgr_subgroup.is_none(),
+                                format!(
+                                    "{} ({total_all})",
+                                    self.t("Все подгруппы", "All Subgroups")
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.power_mgr_subgroup = None;
                         }
-                        let selected = self.power_diff_target == Some(s.id);
-                        if ui.selectable_label(selected, &s.name).clicked() {
-                            self.power_diff_target = Some(s.id);
-                            if let Some(active_id) = snap.power.active_guid {
-                                self.send(WorkerCommand::ComparePowerSchemes {
-                                    id_a: active_id,
-                                    name_a: snap.power.active_name.clone(),
-                                    id_b: s.id,
-                                    name_b: s.name.clone(),
-                                });
+                        for (sg_id, sg_name, cnt) in &sg_chips {
+                            if ui
+                                .selectable_label(
+                                    self.power_mgr_subgroup == Some(*sg_id),
+                                    format!("{sg_name} ({cnt})"),
+                                )
+                                .clicked()
+                            {
+                                self.power_mgr_subgroup = Some(*sg_id);
+                            }
+                        }
+                    });
+                for &(quick_id, quick_ru) in &[
+                    (power_manager::SUB_PROCESSOR, "Процессор"),
+                    (power_manager::SUB_USB, "USB"),
+                    (power_manager::SUB_DISK, "NVMe / Диск"),
+                    (power_manager::SUB_INTSTEER, "Прерывания"),
+                    (power_manager::SUB_VIDEO, "Экран"),
+                ] {
+                    if let Some((_, _, cnt)) = sg_chips.iter().find(|(id, _, _)| *id == quick_id) {
+                        if ui
+                            .selectable_label(
+                                self.power_mgr_subgroup == Some(quick_id),
+                                format!("{quick_ru} ({cnt})"),
+                            )
+                            .clicked()
+                        {
+                            self.power_mgr_subgroup = if self.power_mgr_subgroup == Some(quick_id) {
+                                None
+                            } else {
+                                Some(quick_id)
+                            };
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            let q = self.power_mgr_search.trim().to_ascii_lowercase();
+            let tree_snapshot = self.power_mgr_tree.clone();
+            let mut matched_rows: Vec<(Uuid, String, power_manager::PowerSettingInfo)> = Vec::new();
+            for sg in &tree_snapshot {
+                if let Some(sel_sg) = self.power_mgr_subgroup {
+                    if sg.id != sel_sg {
+                        continue;
+                    }
+                }
+                for st in &sg.settings {
+                    match self.power_mgr_vis_filter {
+                        PowerVisFilter::All => {}
+                        PowerVisFilter::HiddenOnly => {
+                            if st.hidden != Some(true) {
+                                continue;
+                            }
+                        }
+                        PowerVisFilter::VisibleOnly => {
+                            if st.hidden == Some(true) {
+                                continue;
                             }
                         }
                     }
-                });
-                if let Some(ref diff) = self.power_diff_text {
-                    ui.add_space(8.0);
-                    Frame::new()
-                        .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0_f32, BORDER))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ScrollArea::vertical()
-                                .id_salt("power_diff_scroll")
-                                .max_height(240.0)
-                                .show(ui, |ui| {
+                    if !q.is_empty() {
+                        let hit = st.name.to_ascii_lowercase().contains(&q)
+                            || st.description.to_ascii_lowercase().contains(&q)
+                            || sg.name.to_ascii_lowercase().contains(&q)
+                            || st.setting.to_string().contains(&q);
+                        if !hit {
+                            continue;
+                        }
+                    }
+                    matched_rows.push((sg.id, sg.name.clone(), st.clone()));
+                }
+            }
+
+            ui.label(
+                RichText::new(format!(
+                    "{}: {} / {}",
+                    self.t("Показано параметров", "Showing settings"),
+                    matched_rows.len(),
+                    total_all
+                ))
+                .size(12.0)
+                .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+
+            let mut pending_write: Option<WorkerCommand> = None;
+            let mut pending_vis: Option<WorkerCommand> = None;
+            let ru = self.ru;
+            let busy = self.busy;
+
+            ScrollArea::vertical()
+                .id_salt("rust_power_mgr_settings_scroll")
+                .max_height(430.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (idx, (sg_id, sg_name, st)) in matched_rows.iter().enumerate() {
+                        let bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
+                        let key = (*sg_id, st.setting);
+                        let draft = self.power_mgr_drafts.entry(key).or_insert((st.ac, st.dc));
+                        let dirty = draft.0 != st.ac || draft.1 != st.dc;
+
+                        Frame::new()
+                            .fill(bg)
+                            .stroke(if dirty {
+                                Stroke::new(1.0_f32, ACCENT_VIOLET)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(&st.name).size(13.0).strong())
+                                        .on_hover_text(format!(
+                                            "{}\nПодгруппа: {sg_name}\nGUID: {}",
+                                            if st.description.is_empty() {
+                                                "Нет описания"
+                                            } else {
+                                                &st.description
+                                            },
+                                            st.setting
+                                        ));
+                                    pill_badge(ui, sg_name, TEXT_MUTED);
+                                    if let Some(is_hidden) = st.hidden {
+                                        let vis_lbl = if is_hidden {
+                                            if ru {
+                                                "СКРЫТЫЙ (показать)"
+                                            } else {
+                                                "HIDDEN (unhide)"
+                                            }
+                                        } else if ru {
+                                            "ВИДИМЫЙ (скрыть)"
+                                        } else {
+                                            "VISIBLE (hide)"
+                                        };
+                                        let vis_col =
+                                            if is_hidden { ACCENT_AMBER } else { ACCENT_CYAN };
+                                        if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(
+                                                    RichText::new(vis_lbl)
+                                                        .size(10.5)
+                                                        .color(vis_col),
+                                                )
+                                                .small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            pending_vis =
+                                                Some(WorkerCommand::SetPowerSettingVisibility {
+                                                    scheme: scheme_id,
+                                                    subgroup: *sg_id,
+                                                    setting: st.setting,
+                                                    visible: is_hidden,
+                                                });
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    // AC Editor
                                     ui.label(
-                                        RichText::new(diff)
-                                            .monospace()
-                                            .size(11.5)
+                                        RichText::new("AC (Сеть):")
+                                            .size(12.0)
+                                            .color(ACCENT_LAVENDER),
+                                    );
+                                    render_power_value_editor(
+                                        ui,
+                                        ("ac", *sg_id, st.setting),
+                                        &st.kind,
+                                        &mut draft.0,
+                                    );
+
+                                    ui.add_space(8.0);
+                                    // DC Editor
+                                    ui.label(
+                                        RichText::new("DC (Батарея):")
+                                            .size(12.0)
                                             .color(TEXT_SECONDARY),
                                     );
+                                    render_power_value_editor(
+                                        ui,
+                                        ("dc", *sg_id, st.setting),
+                                        &st.kind,
+                                        &mut draft.1,
+                                    );
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let apply_lbl =
+                                            if ru { "Применить" } else { "Apply" };
+                                        let mut apply_btn = egui::Button::new(
+                                            RichText::new(apply_lbl).size(12.0).strong().color(
+                                                if dirty { Color32::WHITE } else { TEXT_PRIMARY },
+                                            ),
+                                        );
+                                        if dirty {
+                                            apply_btn = apply_btn.fill(ACCENT_VIOLET);
+                                        }
+                                        if ui.add_enabled(!busy, apply_btn).clicked() {
+                                            pending_write =
+                                                Some(WorkerCommand::WritePowerSetting {
+                                                    scheme: scheme_id,
+                                                    subgroup: *sg_id,
+                                                    setting: st.setting,
+                                                    name: st.name.clone(),
+                                                    ac: draft.0,
+                                                    dc: draft.1,
+                                                });
+                                        }
+                                    });
                                 });
-                        });
-                }
-            });
-        }
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+
+            if let Some(cmd) = pending_write {
+                self.send(cmd);
+            } else if let Some(cmd) = pending_vis {
+                self.send(cmd);
+            }
+        });
     }
 
     fn render_network(&mut self, ui: &mut egui::Ui) {
@@ -4378,63 +5370,6 @@ impl ExovanceGuiApp {
                     });
             }
         });
-
-        // Scheme Diff Comparison Card
-        if snap.power.schemes.len() > 1 {
-            ui.add_space(12.0);
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(self.t(
-                            "Сравнить активную схему с другой (Diff AC/DC):",
-                            "Compare Active Scheme Against Another (AC/DC Diff):",
-                        ))
-                        .size(14.0)
-                        .strong()
-                        .color(ACCENT_LAVENDER),
-                    );
-                    for s in &snap.power.schemes {
-                        if Some(s.id) == snap.power.active_guid {
-                            continue;
-                        }
-                        let selected = self.power_diff_target == Some(s.id);
-                        if ui.selectable_label(selected, &s.name).clicked() {
-                            self.power_diff_target = Some(s.id);
-                            if let Some(active_id) = snap.power.active_guid {
-                                self.send(WorkerCommand::ComparePowerSchemes {
-                                    id_a: active_id,
-                                    name_a: snap.power.active_name.clone(),
-                                    id_b: s.id,
-                                    name_b: s.name.clone(),
-                                });
-                            }
-                        }
-                    }
-                });
-                if let Some(ref diff) = self.power_diff_text {
-                    ui.add_space(8.0);
-                    Frame::new()
-                        .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0_f32, BORDER))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ScrollArea::vertical()
-                                .id_salt("power_diff_scroll")
-                                .max_height(240.0)
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(diff)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(TEXT_SECONDARY),
-                                    );
-                                });
-                        });
-                }
-            });
-        }
     }
 
     fn render_tools_and_cmd(&mut self, ui: &mut egui::Ui) {
@@ -5178,6 +6113,52 @@ fn render_audit_mini_table(ui: &mut egui::Ui, rows: &[RegEntryAudit], ru: bool) 
                     });
             }
         });
+}
+
+fn render_power_value_editor(
+    ui: &mut egui::Ui,
+    id_salt: (&str, Uuid, Uuid),
+    kind: &SettingKind,
+    val: &mut Option<u32>,
+) {
+    match kind {
+        SettingKind::Options(opts) => {
+            let cur_label = val
+                .and_then(|v| {
+                    opts.iter()
+                        .find(|(idx, _)| *idx == v)
+                        .map(|(idx, lbl)| format!("{idx}: {lbl}"))
+                })
+                .unwrap_or_else(|| val.map_or_else(|| "—".into(), |v| v.to_string()));
+            egui::ComboBox::from_id_salt(id_salt)
+                .width(195.0)
+                .selected_text(cur_label)
+                .show_ui(ui, |ui| {
+                    for (idx, lbl) in opts {
+                        let text = format!("{idx}: {lbl}");
+                        let is_sel = *val == Some(*idx);
+                        if ui.selectable_label(is_sel, text).clicked() {
+                            *val = Some(*idx);
+                        }
+                    }
+                });
+        }
+        SettingKind::Range { min, max } => {
+            let mut v = val.unwrap_or(*min);
+            let resp = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(1.0));
+            if resp.changed() {
+                *val = Some(v);
+            }
+            if *max < u32::MAX {
+                ui.label(
+                    RichText::new(format!("[{min}..{max}]"))
+                        .monospace()
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                );
+            }
+        }
+    }
 }
 
 fn log_color(level: LogLevel) -> Color32 {
