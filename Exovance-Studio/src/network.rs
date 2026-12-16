@@ -29,6 +29,7 @@ const BINARY_SCAN_LIMIT: usize = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverStack {
+    Unknown,
     Ndis,
     NetAdapterCx,
 }
@@ -37,6 +38,7 @@ impl DriverStack {
     pub fn label(self) -> &'static str {
         match self {
             Self::Ndis => "NDIS",
+            Self::Unknown => "—",
             Self::NetAdapterCx => "NetAdapterCx",
         }
     }
@@ -304,32 +306,35 @@ pub fn resolve_driver_image_path(image_path: &str, system_root: &str) -> PathBuf
     PathBuf::from(resolved)
 }
 
-/// Scans driver binary bytes (up to 1 MiB) for the `NetAdapter` symbol used by NetAdapterCx.
+/// A bounded hint, not proof of the active stack. Missing metadata must not
+/// silently classify the device as a legacy NDIS driver.
 pub fn detect_driver_stack_from_bytes(bytes: &[u8]) -> DriverStack {
-    let limit = bytes.len().min(BINARY_SCAN_LIMIT);
-    let needle = b"netadapter";
-    if bytes[..limit]
-        .windows(needle.len())
-        .any(|win| win.eq_ignore_ascii_case(needle))
-    {
+    let bytes = &bytes[..bytes.len().min(BINARY_SCAN_LIMIT)];
+    let has = |needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .any(|part| part.eq_ignore_ascii_case(needle))
+    };
+    if has(b"netadaptercx") || has(b"netadapter_wdf") {
         DriverStack::NetAdapterCx
-    } else {
+    } else if has(b"ndis.sys") || has(b"ndisminiport") || has(b"ndis_miniport") || has(b"ndis680") {
         DriverStack::Ndis
+    } else {
+        DriverStack::Unknown
     }
 }
 
-/// Reads a `.sys` binary from disk (up to 1 MiB) and identifies `NDIS` vs `NetAdapterCx`.
 pub fn detect_driver_stack_from_file(path: &Path) -> DriverStack {
-    if path.as_os_str().is_empty() || !path.is_file() {
-        return DriverStack::Ndis;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return DriverStack::Ndis;
+    let Ok(file) = File::open(path) else {
+        return DriverStack::Unknown;
     };
     let mut buf = Vec::with_capacity(65_536);
-    let mut handle = file.by_ref().take(BINARY_SCAN_LIMIT as u64);
-    if handle.read_to_end(&mut buf).is_err() {
-        return DriverStack::Ndis;
+    if file
+        .take(BINARY_SCAN_LIMIT as u64)
+        .read_to_end(&mut buf)
+        .is_err()
+    {
+        return DriverStack::Unknown;
     }
     detect_driver_stack_from_bytes(&buf)
 }
@@ -348,8 +353,7 @@ fn is_wired_ethernet_adapter(
     if physical_media.is_some_and(|v| v != MEDIA_802_3 && v != MEDIA_UNSPECIFIED) {
         return false;
     }
-    if_type == Some(IF_TYPE_ETHERNET_CSMACD)
-        || matches!(physical_media, Some(MEDIA_802_3 | MEDIA_UNSPECIFIED))
+    if_type == Some(IF_TYPE_ETHERNET_CSMACD) || physical_media == Some(MEDIA_802_3)
 }
 
 /// Discovers physical Wired Ethernet adapters directly from the network class registry tree.
@@ -392,7 +396,7 @@ pub fn discover_wired_adapters(store: &impl RegStore) -> Result<Vec<NetworkAdapt
             .unwrap_or_default();
 
         let (driver_stack, sys_file) = if service.is_empty() {
-            (DriverStack::Ndis, None)
+            (DriverStack::Unknown, None)
         } else {
             let svc_key = format!(r"SYSTEM\CurrentControlSet\Services\{service}");
             let image_path = read_string(store, &svc_key, "ImagePath").unwrap_or_default();
@@ -549,7 +553,7 @@ pub fn build_network_ops(adapters: &[NetworkAdapter], mode: NetworkMode) -> Vec<
     ops
 }
 
-pub fn apply_esports_netsh(log: &mut Journal) -> Vec<String> {
+pub fn apply_esports_netsh(log: &mut Journal) -> Vec<Result<String, String>> {
     let mut notes = Vec::new();
     if !cfg!(windows) {
         return notes;
@@ -565,12 +569,12 @@ pub fn apply_esports_netsh(log: &mut Journal) -> Vec<String> {
             Ok(out) => {
                 let msg = format!("{display}: OK {}", out.trim());
                 let _ = log.output(&msg);
-                notes.push(msg);
+                notes.push(Ok(msg));
             }
             Err(err) => {
                 let msg = format!("{display}: {err:#}");
                 let _ = log.event("warning", "network_netsh_skipped", &msg, json!({}));
-                notes.push(msg);
+                notes.push(Err(msg));
             }
         }
     }
@@ -594,7 +598,10 @@ fn format_adapter_overview(adapters: &[NetworkAdapter]) -> String {
 
 fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Result<()> {
     let mut store = WindowsRegistry::new();
-    let adapters = discover_wired_adapters(&store)?;
+    let adapters: Vec<_> = discover_wired_adapters(&store)?
+        .into_iter()
+        .filter(|a| !a.is_usb_or_rndis)
+        .collect();
     if adapters.is_empty() {
         bail!("Физические проводные Ethernet-адаптеры не найдены.");
     }
@@ -606,15 +613,26 @@ fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Resu
     let mut summary = format_apply_summary(&report);
     log.output(&summary)?;
 
-    if mode == NetworkMode::EsportsLowJitter {
-        let netsh_notes = apply_esports_netsh(log);
+    let mut netsh_failed = false;
+    if mode == NetworkMode::EsportsLowJitter && report.failed == 0 {
+        let netsh_notes: Vec<_> = apply_esports_netsh(log)
+            .into_iter()
+            .map(|note| {
+                netsh_failed |= note.is_err();
+                note.unwrap_or_else(|err| err)
+            })
+            .collect();
         if !netsh_notes.is_empty() {
             summary.push_str("\n\nnetsh:\n");
             summary.push_str(&netsh_notes.join("\n"));
         }
     }
 
-    let level = if report.failed > 0 { "warning" } else { "info" };
+    let level = if report.failed > 0 || netsh_failed {
+        "warning"
+    } else {
+        "info"
+    };
     log.event(
         level,
         "network_applied",
@@ -645,7 +663,11 @@ fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Resu
 pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<()> {
     loop {
         let store = WindowsRegistry::new();
-        let adapters = discover_wired_adapters(&store).unwrap_or_default();
+        let adapters: Vec<_> = discover_wired_adapters(&store)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| !a.is_usb_or_rndis)
+            .collect();
         let title = if adapters.is_empty() {
             "Network - проводной Ethernet не найден".into()
         } else {
@@ -654,11 +676,7 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
         let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
 
         let mut entries = vec![
-            Entry::action(
-                0,
-                "Esports Low-Jitter (Рекомендовано, MS Learn NDIS 6.89)",
-                "esports",
-            ),
+            Entry::action(0, "Esports Low-Jitter", "esports"),
             Entry::action(1, "Original LLC Preset (Verbatim v2)", "llc"),
             Entry::action(2, "Powersaving Off Only", "powersaving"),
             Entry::action(3, "Revert / Delete Written Keys", "revert"),
@@ -666,7 +684,7 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
         ];
         entries[0].help = Help {
             summary: "Оптимизация NDIS/адаптера с отключением энергосбережения и UDP RSC/URO/USO.".into(),
-            effect: "Отключает энергосбережение (63 ключа), задаёт NDIS\\Parameters, отключает Interrupt Moderation, Packet Coalescing, RSC/URO/USO (предотвращает скачки UDP-пинга) и сохраняет checksum/RSS.".into(),
+            effect: "Отключает энергосбережение (63 ключа), задаёт NDIS\\Parameters, отключает Interrupt Moderation, Packet Coalescing, RSC/URO/USO и сохраняет checksum/RSS.".into(),
             r#where: format!(r"HKLM\{NET_CLASS_KEY}\NNNN и {NDIS_PARAMS_KEY}"),
             recommendation: "Рекомендуемый профиль для соревновательных онлайн-игр. Создаёт JSON-бэкап в папке журнала.".into(),
             ..Default::default()
@@ -760,6 +778,20 @@ mod tests {
     }
 
     #[test]
+    fn unspecified_media_alone_does_not_identify_ethernet() {
+        assert!(!is_wired_ethernet_adapter(
+            NCF_PHYSICAL,
+            None,
+            Some(MEDIA_UNSPECIFIED)
+        ));
+        assert!(is_wired_ethernet_adapter(
+            NCF_PHYSICAL,
+            Some(6),
+            Some(MEDIA_UNSPECIFIED)
+        ));
+    }
+
+    #[test]
     fn discovers_only_physical_wired_ethernet_adapters() {
         let mut reg = MockRegistry::default();
         reg.seed_key(Hive::Hklm, NET_CLASS_KEY);
@@ -805,7 +837,23 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].subkey_index, "0000");
         assert_eq!(found[1].subkey_index, "0003");
-        assert_eq!(found[0].driver_stack, DriverStack::Ndis);
+        assert_eq!(found[0].driver_stack, DriverStack::Unknown);
+    }
+
+    #[test]
+    fn missing_and_ambiguous_driver_evidence_stays_unknown() {
+        assert_eq!(
+            detect_driver_stack_from_file(Path::new("")),
+            DriverStack::Unknown
+        );
+        assert_eq!(
+            detect_driver_stack_from_bytes(b"Generic NetAdapter utility"),
+            DriverStack::Unknown
+        );
+        assert_eq!(
+            detect_driver_stack_from_bytes(b"NDIS.sys NetAdapterCx.sys"),
+            DriverStack::NetAdapterCx
+        );
     }
 
     #[test]

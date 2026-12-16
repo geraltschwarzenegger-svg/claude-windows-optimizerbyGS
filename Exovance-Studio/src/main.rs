@@ -11,6 +11,8 @@ mod host;
 mod inspector;
 mod journal;
 mod launchers;
+#[cfg(test)]
+mod llc_parity;
 mod model;
 mod network;
 mod power;

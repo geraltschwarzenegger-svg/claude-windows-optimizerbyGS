@@ -81,22 +81,6 @@ impl OsInfo {
             _ => self.build_number.clone(),
         }
     }
-
-    pub fn generation_label(&self) -> &'static str {
-        if self.build_num >= 28000 {
-            "Windows 11 26H2+ (Bromine · WDDM 3.2+)"
-        } else if self.build_num >= 26300 {
-            "Windows 11 26H2 (Germanium · WDDM 3.2)"
-        } else if self.build_num >= 26200 {
-            "Windows 11 25H2 (WDDM 3.2)"
-        } else if self.build_num >= 26100 {
-            "Windows 11 24H2 (WDDM 3.2)"
-        } else if self.build_num >= 22000 {
-            "Windows 11 (WDDM 3.0/3.1)"
-        } else {
-            "Windows 10"
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -260,55 +244,41 @@ impl FullPcSnapshot {
         self.categories.iter().find(|c| c.id == id)
     }
 
+    fn module_summaries(&self) -> impl Iterator<Item = AuditSummary> + '_ {
+        let categories = self
+            .categories
+            .iter()
+            .filter(|c| c.id != "services_full")
+            .map(|c| c.summary);
+        let graphics = self.gpu_adapters.iter().map(|g| g.summary);
+        let network = self
+            .network_adapters
+            .iter()
+            .filter(|n| !n.adapter.is_usb_or_rndis)
+            .map(|n| n.esports_summary);
+        categories.chain(graphics).chain(network)
+    }
+
     pub fn total_registry_audited(&self) -> (usize, usize) {
-        let mut applied = 0usize;
-        let mut total = 0usize;
-        for c in &self.categories {
-            if c.id == "services_full" {
-                continue;
-            }
-            applied += c.summary.applied;
-            total += c.summary.total;
-        }
-        for g in &self.gpu_adapters {
-            applied += g.summary.applied;
-            total += g.summary.total;
-        }
-        (applied, total)
+        self.module_summaries().fold((0, 0), |(matched, total), s| {
+            (matched + s.applied, total + s.total)
+        })
     }
 
     pub fn module_change_counts(&self) -> (usize, usize, usize) {
-        let mut full = 0usize;
-        let mut partial = 0usize;
-        let mut untouched = 0usize;
-        let mut tally = |applied: usize, total: usize, drift: usize| {
-            if total > 0 && applied == total {
+        let mut full = 0;
+        let mut partial = 0;
+        let mut none = 0;
+        for s in self.module_summaries() {
+            if s.applied == 0 {
+                none += 1;
+            } else if s.applied == s.total {
                 full += 1;
-            } else if applied > 0 || drift > 0 {
-                partial += 1;
             } else {
-                untouched += 1;
-            }
-        };
-        for g in &self.gpu_adapters {
-            tally(g.summary.applied, g.summary.total, g.summary.drift);
-        }
-        for c in &self.categories {
-            if c.id == "services_full" {
-                continue;
-            }
-            tally(c.summary.applied, c.summary.total, c.summary.drift);
-        }
-        for n in &self.network_adapters {
-            if !n.adapter.is_usb_or_rndis {
-                tally(
-                    n.esports_summary.applied,
-                    n.esports_summary.total,
-                    n.esports_summary.drift,
-                );
+                partial += 1;
             }
         }
-        (full, partial, untouched)
+        (full, partial, none)
     }
 }
 
@@ -914,10 +884,10 @@ pub fn collect_snapshot_with_store(
             store,
             "services_safe",
             TweakOrigin::Exovance,
-            "Службы · Безопасный набор (11)",
-            "Services · Safe Preset (11)",
-            "Отключает только лишние службы без трогания PnP/ввода",
-            "Disables non-essential services safely",
+            "Службы · Основной набор (11)",
+            "Services · Basic preset (11)",
+            "Включает печать, индексирование и службы AMD",
+            "Includes printing, search indexing and AMD services",
             tweaks::services_safe_disable_ops(),
         ),
         audit_category(

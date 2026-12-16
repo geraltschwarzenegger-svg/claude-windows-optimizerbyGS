@@ -263,7 +263,9 @@ pub fn is_valid_gpu_class_subkey(subkey: &str) -> bool {
     if subkey.len() <= prefix.len() {
         return false;
     }
-    let (head, tail) = subkey.split_at(prefix.len());
+    let Some((head, tail)) = subkey.split_at_checked(prefix.len()) else {
+        return false;
+    };
     head.eq_ignore_ascii_case(&prefix) && is_valid_display_driver_rel(tail)
 }
 
@@ -524,6 +526,7 @@ pub enum GpuKeyGroup {
     RmAndAdvanced,
 }
 
+#[cfg(windows)]
 impl GpuKeyGroup {
     pub const ALL: [Self; 6] = [
         Self::PowerMizerAndPStates,
@@ -1197,6 +1200,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_or_guessed_class_keys() {
+        assert!(!is_valid_gpu_class_subkey(&format!(
+            "{}я",
+            "x".repeat(CLASS_PREFIX.len())
+        )));
         assert!(build_gpu_ops(
             GpuVendor::Nvidia,
             true,
