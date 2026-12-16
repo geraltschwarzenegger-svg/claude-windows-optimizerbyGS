@@ -497,10 +497,9 @@ pub fn evaluate_drift(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileDrif
     report
 }
 
-fn ops_for_category(cat_id: &str, build_num: u32) -> Option<Vec<RegEntrySpec>> {
+fn ops_for_category(cat_id: &str) -> Option<Vec<RegEntrySpec>> {
     match cat_id {
         "hags" => Some(tweaks::hags_enable_ops()),
-        "mpo" => Some(gpu::mpo_disable_ops_for_build(build_num)),
         "fso" => Some(tweaks::fso_disable_ops()),
         "game_bar" => Some(tweaks::game_bar_disable_ops()),
         "game_mode" => Some(tweaks::game_mode_disable_ops()),
@@ -610,7 +609,7 @@ pub fn build_resync_plan(profile: &PcProfile, snap: &FullPcSnapshot) -> ProfileR
         if cat.summary.applied >= cat.summary.total {
             continue;
         }
-        if let Some(ops) = ops_for_category(cat_id, snap.os.build_num) {
+        if let Some(ops) = ops_for_category(cat_id) {
             plan.summary_items
                 .push(format!("{}: {} кл.", cat.title_ru, ops.len()));
             plan.ops.extend(ops);
@@ -741,13 +740,6 @@ mod tests {
         )
         .unwrap();
         apply_with_backup(&mut reg, "Initial FSO", &tweaks::fso_disable_ops(), None).unwrap();
-        apply_with_backup(
-            &mut reg,
-            "Initial MPO 25H2",
-            &gpu::mpo_disable_ops_for_build(26200),
-            None,
-        )
-        .unwrap();
 
         let snap_before = inspector::collect_snapshot_with_store(&reg, None, None, false);
         let mut profile = capture_profile_from_snapshot(&snap_before);
@@ -755,7 +747,6 @@ mod tests {
         assert_eq!(profile.gpus[0].selected_keys.len(), 69);
         assert_eq!(profile.win32_priority_separation, Some(0x18));
         assert_eq!(profile.categories.get("fso"), Some(&true));
-        assert_eq!(profile.categories.get("mpo"), Some(&true));
         assert!(!evaluate_drift(&profile, &snap_before).has_drift());
 
         // 2. Simulate NVIDIA clean driver update 591.86 -> 595.12 shifting slot 0000 -> 0001
@@ -776,7 +767,6 @@ mod tests {
         assert_eq!(drift.gpu_alerts[0].drifted_keys, 69);
         assert!(drift.win32_priority_drifted);
         assert!(drift.drifted_categories.contains(&"fso".to_string()));
-        assert!(drift.drifted_categories.contains(&"mpo".to_string()));
 
         // 3. Build 1-click resync plan: MUST write GPU keys into NEW slot 0001 (NOT dead 0000!)
         let plan = build_resync_plan(&profile, &snap_after);

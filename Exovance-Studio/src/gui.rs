@@ -1875,19 +1875,6 @@ impl ExovanceGuiApp {
                         Some(1) => "HAGS: ВЫКЛ (1)",
                         _ => "HAGS: Дефолт",
                     };
-                    let (mpo_txt, mpo_col) = if snap.os.is_win11_25h2_or_newer() {
-                        if snap.mpo_disable_overlays == Some(1) {
-                            ("MPO 25H2+: ВЫКЛ (DisableOverlays=1)", ACCENT_CYAN)
-                        } else if snap.mpo_overlay_test_mode == Some(5) {
-                            ("MPO: старый ключ (25H2+ игнор!)", ACCENT_AMBER)
-                        } else {
-                            ("MPO: ВКЛ (дефолт)", TEXT_MUTED)
-                        }
-                    } else if snap.mpo_overlay_test_mode == Some(5) {
-                        ("MPO: ВЫКЛ (5)", ACCENT_CYAN)
-                    } else {
-                        ("MPO: ВКЛ (дефолт)", TEXT_MUTED)
-                    };
                     pill_badge(
                         ui,
                         hags_txt,
@@ -1897,18 +1884,6 @@ impl ExovanceGuiApp {
                             TEXT_MUTED
                         },
                     );
-                    pill_badge(ui, mpo_txt, mpo_col);
-                    if let Some(flip) = snap.directx_global.swap_effect_upgrade {
-                        pill_badge(
-                            ui,
-                            if flip {
-                                "DXGI Flip: ВКЛ"
-                            } else {
-                                "DXGI Flip: ВЫКЛ"
-                            },
-                            if flip { ACCENT_CYAN } else { ACCENT_AMBER },
-                        );
-                    }
                 });
                 for other in snap.all_display_adapters.iter().filter(|a| !a.tunable) {
                     ui.add(
@@ -2248,7 +2223,7 @@ impl ExovanceGuiApp {
                 let title = if self.ru { cat.title_ru } else { cat.title_en };
                 let desc = if self.ru { cat.what_ru } else { cat.what_en };
                 let target_tab = match cat.id {
-                    "hags" | "mpo" => NavTab::GpuStudio,
+                    "hags" => NavTab::GpuStudio,
                     "services_safe" => NavTab::Services,
                     _ => NavTab::WindowsKernel,
                 };
@@ -2675,14 +2650,14 @@ impl ExovanceGuiApp {
         );
         ui.add_space(10.0);
 
-        // System-level GPU controls (GraphicsDrivers + DWM + Win11 25H2/26H2+ DirectX)
+        // System-level GPU controls (GraphicsDrivers + Quick Tools)
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(self.t(
-                        "СИСТЕМНЫЕ НАСТРОЙКИ GPU (GraphicsDrivers · DWM · DirectX 25H2/26H2+)",
-                        "WINDOWS GPU SYSTEM SETTINGS (GraphicsDrivers · DWM · DirectX 25H2/26H2+)",
+                        "СИСТЕМНЫЕ НАСТРОЙКИ GPU (GraphicsDrivers)",
+                        "WINDOWS GPU SYSTEM SETTINGS (GraphicsDrivers)",
                     ))
                     .size(11.5)
                     .strong()
@@ -2691,11 +2666,11 @@ impl ExovanceGuiApp {
                 pill_badge(ui, snap.os.generation_label(), ACCENT_VIOLET);
             });
             ui.add_space(8.0);
-            ui.columns(4, |cols| {
+            ui.columns(2, |cols| {
                 // HAGS
                 card_alt_frame().show(&mut cols[0], |ui| {
                     ui.set_width(ui.available_width());
-                    ui.set_min_height(92.0);
+                    ui.set_min_height(86.0);
                     ui.label(RichText::new("HAGS (HwSchMode)").strong());
                     let state = match snap.hags_mode {
                         Some(2) => (self.t("Включён (2)", "Enabled (2)"), ACCENT_CYAN),
@@ -2730,167 +2705,10 @@ impl ExovanceGuiApp {
                     });
                 });
 
-                // Build-Aware MPO (25H2/26H2+ DisableOverlays vs Legacy OverlayTestMode)
+                // TDR Readout & Quick Tools
                 card_alt_frame().show(&mut cols[1], |ui| {
                     ui.set_width(ui.available_width());
-                    ui.set_min_height(92.0);
-                    let is_modern = snap.os.is_win11_25h2_or_newer();
-                    ui.label(
-                        RichText::new(if is_modern {
-                            "MPO (25H2/26H2+)"
-                        } else {
-                            "MPO (OverlayTestMode)"
-                        })
-                        .strong(),
-                    );
-                    let state = if is_modern {
-                        if snap.mpo_disable_overlays == Some(1) {
-                            (
-                                self.t("MPO Выкл (DisableOverlays=1)", "MPO Off (25H2+)"),
-                                ACCENT_CYAN,
-                            )
-                        } else if snap.mpo_overlay_test_mode == Some(5) {
-                            (
-                                self.t("Устаревший ключ (игнор 25H2+)", "Legacy Key (Ignored)"),
-                                ACCENT_AMBER,
-                            )
-                        } else {
-                            (self.t("MPO Вкл (дефолт)", "MPO On (Default)"), TEXT_MUTED)
-                        }
-                    } else if snap.mpo_overlay_test_mode == Some(5) {
-                        (self.t("MPO Выкл (5)", "MPO Off (5)"), ACCENT_CYAN)
-                    } else {
-                        (self.t("MPO Вкл (дефолт)", "MPO On (Default)"), TEXT_MUTED)
-                    };
-                    pill_badge(ui, state.0, state.1);
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(if is_modern {
-                                    self.t("Откл (25H2+)", "Disable (25H2+)")
-                                } else {
-                                    self.t("Откл MPO (5)", "Disable (5)")
-                                }),
-                            )
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyOps {
-                                title: if is_modern {
-                                    "Disable MPO Win11 25H2/26H2+ (DisableOverlays=1)".into()
-                                } else {
-                                    "Disable MPO (OverlayTestMode=5)".into()
-                                },
-                                ops: gpu::mpo_disable_ops_for_build(snap.os.build_num),
-                            });
-                        }
-                        if ui
-                            .add_enabled(!self.busy, egui::Button::new(self.t("Дефолт", "Default")))
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyOps {
-                                title: "Restore MPO Default".into(),
-                                ops: gpu::mpo_enable_ops_for_build(snap.os.build_num),
-                            });
-                        }
-                    });
-                });
-
-                // Windows 11 25H2/26H2+ DirectX Windowed Optimizations (DXGI Flip Model & VRR)
-                card_alt_frame().show(&mut cols[2], |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(92.0);
-                    ui.label(RichText::new("DXGI Flip & VRR (Win11)").strong());
-                    let flip = snap.directx_global.swap_effect_upgrade;
-                    let vrr = snap.directx_global.vrr_optimize;
-                    ui.horizontal_wrapped(|ui| {
-                        pill_badge(
-                            ui,
-                            match flip {
-                                Some(true) => "Flip: ВКЛ",
-                                Some(false) => "Flip: ВЫКЛ",
-                                None => "Flip: Дефолт",
-                            },
-                            if flip == Some(true) {
-                                ACCENT_CYAN
-                            } else {
-                                TEXT_MUTED
-                            },
-                        );
-                        pill_badge(
-                            ui,
-                            match vrr {
-                                Some(true) => "VRR: ВКЛ",
-                                Some(false) => "VRR: ВЫКЛ",
-                                None => "VRR: Дефолт",
-                            },
-                            if vrr == Some(true) {
-                                ACCENT_CYAN
-                            } else {
-                                TEXT_MUTED
-                            },
-                        );
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let next_flip = flip != Some(true);
-                        if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(if next_flip {
-                                    "Flip Вкл"
-                                } else {
-                                    "Flip Выкл"
-                                })
-                                .small(),
-                            )
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyOps {
-                                title: format!(
-                                    "DirectX SwapEffectUpgradeEnable={}",
-                                    if next_flip { 1 } else { 0 }
-                                ),
-                                ops: gpu::set_directx_global_flag_ops(
-                                    snap.directx_global.raw.as_deref(),
-                                    "SwapEffectUpgradeEnable",
-                                    next_flip,
-                                ),
-                            });
-                        }
-                        let next_vrr = vrr != Some(true);
-                        if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(if next_vrr {
-                                    "VRR Вкл"
-                                } else {
-                                    "VRR Выкл"
-                                })
-                                .small(),
-                            )
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyOps {
-                                title: format!(
-                                    "DirectX VRROptimizeEnable={}",
-                                    if next_vrr { 1 } else { 0 }
-                                ),
-                                ops: gpu::set_directx_global_flag_ops(
-                                    snap.directx_global.raw.as_deref(),
-                                    "VRROptimizeEnable",
-                                    next_vrr,
-                                ),
-                            });
-                        }
-                    });
-                });
-
-                // TDR Readout & Quick Tools
-                card_alt_frame().show(&mut cols[3], |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_min_height(92.0);
+                    ui.set_min_height(86.0);
                     ui.label(RichText::new("TDR & GPU Tools").strong());
                     ui.label(
                         RichText::new(format!(

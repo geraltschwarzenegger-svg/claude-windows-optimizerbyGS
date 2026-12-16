@@ -2,7 +2,7 @@
 //! Never writes to the registry or spawns PowerShell/CMD windows.
 
 use crate::{
-    gpu::{self, DirectXGlobalSettings, DisplayAdapterSummary, GpuAdapterDetails},
+    gpu::{self, DisplayAdapterSummary, GpuAdapterDetails},
     host,
     launchers::{self, DisplaySnapshot},
     model,
@@ -75,10 +75,6 @@ pub struct OsInfo {
 }
 
 impl OsInfo {
-    pub fn is_win11_25h2_or_newer(&self) -> bool {
-        self.build_num >= gpu::WIN11_25H2_BUILD
-    }
-
     pub fn full_build_string(&self) -> String {
         match self.ubr {
             Some(u) if !self.build_number.is_empty() => format!("{}.{u}", self.build_number),
@@ -248,9 +244,6 @@ pub struct FullPcSnapshot {
     pub gpu_adapters: Vec<GpuAdapterDetails>,
     pub win32_priority_separation: Option<u32>,
     pub hags_mode: Option<u32>,
-    pub mpo_overlay_test_mode: Option<u32>,
-    pub mpo_disable_overlays: Option<u32>,
-    pub directx_global: DirectXGlobalSettings,
     pub tdr_delay: Option<u32>,
     pub tdr_level: Option<u32>,
     pub categories: Vec<TweakCategoryAudit>,
@@ -825,29 +818,6 @@ pub fn collect_snapshot_with_store(
         r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
         "TdrLevel",
     );
-    let mpo_overlay_test_mode = read_dword(store, Hive::Hklm, gpu::DWM_KEY, "OverlayTestMode");
-    let mpo_disable_overlays = read_dword(
-        store,
-        Hive::Hklm,
-        gpu::GRAPHICS_DRIVERS_KEY,
-        "DisableOverlays",
-    );
-    let directx_global = gpu::parse_directx_global_settings(read_str(
-        store,
-        Hive::Hkcu,
-        gpu::DIRECTX_USER_PREFS_KEY,
-        "DirectXUserGlobalSettings",
-    ));
-    let mpo_what_ru = if os.is_win11_25h2_or_newer() {
-        "Win11 25H2/26H2+: DisableOverlays=1 в GraphicsDrivers (актуальный ключ вместо OverlayTestMode)"
-    } else {
-        "OverlayTestMode=5 в DWM (фикс фризов/мерцаний)"
-    };
-    let mpo_what_en = if os.is_win11_25h2_or_newer() {
-        "Win11 25H2/26H2+: GraphicsDrivers\\DisableOverlays=1 (replaces ignored OverlayTestMode)"
-    } else {
-        "OverlayTestMode=5 in DWM"
-    };
 
     let categories = vec![
         audit_category(
@@ -859,16 +829,6 @@ pub fn collect_snapshot_with_store(
             "HwSchMode=2 в GraphicsDrivers",
             "HwSchMode=2 in GraphicsDrivers",
             tweaks::hags_enable_ops(),
-        ),
-        audit_category(
-            store,
-            "mpo",
-            TweakOrigin::Exovance,
-            "MPO (Multi-Plane Overlay отключён)",
-            "MPO Disabled (Build-Aware)",
-            mpo_what_ru,
-            mpo_what_en,
-            gpu::mpo_disable_ops_for_build(os.build_num),
         ),
         audit_category(
             store,
@@ -1061,9 +1021,6 @@ pub fn collect_snapshot_with_store(
         gpu_adapters,
         win32_priority_separation,
         hags_mode,
-        mpo_overlay_test_mode,
-        mpo_disable_overlays,
-        directx_global,
         tdr_delay,
         tdr_level,
         categories,
