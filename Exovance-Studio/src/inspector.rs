@@ -2,9 +2,10 @@
 //! Never writes to the registry or spawns PowerShell/CMD windows.
 
 use crate::{
-    gpu::{self, DisplayAdapterSummary, GpuAdapterDetails},
+    gpu::{self, DirectXGlobalSettings, DisplayAdapterSummary, GpuAdapterDetails},
     host,
     launchers::{self, DisplaySnapshot},
+    model,
     network::{self, NetworkAdapter, NetworkMode},
     power,
     power_manager::{self, AuditItem, PowerBackend, SchemeSummary, WinPowerBackend},
@@ -67,9 +68,91 @@ pub struct OsInfo {
     pub product_name: String,
     pub display_version: String,
     pub build_number: String,
+    pub build_num: u32,
     pub ubr: Option<u32>,
     pub windows_x64: bool,
     pub is_admin: bool,
+}
+
+impl OsInfo {
+    pub fn is_win11_25h2_or_newer(&self) -> bool {
+        self.build_num >= gpu::WIN11_25H2_BUILD
+    }
+
+    pub fn full_build_string(&self) -> String {
+        match self.ubr {
+            Some(u) if !self.build_number.is_empty() => format!("{}.{u}", self.build_number),
+            _ => self.build_number.clone(),
+        }
+    }
+
+    pub fn generation_label(&self) -> &'static str {
+        if self.build_num >= 28000 {
+            "Windows 11 26H2+ (Bromine · WDDM 3.2+)"
+        } else if self.build_num >= 26300 {
+            "Windows 11 26H2 (Germanium · WDDM 3.2)"
+        } else if self.build_num >= 26200 {
+            "Windows 11 25H2 (WDDM 3.2)"
+        } else if self.build_num >= 26100 {
+            "Windows 11 24H2 (WDDM 3.2)"
+        } else if self.build_num >= 22000 {
+            "Windows 11 (WDDM 3.0/3.1)"
+        } else {
+            "Windows 10"
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirmwareInfo {
+    pub system_manufacturer: Option<String>,
+    pub system_product: Option<String>,
+    pub board_manufacturer: Option<String>,
+    pub board_product: Option<String>,
+    pub bios_version: Option<String>,
+    pub bios_date: Option<String>,
+    pub secure_boot_enabled: Option<u32>,
+}
+
+impl FirmwareInfo {
+    pub fn motherboard_label(&self) -> String {
+        let mfg = self.board_manufacturer.as_deref().unwrap_or("").trim();
+        let prod = self.board_product.as_deref().unwrap_or("").trim();
+        if !mfg.is_empty() && !prod.is_empty() {
+            if prod
+                .to_ascii_lowercase()
+                .starts_with(&mfg.to_ascii_lowercase())
+            {
+                prod.to_string()
+            } else {
+                format!("{mfg} {prod}")
+            }
+        } else if !prod.is_empty() {
+            prod.to_string()
+        } else if let Some(sys) = &self.system_product {
+            sys.clone()
+        } else {
+            "—".into()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemDriverEntry {
+    pub name: String,
+    pub version: Option<String>,
+    pub date: Option<String>,
+    pub provider: Option<String>,
+    pub inf_path: Option<String>,
+    pub service: Option<String>,
+    pub sys_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubsystemDrivers {
+    pub usb_xhci: Vec<SystemDriverEntry>,
+    pub storage: Vec<SystemDriverEntry>,
+    pub audio: Vec<SystemDriverEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +240,7 @@ pub struct BackupSummaryItem {
 pub struct FullPcSnapshot {
     pub collected_at: String,
     pub cpu: CpuInfo,
+    pub firmware: FirmwareInfo,
     pub os: OsInfo,
     pub ram: Option<RamInfo>,
     pub displays: Vec<DisplaySnapshot>,
@@ -165,12 +249,15 @@ pub struct FullPcSnapshot {
     pub win32_priority_separation: Option<u32>,
     pub hags_mode: Option<u32>,
     pub mpo_overlay_test_mode: Option<u32>,
+    pub mpo_disable_overlays: Option<u32>,
+    pub directx_global: DirectXGlobalSettings,
     pub tdr_delay: Option<u32>,
     pub tdr_level: Option<u32>,
     pub categories: Vec<TweakCategoryAudit>,
     pub services: Vec<ServiceStateRow>,
     pub nic_stacks: Vec<NicStackInfo>,
     pub network_adapters: Vec<NetworkAdapterAudit>,
+    pub subsystems: SubsystemDrivers,
     pub power: PowerLiveState,
     pub backups: Vec<BackupSummaryItem>,
 }
@@ -511,6 +598,128 @@ pub fn collect_live_snapshot(data_root: Option<&Path>) -> FullPcSnapshot {
     collect_snapshot_with_store(&store, power_ref, data_root, true)
 }
 
+fn collect_firmware_info(store: &impl RegStore) -> FirmwareInfo {
+    let bios = r"HARDWARE\DESCRIPTION\System\BIOS";
+    FirmwareInfo {
+        system_manufacturer: read_str(store, Hive::Hklm, bios, "SystemManufacturer"),
+        system_product: read_str(store, Hive::Hklm, bios, "SystemProductName"),
+        board_manufacturer: read_str(store, Hive::Hklm, bios, "BaseBoardManufacturer"),
+        board_product: read_str(store, Hive::Hklm, bios, "BaseBoardProduct"),
+        bios_version: read_str(store, Hive::Hklm, bios, "BIOSVersion"),
+        bios_date: read_str(store, Hive::Hklm, bios, "BIOSReleaseDate"),
+        secure_boot_enabled: read_dword(
+            store,
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\SecureBoot\State",
+            "UEFISecureBootEnabled",
+        ),
+    }
+}
+
+fn collect_class_drivers(
+    store: &impl RegStore,
+    class_guid: &str,
+    filter: impl Fn(&str, Option<&str>) -> bool,
+    limit: usize,
+) -> Vec<SystemDriverEntry> {
+    let root = format!(r"SYSTEM\CurrentControlSet\Control\Class\{class_guid}");
+    let Ok(mut subkeys) = store.enum_subkeys(Hive::Hklm, &root) else {
+        return Vec::new();
+    };
+    subkeys.sort();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for sub in subkeys {
+        if sub.len() != 4 || !sub.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let full = format!(r"{root}\{sub}");
+        let Some(name_raw) = read_str(store, Hive::Hklm, &full, "DriverDesc") else {
+            continue;
+        };
+        let name = model::clean(&name_raw);
+        let inf_path = read_str(store, Hive::Hklm, &full, "InfPath");
+        if !filter(&name, inf_path.as_deref()) {
+            continue;
+        }
+        let version = read_str(store, Hive::Hklm, &full, "DriverVersion");
+        let date = read_str(store, Hive::Hklm, &full, "DriverDate");
+        let provider = read_str(store, Hive::Hklm, &full, "ProviderName");
+        let service = read_str(store, Hive::Hklm, &full, "Service")
+            .or_else(|| read_str(store, Hive::Hklm, &full, "AssociatedFilters"));
+        let sys_file = service.as_deref().and_then(|svc| {
+            let svc_key = format!(r"SYSTEM\CurrentControlSet\Services\{svc}");
+            read_str(store, Hive::Hklm, &svc_key, "ImagePath").and_then(|img| {
+                let norm = img.replace('/', "\\");
+                norm.rsplit('\\')
+                    .next()
+                    .map(|f| f.trim_matches('"').to_string())
+                    .filter(|f| !f.is_empty())
+            })
+        });
+        let dedup_key = format!(
+            "{}|{}",
+            name.to_ascii_lowercase(),
+            version.as_deref().unwrap_or("")
+        );
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        out.push(SystemDriverEntry {
+            name,
+            version,
+            date,
+            provider,
+            inf_path,
+            service,
+            sys_file,
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+fn collect_subsystem_drivers(store: &impl RegStore) -> SubsystemDrivers {
+    // USB xHCI Host Controllers
+    let usb_xhci = collect_class_drivers(
+        store,
+        "{36fc9e60-c465-11cf-8056-444553540000}",
+        |name, inf| {
+            let low = name.to_ascii_lowercase();
+            let inf_low = inf.unwrap_or("").to_ascii_lowercase();
+            low.contains("xhci")
+                || low.contains("host controller")
+                || low.contains("хост-контроллер")
+                || inf_low.contains("usbxhci")
+        },
+        8,
+    );
+    // Storage Controllers (NVMe / AHCI / RAID)
+    let storage = collect_class_drivers(
+        store,
+        "{4d36e97b-e325-11ce-bfc1-08002be10318}",
+        |name, _| {
+            let low = name.to_ascii_lowercase();
+            !low.contains("storage spaces") && !low.contains("дисковых пространств")
+        },
+        8,
+    );
+    // Audio / Media Controllers
+    let audio = collect_class_drivers(
+        store,
+        "{4d36e96c-e325-11ce-bfc1-08002be10318}",
+        |name, _| !name.trim().is_empty(),
+        8,
+    );
+    SubsystemDrivers {
+        usb_xhci,
+        storage,
+        audio,
+    }
+}
+
 pub fn collect_snapshot_with_store(
     store: &impl RegStore,
     power_backend: Option<&dyn PowerBackend>,
@@ -549,12 +758,14 @@ pub fn collect_snapshot_with_store(
         ),
     };
 
+    let firmware = collect_firmware_info(store);
     let cv_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let mut product_name =
         read_str(store, Hive::Hklm, cv_key, "ProductName").unwrap_or_else(|| "Windows".into());
     let build_number =
         read_str(store, Hive::Hklm, cv_key, "CurrentBuildNumber").unwrap_or_default();
-    if build_number.parse::<u32>().unwrap_or(0) >= 22000 && product_name.contains("Windows 10") {
+    let build_num = build_number.parse::<u32>().unwrap_or(0);
+    if build_num >= 22000 && product_name.contains("Windows 10") {
         product_name = product_name.replace("Windows 10", "Windows 11");
     }
     let display_version = read_str(store, Hive::Hklm, cv_key, "DisplayVersion")
@@ -566,6 +777,7 @@ pub fn collect_snapshot_with_store(
         product_name,
         display_version,
         build_number,
+        build_num,
         ubr,
         windows_x64: host::windows_x64(),
         is_admin: host::is_admin(),
@@ -614,6 +826,28 @@ pub fn collect_snapshot_with_store(
         "TdrLevel",
     );
     let mpo_overlay_test_mode = read_dword(store, Hive::Hklm, gpu::DWM_KEY, "OverlayTestMode");
+    let mpo_disable_overlays = read_dword(
+        store,
+        Hive::Hklm,
+        gpu::GRAPHICS_DRIVERS_KEY,
+        "DisableOverlays",
+    );
+    let directx_global = gpu::parse_directx_global_settings(read_str(
+        store,
+        Hive::Hkcu,
+        gpu::DIRECTX_USER_PREFS_KEY,
+        "DirectXUserGlobalSettings",
+    ));
+    let mpo_what_ru = if os.is_win11_25h2_or_newer() {
+        "Win11 25H2/26H2+: DisableOverlays=1 в GraphicsDrivers (актуальный ключ вместо OverlayTestMode)"
+    } else {
+        "OverlayTestMode=5 в DWM (фикс фризов/мерцаний)"
+    };
+    let mpo_what_en = if os.is_win11_25h2_or_newer() {
+        "Win11 25H2/26H2+: GraphicsDrivers\\DisableOverlays=1 (replaces ignored OverlayTestMode)"
+    } else {
+        "OverlayTestMode=5 in DWM"
+    };
 
     let categories = vec![
         audit_category(
@@ -631,10 +865,10 @@ pub fn collect_snapshot_with_store(
             "mpo",
             TweakOrigin::Exovance,
             "MPO (Multi-Plane Overlay отключён)",
-            "MPO Disabled (OverlayTestMode=5)",
-            "OverlayTestMode=5 в DWM (фикс фризов/мерцаний)",
-            "OverlayTestMode=5 in DWM",
-            gpu::mpo_disable_ops(),
+            "MPO Disabled (Build-Aware)",
+            mpo_what_ru,
+            mpo_what_en,
+            gpu::mpo_disable_ops_for_build(os.build_num),
         ),
         audit_category(
             store,
@@ -812,12 +1046,14 @@ pub fn collect_snapshot_with_store(
         })
         .collect();
 
+    let subsystems = collect_subsystem_drivers(store);
     let power = collect_power_state(store, power_backend);
     let backups = collect_backups(data_root);
 
     FullPcSnapshot {
         collected_at: chrono::Local::now().format("%H:%M:%S").to_string(),
         cpu,
+        firmware,
         os,
         ram,
         displays,
@@ -826,12 +1062,15 @@ pub fn collect_snapshot_with_store(
         win32_priority_separation,
         hags_mode,
         mpo_overlay_test_mode,
+        mpo_disable_overlays,
+        directx_global,
         tdr_delay,
         tdr_level,
         categories,
         services,
         nic_stacks,
         network_adapters,
+        subsystems,
         power,
         backups,
     }

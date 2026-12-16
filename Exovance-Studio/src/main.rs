@@ -15,6 +15,8 @@ mod model;
 mod network;
 mod power;
 mod power_manager;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod profile;
 mod registry;
 mod tweaks;
 mod ui;

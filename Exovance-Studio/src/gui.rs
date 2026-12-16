@@ -12,6 +12,7 @@ use crate::{
     network::{self, NetworkMode},
     power,
     power_manager::{self, PowerBackend, WinPowerBackend},
+    profile::{self, PcProfile, ProfileDriftReport},
     registry::{
         self, BackupSnapshot, Hive, RegDiffStatus, RegEntryAudit, RegEntrySpec, RegValue,
         WindowsRegistry,
@@ -125,6 +126,10 @@ enum WorkerCommand {
     LaunchTool(String),
     LaunchLegacyCmd(String),
     ExportDiagnostics,
+    SaveProfile,
+    DeleteProfile,
+    AcceptCurrentFingerprints,
+    ResyncProfile,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +141,7 @@ enum PowerProfileChoice {
 
 enum WorkerEvent {
     Snapshot(Box<FullPcSnapshot>),
+    Profile(Option<PcProfile>),
     PowerDiff(String),
     Log(ConsoleEntry),
     Toast { level: LogLevel, text: String },
@@ -146,6 +152,9 @@ struct ExovanceGuiApp {
     ru: bool,
     tab: NavTab,
     snapshot: Option<FullPcSnapshot>,
+    saved_profile: Option<PcProfile>,
+    drift_report: Option<ProfileDriftReport>,
+    show_subsystems: bool,
     busy: bool,
     cmd_tx: Sender<WorkerCommand>,
     evt_rx: Receiver<WorkerEvent>,
@@ -192,8 +201,9 @@ pub fn run(external_root: Option<PathBuf>, read_only_demo: bool) -> Result<()> {
                 "Exovance Studio {} · Native Rust Optimizer & GPU Studio",
                 env!("CARGO_PKG_VERSION")
             ))
-            .with_inner_size([1380.0, 860.0])
-            .with_min_inner_size([1040.0, 680.0]),
+            .with_inner_size([1300.0, 800.0])
+            .with_min_inner_size([1020.0, 660.0])
+            .with_position([40.0, 20.0]),
         ..Default::default()
     };
 
@@ -355,6 +365,9 @@ impl ExovanceGuiApp {
             ru: true,
             tab: NavTab::Dashboard,
             snapshot: None,
+            saved_profile: None,
+            drift_report: None,
+            show_subsystems: false,
             busy: true,
             cmd_tx,
             evt_rx,
@@ -414,7 +427,18 @@ impl ExovanceGuiApp {
                     } else {
                         self.selected_gpu_idx = 0;
                     }
+                    self.drift_report = self
+                        .saved_profile
+                        .as_ref()
+                        .map(|p| profile::evaluate_drift(p, &snap));
                     self.snapshot = Some(snap);
+                }
+                WorkerEvent::Profile(prof) => {
+                    self.drift_report = match (&prof, &self.snapshot) {
+                        (Some(p), Some(s)) => Some(profile::evaluate_drift(p, s)),
+                        _ => None,
+                    };
+                    self.saved_profile = prof;
                 }
                 WorkerEvent::PowerDiff(text) => {
                     self.power_diff_text = Some(text);
@@ -481,6 +505,8 @@ fn worker_loop(
 
     let send_snapshot = |tx: &Sender<WorkerEvent>, ctx: &egui::Context, root: Option<&PathBuf>| {
         let snap = inspector::collect_live_snapshot(root.map(PathBuf::as_path));
+        let prof = root.and_then(|r| profile::load_profile(r));
+        let _ = tx.send(WorkerEvent::Profile(prof));
         let (applied, total) = snap.total_registry_audited();
         worker_log(
             tx,
@@ -924,6 +950,190 @@ fn worker_loop(
                         worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
                         worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
                     }
+                }
+            }
+            WorkerCommand::SaveProfile => {
+                let Some(root) = data_root.as_ref() else {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Error,
+                        "Не удалось определить папку данных Exovance для сохранения профиля.",
+                    );
+                    let _ = evt_tx.send(WorkerEvent::Busy(false));
+                    ctx.request_repaint();
+                    continue;
+                };
+                let snap = inspector::collect_live_snapshot(Some(root.as_path()));
+                let prof = profile::capture_profile_from_snapshot(&snap);
+                match profile::save_profile(root, &prof) {
+                    Ok(path) => {
+                        let msg = format!(
+                            "Профиль ПК сохранён ({}): GPU {}, NIC {}, модулей {}. Страж драйверов активен.",
+                            path.display(),
+                            prof.gpus.len(),
+                            prof.nics.len(),
+                            prof.categories.len()
+                        );
+                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                        let _ = evt_tx.send(WorkerEvent::Profile(Some(prof)));
+                        let _ = evt_tx.send(WorkerEvent::Snapshot(Box::new(snap)));
+                    }
+                    Err(err) => {
+                        let msg = format!("Ошибка сохранения профиля: {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::DeleteProfile => {
+                if let Some(root) = data_root.as_ref() {
+                    match profile::delete_profile(root) {
+                        Ok(()) => {
+                            let msg = "Сохранённый профиль ПК удалён.".to_string();
+                            worker_log(&evt_tx, &ctx, LogLevel::Info, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Info, msg);
+                            let _ = evt_tx.send(WorkerEvent::Profile(None));
+                        }
+                        Err(err) => {
+                            let msg = format!("Ошибка удаления профиля: {err:#}");
+                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                        }
+                    }
+                }
+            }
+            WorkerCommand::AcceptCurrentFingerprints => {
+                if let Some(root) = data_root.as_ref() {
+                    if let Some(mut prof) = profile::load_profile(root) {
+                        let snap = inspector::collect_live_snapshot(Some(root.as_path()));
+                        profile::refresh_profile_fingerprints(&mut prof, &snap);
+                        match profile::save_profile(root, &prof) {
+                            Ok(_) => {
+                                let msg =
+                                    "Слепки версий драйверов и Windows обновлены без записи в реестр."
+                                        .to_string();
+                                worker_log(&evt_tx, &ctx, LogLevel::Info, &msg);
+                                worker_toast(&evt_tx, &ctx, LogLevel::Info, msg);
+                                let _ = evt_tx.send(WorkerEvent::Profile(Some(prof)));
+                                let _ = evt_tx.send(WorkerEvent::Snapshot(Box::new(snap)));
+                            }
+                            Err(err) => {
+                                let msg = format!("Ошибка обновления слепка: {err:#}");
+                                worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                                worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                            }
+                        }
+                    }
+                }
+            }
+            WorkerCommand::ResyncProfile => {
+                if !can_write {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Запустите от имени Администратора для восстановления профиля в реестр.",
+                    );
+                } else if let (Some(root), Some(log)) = (data_root.as_ref(), journal.as_mut()) {
+                    let Some(mut prof) = profile::load_profile(root) else {
+                        worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            "Сохранённый профиль не найден.",
+                        );
+                        let _ = evt_tx.send(WorkerEvent::Busy(false));
+                        ctx.request_repaint();
+                        continue;
+                    };
+                    let snap = inspector::collect_live_snapshot(Some(root.as_path()));
+                    let plan = profile::build_resync_plan(&prof, &snap);
+                    let mut notes: Vec<String> = Vec::new();
+                    let mut had_error = false;
+
+                    if !plan.ops.is_empty() {
+                        let mut store = WindowsRegistry::new();
+                        match registry::apply_with_backup(
+                            &mut store,
+                            "Exovance Profile Watchdog Resync",
+                            &plan.ops,
+                            Some(&log.directory),
+                        ) {
+                            Ok(report) => {
+                                if report.failed > 0 || !report.verify_mismatches.is_empty() {
+                                    had_error = true;
+                                }
+                                notes.push(format!(
+                                    "реестр: +{} / ~{} / проверено {}/{} (ошибок {})",
+                                    report.created,
+                                    report.updated,
+                                    report.verified,
+                                    report.total,
+                                    report.failed
+                                ));
+                                for err in &report.errors {
+                                    worker_log(
+                                        &evt_tx,
+                                        &ctx,
+                                        LogLevel::Error,
+                                        format!("  ERR: {err}"),
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                had_error = true;
+                                worker_log(
+                                    &evt_tx,
+                                    &ctx,
+                                    LogLevel::Error,
+                                    format!("Ошибка восстановления реестра: {err:#}"),
+                                );
+                            }
+                        }
+                    }
+                    if plan.run_esports_netsh {
+                        let _ = network::apply_esports_netsh(log);
+                        notes.push("netsh URO/RSC=disabled".into());
+                    }
+                    if let Some(guid) = plan.restore_power_scheme {
+                        let mut pb = WinPowerBackend;
+                        match pb.set_active_scheme(guid) {
+                            Ok(()) => notes.push(format!("схема питания {guid}")),
+                            Err(err) => {
+                                had_error = true;
+                                worker_log(
+                                    &evt_tx,
+                                    &ctx,
+                                    LogLevel::Error,
+                                    format!("Не удалось вернуть схему питания: {err:#}"),
+                                );
+                            }
+                        }
+                    }
+
+                    let snap_after = inspector::collect_live_snapshot(Some(root.as_path()));
+                    profile::refresh_profile_fingerprints(&mut prof, &snap_after);
+                    let _ = profile::save_profile(root, &prof);
+
+                    let msg = if notes.is_empty() {
+                        "Профиль уже синхронизирован — слепки версий драйверов обновлены.".into()
+                    } else {
+                        format!(
+                            "Профиль восстановлен в актуальные ветки ({}).",
+                            notes.join(" · ")
+                        )
+                    };
+                    let lvl = if had_error {
+                        LogLevel::Warn
+                    } else {
+                        LogLevel::Success
+                    };
+                    worker_log(&evt_tx, &ctx, lvl, &msg);
+                    worker_toast(&evt_tx, &ctx, lvl, msg);
+                    let _ = evt_tx.send(WorkerEvent::Profile(Some(prof)));
+                    let _ = evt_tx.send(WorkerEvent::Snapshot(Box::new(snap_after)));
                 }
             }
         }
@@ -1377,11 +1587,15 @@ impl ExovanceGuiApp {
                 "Deep PC Hardware, Drivers & Live Registry Overview",
             ),
             self.t(
-                "Прямое чтение железа, драйверов (.sys / версия / дата / INF) и состояния каждого твика в реестре — с чётким разделением EXOVANCE и LLC.",
-                "Direct live readout of hardware, drivers (.sys / version / date / INF), and every registry tweak — clearly tagged EXOVANCE vs LLC.",
+                "Прямое чтение железа, BIOS, драйверов (.sys / версия / дата / INF) и живого реестра — с защитой от сброса после обновлений драйверов и Windows 25H2/26H2+.",
+                "Direct live readout of hardware, BIOS, drivers (.sys / version / date / INF), and registry — with driver & Windows 25H2/26H2+ update watchdog.",
             ),
         );
-        ui.add_space(12.0);
+        ui.add_space(10.0);
+
+        // Driver & Windows Update Watchdog Strip / Alert Banner
+        self.render_profile_watchdog_banner(ui, &snap);
+        ui.add_space(10.0);
 
         // Hero KPI Strip (Radial Gauge + 4 Big Metric Tiles)
         let (applied_all, total_all) = snap.total_registry_audited();
@@ -1511,10 +1725,38 @@ impl ExovanceGuiApp {
                     Some(0) => self.t("HVCI (Изоляция ядра): ВЫКЛ", "HVCI: OFF"),
                     _ => "HVCI: Default",
                 };
+                let sb_lbl = match snap.firmware.secure_boot_enabled {
+                    Some(1) => "Secure Boot: ВКЛ",
+                    Some(0) => "Secure Boot: ВЫКЛ",
+                    _ => "Secure Boot: —",
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Плата: {} · BIOS: {} ({})",
+                            snap.firmware.motherboard_label(),
+                            snap.firmware.bios_version.as_deref().unwrap_or("—"),
+                            snap.firmware.bios_date.as_deref().unwrap_or("—")
+                        ))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if snap.win32_priority_separation == Some(0x18) {
                         origin_badge(ui, TweakOrigin::Llc, self.ru);
                     }
+                    pill_badge(
+                        ui,
+                        sb_lbl,
+                        if snap.firmware.secure_boot_enabled == Some(1) {
+                            ACCENT_CYAN
+                        } else {
+                            TEXT_MUTED
+                        },
+                    );
                     pill_badge(
                         ui,
                         vbs_lbl,
@@ -1633,9 +1875,18 @@ impl ExovanceGuiApp {
                         Some(1) => "HAGS: ВЫКЛ (1)",
                         _ => "HAGS: Дефолт",
                     };
-                    let mpo_txt = match snap.mpo_overlay_test_mode {
-                        Some(5) => "MPO: ВЫКЛ (5)",
-                        _ => "MPO: ВКЛ (дефолт)",
+                    let (mpo_txt, mpo_col) = if snap.os.is_win11_25h2_or_newer() {
+                        if snap.mpo_disable_overlays == Some(1) {
+                            ("MPO 25H2+: ВЫКЛ (DisableOverlays=1)", ACCENT_CYAN)
+                        } else if snap.mpo_overlay_test_mode == Some(5) {
+                            ("MPO: старый ключ (25H2+ игнор!)", ACCENT_AMBER)
+                        } else {
+                            ("MPO: ВКЛ (дефолт)", TEXT_MUTED)
+                        }
+                    } else if snap.mpo_overlay_test_mode == Some(5) {
+                        ("MPO: ВЫКЛ (5)", ACCENT_CYAN)
+                    } else {
+                        ("MPO: ВКЛ (дефолт)", TEXT_MUTED)
                     };
                     pill_badge(
                         ui,
@@ -1646,15 +1897,18 @@ impl ExovanceGuiApp {
                             TEXT_MUTED
                         },
                     );
-                    pill_badge(
-                        ui,
-                        mpo_txt,
-                        if snap.mpo_overlay_test_mode == Some(5) {
-                            ACCENT_CYAN
-                        } else {
-                            TEXT_MUTED
-                        },
-                    );
+                    pill_badge(ui, mpo_txt, mpo_col);
+                    if let Some(flip) = snap.directx_global.swap_effect_upgrade {
+                        pill_badge(
+                            ui,
+                            if flip {
+                                "DXGI Flip: ВКЛ"
+                            } else {
+                                "DXGI Flip: ВЫКЛ"
+                            },
+                            if flip { ACCENT_CYAN } else { ACCENT_AMBER },
+                        );
+                    }
                 });
                 for other in snap.all_display_adapters.iter().filter(|a| !a.tunable) {
                     ui.add(
@@ -1857,12 +2111,13 @@ impl ExovanceGuiApp {
                     )
                     .wrap(),
                 );
-                let ubr_str = snap.os.ubr.map(|u| format!(".{u}")).unwrap_or_default();
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
-                            "ОС: {} {} (Build {}{ubr_str})",
-                            snap.os.product_name, snap.os.display_version, snap.os.build_number
+                            "ОС: {} · Build {} ({})",
+                            snap.os.generation_label(),
+                            snap.os.full_build_string(),
+                            snap.os.product_name
                         ))
                         .size(12.0)
                         .color(TEXT_SECONDARY),
@@ -1889,7 +2144,12 @@ impl ExovanceGuiApp {
             });
         });
 
-        ui.add_space(16.0);
+        ui.add_space(12.0);
+
+        // Collapsible Deep Hardware & Subsystem Drivers Card (BIOS, USB xHCI, NVMe/Storage, Audio)
+        self.render_subsystems_card(ui, &snap);
+
+        ui.add_space(14.0);
 
         // Live Changes & EXOVANCE vs LLC Matrix Header + Styled Pill Filters
         ui.horizontal_wrapped(|ui| {
@@ -2043,6 +2303,282 @@ impl ExovanceGuiApp {
         });
     }
 
+    fn render_profile_watchdog_banner(&mut self, ui: &mut egui::Ui, snap: &FullPcSnapshot) {
+        let drift = self.drift_report.clone();
+        let saved = self.saved_profile.clone();
+
+        if let (Some(prof), Some(report)) = (saved, drift) {
+            if report.has_drift() {
+                accent_card(ui, ACCENT_AMBER, 52.0, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            self.t(
+                                "СТРАЖ ДРАЙВЕРОВ · ОБНАРУЖЕН СБРОС",
+                                "DRIVER WATCHDOG · DRIFT",
+                            ),
+                            ACCENT_AMBER,
+                        );
+                        if report.os_updated {
+                            pill_badge(
+                                ui,
+                                &format!(
+                                    "Windows: {} → {}",
+                                    report.old_os_build, report.new_os_build
+                                ),
+                                ACCENT_VIOLET,
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new(self.t("Принять как есть", "Accept Current"))
+                                        .small(),
+                                )
+                                .clicked()
+                            {
+                                self.send(WorkerCommand::AcceptCurrentFingerprints);
+                            }
+                            if report.needs_reapply() {
+                                let btn_txt = format!(
+                                    "{} ({})",
+                                    self.t(
+                                        "Восстановить профиль в актуальные ветки",
+                                        "Re-Apply Profile to Live Branches"
+                                    ),
+                                    report.total_drifted_keys
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        egui::Button::new(
+                                            RichText::new(btn_txt).strong().color(Color32::WHITE),
+                                        )
+                                        .fill(ACCENT_VIOLET),
+                                    )
+                                    .clicked()
+                                {
+                                    self.send(WorkerCommand::ResyncProfile);
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    for g in &report.gpu_alerts {
+                        let mut parts = vec![format!("GPU {}", g.name)];
+                        if g.driver_changed {
+                            parts.push(format!("драйвер {} → {}", g.old_version, g.new_version));
+                        }
+                        if g.branch_shifted {
+                            parts.push(format!("ветка {} → {}", g.old_branch, g.new_branch));
+                        }
+                        if g.drifted_keys > 0 {
+                            parts.push(format!(
+                                "слетело {}/{} кл.",
+                                g.drifted_keys, g.total_saved_keys
+                            ));
+                        }
+                        ui.label(
+                            RichText::new(format!("• {}", parts.join(" · ")))
+                                .size(12.5)
+                                .color(ACCENT_AMBER),
+                        );
+                    }
+                    for n in &report.nic_alerts {
+                        let mut parts = vec![format!("NIC {} ({})", n.name, n.mode_label)];
+                        if n.driver_changed {
+                            parts.push(format!("драйвер {} → {}", n.old_version, n.new_version));
+                        }
+                        if n.branch_shifted {
+                            parts.push(format!("ветка {} → {}", n.old_branch, n.new_branch));
+                        }
+                        if n.drifted_keys > 0 {
+                            parts.push(format!(
+                                "слетело {}/{} кл.",
+                                n.drifted_keys, n.total_saved_keys
+                            ));
+                        }
+                        ui.label(
+                            RichText::new(format!("• {}", parts.join(" · ")))
+                                .size(12.5)
+                                .color(ACCENT_AMBER),
+                        );
+                    }
+                    if report.win32_priority_drifted {
+                        ui.label(
+                            RichText::new(self.t(
+                                "• Win32PrioritySeparation сброшен относительно сохранённого профиля.",
+                                "• Win32PrioritySeparation drifted from saved profile.",
+                            ))
+                            .size(12.5)
+                            .color(ACCENT_AMBER),
+                        );
+                    }
+                    if !report.drifted_categories.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "• {}: {}",
+                                self.t("Слетели разделы Windows", "Drifted Windows modules"),
+                                report.drifted_categories.join(", ")
+                            ))
+                            .size(12.5)
+                            .color(ACCENT_AMBER),
+                        );
+                    }
+                    if report.power_scheme_drifted {
+                        ui.label(
+                            RichText::new(format!(
+                                "• {}: {}",
+                                self.t(
+                                    "Сменилась схема питания (ожидалась)",
+                                    "Power plan changed (expected)"
+                                ),
+                                prof.power_scheme_name.as_deref().unwrap_or("Exovance")
+                            ))
+                            .size(12.5)
+                            .color(ACCENT_AMBER),
+                        );
+                    }
+                });
+            } else {
+                card_alt_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            self.t("СТРАЖ ДРАЙВЕРОВ АКТИВЕН", "DRIVER WATCHDOG ACTIVE"),
+                            ACCENT_CYAN,
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {} · GPU: {} · NIC: {} · Win {}",
+                                self.t("Профиль ПК синхронизирован от", "PC Profile synced at"),
+                                prof.saved_at,
+                                prof.gpus.len(),
+                                prof.nics.len(),
+                                snap.os.full_build_string()
+                            ))
+                            .size(12.5)
+                            .color(TEXT_SECONDARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new(self.t("Удалить", "Delete")).small(),
+                                )
+                                .clicked()
+                            {
+                                self.send(WorkerCommand::DeleteProfile);
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new(
+                                        self.t("Пересохранить профиль", "Update Profile"),
+                                    )
+                                    .small(),
+                                )
+                                .clicked()
+                            {
+                                self.send(WorkerCommand::SaveProfile);
+                            }
+                        });
+                    });
+                });
+            }
+        } else {
+            card_alt_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, self.t("ПРОФИЛЬ ПК", "PC PROFILE"), ACCENT_VIOLET);
+                    ui.label(
+                        RichText::new(self.t(
+                            "Сохрани профиль этого ПК — после обновления драйвера NVIDIA/AMD/Realtek или Windows 25H2/26H2+ Exovance сам покажет, что слетело, и вернёт твики в новую ветку за 1 клик.",
+                            "Save this PC's profile — after NVIDIA/AMD/NIC or Windows 25H2/26H2+ updates, Exovance automatically detects reset keys & branch shifts and restores them in 1 click.",
+                        ))
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.busy,
+                                egui::Button::new(
+                                    RichText::new(self.t("Сохранить профиль ПК", "Save PC Profile"))
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(ACCENT_VIOLET),
+                            )
+                            .clicked()
+                        {
+                            self.send(WorkerCommand::SaveProfile);
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    fn render_subsystems_card(&mut self, ui: &mut egui::Ui, snap: &FullPcSnapshot) {
+        let usb_n = snap.subsystems.usb_xhci.len();
+        let sto_n = snap.subsystems.storage.len();
+        let aud_n = snap.subsystems.audio.len();
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t(
+                        "Драйверы подсистем ПК (USB xHCI · NVMe/Storage · Audio)",
+                        "PC Subsystem Drivers (USB xHCI · NVMe/Storage · Audio)",
+                    ))
+                    .size(14.5)
+                    .strong()
+                    .color(ACCENT_LAVENDER),
+                );
+                pill_badge(ui, &format!("USB xHCI: {usb_n}"), ACCENT_CYAN);
+                pill_badge(ui, &format!("Storage: {sto_n}"), ACCENT_GPU);
+                pill_badge(ui, &format!("Audio: {aud_n}"), ACCENT_PINK);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let lbl = if self.show_subsystems {
+                        self.t("Свернуть ▲", "Collapse ▲")
+                    } else {
+                        self.t("Показать драйверы ▼", "Inspect Drivers ▼")
+                    };
+                    if ui.small_button(lbl).clicked() {
+                        self.show_subsystems = !self.show_subsystems;
+                    }
+                });
+            });
+
+            if self.show_subsystems {
+                ui.add_space(8.0);
+                ui.columns(3, |cols| {
+                    render_driver_column(
+                        &mut cols[0],
+                        self.t("USB xHCI КОНТРОЛЛЕРЫ", "USB xHCI CONTROLLERS"),
+                        ACCENT_CYAN,
+                        &snap.subsystems.usb_xhci,
+                    );
+                    render_driver_column(
+                        &mut cols[1],
+                        self.t("НАКОПИТЕЛИ (NVMe / AHCI)", "STORAGE (NVMe / AHCI)"),
+                        ACCENT_GPU,
+                        &snap.subsystems.storage,
+                    );
+                    render_driver_column(
+                        &mut cols[2],
+                        self.t("АУДИОДРАЙВЕРЫ (MEDIA)", "AUDIO DRIVERS (MEDIA)"),
+                        ACCENT_PINK,
+                        &snap.subsystems.audio,
+                    );
+                });
+            }
+        });
+    }
+
     fn matches_dash_filter(&self, origin: TweakOrigin, applied: usize, drift: usize) -> bool {
         let changed = applied > 0 || drift > 0;
         match self.dash_filter {
@@ -2139,23 +2675,27 @@ impl ExovanceGuiApp {
         );
         ui.add_space(10.0);
 
-        // System-level GPU controls (GraphicsDrivers + DWM)
+        // System-level GPU controls (GraphicsDrivers + DWM + Win11 25H2/26H2+ DirectX)
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(self.t(
-                    "СИСТЕМНЫЕ НАСТРОЙКИ GPU (GraphicsDrivers & DWM)",
-                    "WINDOWS GPU SYSTEM SETTINGS (GraphicsDrivers & DWM)",
-                ))
-                .size(11.5)
-                .strong()
-                .color(ACCENT_GPU),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t(
+                        "СИСТЕМНЫЕ НАСТРОЙКИ GPU (GraphicsDrivers · DWM · DirectX 25H2/26H2+)",
+                        "WINDOWS GPU SYSTEM SETTINGS (GraphicsDrivers · DWM · DirectX 25H2/26H2+)",
+                    ))
+                    .size(11.5)
+                    .strong()
+                    .color(ACCENT_GPU),
+                );
+                pill_badge(ui, snap.os.generation_label(), ACCENT_VIOLET);
+            });
             ui.add_space(8.0);
-            ui.columns(3, |cols| {
+            ui.columns(4, |cols| {
                 // HAGS
                 card_alt_frame().show(&mut cols[0], |ui| {
                     ui.set_width(ui.available_width());
+                    ui.set_min_height(92.0);
                     ui.label(RichText::new("HAGS (HwSchMode)").strong());
                     let state = match snap.hags_mode {
                         Some(2) => (self.t("Включён (2)", "Enabled (2)"), ACCENT_CYAN),
@@ -2190,14 +2730,37 @@ impl ExovanceGuiApp {
                     });
                 });
 
-                // MPO
+                // Build-Aware MPO (25H2/26H2+ DisableOverlays vs Legacy OverlayTestMode)
                 card_alt_frame().show(&mut cols[1], |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("MPO (OverlayTestMode)").strong());
-                    let state = match snap.mpo_overlay_test_mode {
-                        Some(5) => (self.t("MPO Выкл (5)", "MPO Off (5)"), ACCENT_CYAN),
-                        Some(_) => (self.t("Задано вручную", "Custom"), ACCENT_AMBER),
-                        None => (self.t("MPO Вкл (дефолт)", "MPO On (Default)"), TEXT_MUTED),
+                    ui.set_min_height(92.0);
+                    let is_modern = snap.os.is_win11_25h2_or_newer();
+                    ui.label(
+                        RichText::new(if is_modern {
+                            "MPO (25H2/26H2+)"
+                        } else {
+                            "MPO (OverlayTestMode)"
+                        })
+                        .strong(),
+                    );
+                    let state = if is_modern {
+                        if snap.mpo_disable_overlays == Some(1) {
+                            (
+                                self.t("MPO Выкл (DisableOverlays=1)", "MPO Off (25H2+)"),
+                                ACCENT_CYAN,
+                            )
+                        } else if snap.mpo_overlay_test_mode == Some(5) {
+                            (
+                                self.t("Устаревший ключ (игнор 25H2+)", "Legacy Key (Ignored)"),
+                                ACCENT_AMBER,
+                            )
+                        } else {
+                            (self.t("MPO Вкл (дефолт)", "MPO On (Default)"), TEXT_MUTED)
+                        }
+                    } else if snap.mpo_overlay_test_mode == Some(5) {
+                        (self.t("MPO Выкл (5)", "MPO Off (5)"), ACCENT_CYAN)
+                    } else {
+                        (self.t("MPO Вкл (дефолт)", "MPO On (Default)"), TEXT_MUTED)
                     };
                     pill_badge(ui, state.0, state.1);
                     ui.add_space(6.0);
@@ -2205,13 +2768,21 @@ impl ExovanceGuiApp {
                         if ui
                             .add_enabled(
                                 !self.busy,
-                                egui::Button::new(self.t("Откл MPO (5)", "Disable (5)")),
+                                egui::Button::new(if is_modern {
+                                    self.t("Откл (25H2+)", "Disable (25H2+)")
+                                } else {
+                                    self.t("Откл MPO (5)", "Disable (5)")
+                                }),
                             )
                             .clicked()
                         {
                             self.send(WorkerCommand::ApplyOps {
-                                title: "Disable MPO (OverlayTestMode=5)".into(),
-                                ops: gpu::mpo_disable_ops(),
+                                title: if is_modern {
+                                    "Disable MPO Win11 25H2/26H2+ (DisableOverlays=1)".into()
+                                } else {
+                                    "Disable MPO (OverlayTestMode=5)".into()
+                                },
+                                ops: gpu::mpo_disable_ops_for_build(snap.os.build_num),
                             });
                         }
                         if ui
@@ -2220,15 +2791,106 @@ impl ExovanceGuiApp {
                         {
                             self.send(WorkerCommand::ApplyOps {
                                 title: "Restore MPO Default".into(),
-                                ops: gpu::mpo_enable_ops(),
+                                ops: gpu::mpo_enable_ops_for_build(snap.os.build_num),
+                            });
+                        }
+                    });
+                });
+
+                // Windows 11 25H2/26H2+ DirectX Windowed Optimizations (DXGI Flip Model & VRR)
+                card_alt_frame().show(&mut cols[2], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(92.0);
+                    ui.label(RichText::new("DXGI Flip & VRR (Win11)").strong());
+                    let flip = snap.directx_global.swap_effect_upgrade;
+                    let vrr = snap.directx_global.vrr_optimize;
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            match flip {
+                                Some(true) => "Flip: ВКЛ",
+                                Some(false) => "Flip: ВЫКЛ",
+                                None => "Flip: Дефолт",
+                            },
+                            if flip == Some(true) {
+                                ACCENT_CYAN
+                            } else {
+                                TEXT_MUTED
+                            },
+                        );
+                        pill_badge(
+                            ui,
+                            match vrr {
+                                Some(true) => "VRR: ВКЛ",
+                                Some(false) => "VRR: ВЫКЛ",
+                                None => "VRR: Дефолт",
+                            },
+                            if vrr == Some(true) {
+                                ACCENT_CYAN
+                            } else {
+                                TEXT_MUTED
+                            },
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let next_flip = flip != Some(true);
+                        if ui
+                            .add_enabled(
+                                !self.busy,
+                                egui::Button::new(if next_flip {
+                                    "Flip Вкл"
+                                } else {
+                                    "Flip Выкл"
+                                })
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            self.send(WorkerCommand::ApplyOps {
+                                title: format!(
+                                    "DirectX SwapEffectUpgradeEnable={}",
+                                    if next_flip { 1 } else { 0 }
+                                ),
+                                ops: gpu::set_directx_global_flag_ops(
+                                    snap.directx_global.raw.as_deref(),
+                                    "SwapEffectUpgradeEnable",
+                                    next_flip,
+                                ),
+                            });
+                        }
+                        let next_vrr = vrr != Some(true);
+                        if ui
+                            .add_enabled(
+                                !self.busy,
+                                egui::Button::new(if next_vrr {
+                                    "VRR Вкл"
+                                } else {
+                                    "VRR Выкл"
+                                })
+                                .small(),
+                            )
+                            .clicked()
+                        {
+                            self.send(WorkerCommand::ApplyOps {
+                                title: format!(
+                                    "DirectX VRROptimizeEnable={}",
+                                    if next_vrr { 1 } else { 0 }
+                                ),
+                                ops: gpu::set_directx_global_flag_ops(
+                                    snap.directx_global.raw.as_deref(),
+                                    "VRROptimizeEnable",
+                                    next_vrr,
+                                ),
                             });
                         }
                     });
                 });
 
                 // TDR Readout & Quick Tools
-                card_alt_frame().show(&mut cols[2], |ui| {
+                card_alt_frame().show(&mut cols[3], |ui| {
                     ui.set_width(ui.available_width());
+                    ui.set_min_height(92.0);
                     ui.label(RichText::new("TDR & GPU Tools").strong());
                     ui.label(
                         RichText::new(format!(
@@ -4474,6 +5136,44 @@ fn draw_progress_ring(ui: &mut egui::Ui, size: f32, ratio: f32, color: Color32, 
         FontId::new(size * 0.24, FontFamily::Proportional),
         TEXT_PRIMARY,
     );
+}
+
+fn render_driver_column(
+    ui: &mut egui::Ui,
+    header: &str,
+    accent: Color32,
+    drivers: &[inspector::SystemDriverEntry],
+) {
+    card_alt_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(header).size(11.0).strong().color(accent));
+        ui.add_space(4.0);
+        if drivers.is_empty() {
+            ui.label(RichText::new("—").size(12.0).color(TEXT_MUTED));
+        } else {
+            for d in drivers.iter().take(4) {
+                ui.add(egui::Label::new(RichText::new(&d.name).size(12.5).strong()).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "v{} · {} · {}",
+                            d.version.as_deref().unwrap_or("—"),
+                            d.date.as_deref().unwrap_or("—"),
+                            d.sys_file
+                                .as_deref()
+                                .or(d.inf_path.as_deref())
+                                .unwrap_or("—")
+                        ))
+                        .monospace()
+                        .size(11.0)
+                        .color(TEXT_SECONDARY),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+            }
+        }
+    });
 }
 
 fn kpi_tile(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, color: Color32) {
