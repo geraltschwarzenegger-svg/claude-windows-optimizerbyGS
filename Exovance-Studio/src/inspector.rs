@@ -186,6 +186,8 @@ impl ServiceStateRow {
 pub struct NetworkAdapterAudit {
     pub adapter: NetworkAdapter,
     pub esports_rows: Vec<RegEntryAudit>,
+    pub original_llc_rows: Vec<RegEntryAudit>,
+    pub powersaving_rows: Vec<RegEntryAudit>,
     pub esports_summary: AuditSummary,
     pub original_llc_summary: AuditSummary,
     pub powersaving_summary: AuditSummary,
@@ -926,12 +928,12 @@ pub fn collect_snapshot_with_store(
             let esports_summary = registry::summarize_audit(&esports_rows);
 
             let orig_ops = network::build_network_ops(single, NetworkMode::OriginalLlc);
-            let original_llc_summary =
-                registry::summarize_audit(&registry::inspect_ops(store, &orig_ops));
+            let original_llc_rows = registry::inspect_ops(store, &orig_ops);
+            let original_llc_summary = registry::summarize_audit(&original_llc_rows);
 
             let ps_ops = network::build_network_ops(single, NetworkMode::PowersavingOff);
-            let powersaving_summary =
-                registry::summarize_audit(&registry::inspect_ops(store, &ps_ops));
+            let powersaving_rows = registry::inspect_ops(store, &ps_ops);
+            let powersaving_summary = registry::summarize_audit(&powersaving_rows);
 
             let green_names = [
                 "EnableGreenEthernet",
@@ -966,6 +968,8 @@ pub fn collect_snapshot_with_store(
             NetworkAdapterAudit {
                 adapter,
                 esports_rows,
+                original_llc_rows,
+                powersaving_rows,
                 esports_summary,
                 original_llc_summary,
                 powersaving_summary,
@@ -1007,6 +1011,33 @@ pub fn collect_snapshot_with_store(
 mod tests {
     use super::*;
     use crate::registry::MockRegistry;
+
+    #[test]
+    fn wired_preview_keeps_separate_network_targets() {
+        let mut reg = MockRegistry::new();
+        let key = format!(r"{}\0001", network::NET_CLASS_KEY);
+        for (k, v) in [
+            ("Characteristics", RegValue::Dword(4)),
+            ("*IfType", RegValue::Dword(6)),
+            ("DriverDesc", RegValue::String("Ethernet".into())),
+            ("NetCfgInstanceId", RegValue::String("test".into())),
+        ] {
+            reg.seed(Hive::Hklm, &key, k, v);
+        }
+        let snap = collect_snapshot_with_store(&reg, None, None, false);
+        let nic = &snap.network_adapters[0];
+        let rsc = |rows: &[RegEntryAudit]| {
+            rows.iter()
+                .find(|r| r.name == "*RscIPv4")
+                .and_then(|r| r.target.clone())
+        };
+        assert_eq!(
+            rsc(&nic.original_llc_rows),
+            Some(RegValue::String("1".into()))
+        );
+        assert_eq!(rsc(&nic.esports_rows), Some(RegValue::String("0".into())));
+        assert_eq!(rsc(&nic.powersaving_rows), None);
+    }
 
     #[test]
     fn mmcss_audio_and_standard_have_separate_match_counts() {

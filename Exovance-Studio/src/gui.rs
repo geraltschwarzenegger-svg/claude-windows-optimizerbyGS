@@ -75,6 +75,7 @@ enum WindowsPage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusFilter {
+    Unavailable,
     All,
     Applied,
     NotApplied,
@@ -242,6 +243,7 @@ struct ExovanceGuiApp {
 
     // Network expandable details
     selected_nic_idx: usize,
+    net_mode: NetworkMode,
     net_show_keys: bool,
     net_search: String,
 
@@ -272,10 +274,7 @@ pub fn run(external_root: Option<PathBuf>, read_only_demo: bool) -> Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "Exovance Studio {} · Native Rust Optimizer & GPU Studio",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .with_title(format!("Exovance Studio {}", env!("CARGO_PKG_VERSION")))
             .with_inner_size([1300.0, 800.0])
             .with_min_inner_size([800.0, 520.0]),
         ..Default::default()
@@ -467,6 +466,7 @@ impl ExovanceGuiApp {
             windows_page: WindowsPage::Scheduler,
             expanded_categories: HashSet::new(),
             selected_nic_idx: 0,
+            net_mode: NetworkMode::OriginalLlc,
             net_show_keys: false,
             net_search: String::new(),
             power_subtab: PowerSubTab::ProfilesAndAudit,
@@ -521,6 +521,14 @@ impl ExovanceGuiApp {
             }
         }
         match cmd {
+            WorkerCommand::ApplyGpu { ops,.. } if ops.iter().any(|op| matches!(op.action,registry::RegAction::DeleteValue)) => self.t(
+                "Параметры будут удалены, включая ранее заданные драйвером. Для возврата прежних значений используйте копию.",
+                "This removes settings including existing driver values. Restore a backup to recover previous values."),
+            WorkerCommand::ApplyNetwork{mode:NetworkMode::Revert,..}=>self.t("Удаляются все параметры из сетевого набора, включая общие настройки NDIS. Для возврата прежних значений используйте копию.","Deletes the full adapter preset and shared NDIS settings. Use a backup to restore previous values."),
+            WorkerCommand::ApplyNetwork{mode:NetworkMode::PowersavingOff,..}=>self.t("Может прерваться подключение. Пробуждение через сеть будет отключено.","Connectivity may be interrupted. Wake-on-LAN will be disabled."),
+            WorkerCommand::ApplyNetwork{mode:NetworkMode::OriginalLlc,..}=>self.t("Может прерваться подключение. Параметры NDIS влияют на всю систему.","Connectivity may be interrupted. NDIS settings affect the whole system."),
+            WorkerCommand::LaunchLegacyCmd(route) if route=="autoRegistryTweaks"=>self.t("Автоматический сценарий может отключить UAC, изменить службы, сеть и питание. Копии Studio не охватывают все его действия.","The automatic script may disable UAC and change services, networking and power. Studio backups do not cover every action."),
+            WorkerCommand::SetPowerIdleDisable{..}|WorkerCommand::ApplyPowerBaseline(_)=>self.t("Изменения затронут текущую схему питания от сети и батареи. Возможен рост температуры и энергопотребления. Сначала экспортируйте схему, если хотите сохранить исходные настройки.","Changes affect the active plan on AC and battery. Heat and power use may increase. Export the plan first to preserve current values."),
             WorkerCommand::ApplyGpu { .. } => self.t(
                 "Параметры LLC могут влиять на энергопотребление, нагрев и стабильность драйвера.",
                 "LLC settings may affect power, heat and stability.",
@@ -562,6 +570,29 @@ impl ExovanceGuiApp {
                 "{} · {}",
                 expected_adapter.driver_desc,
                 mode.title()
+            )),
+            WorkerCommand::LaunchLegacyCmd(route) if route == "autoRegistryTweaks" => Some(
+                self.t(
+                    "Открыть автоматический сценарий LLC",
+                    "Open the LLC automatic script",
+                )
+                .into(),
+            ),
+            WorkerCommand::SetPowerIdleDisable { value, .. } => {
+                Some(format!("IDLEDISABLE = {value}  ·  AC / DC"))
+            }
+            WorkerCommand::ApplyMaxRefreshRate => Some(
+                self.t("Изменить режимы мониторов", "Change display modes")
+                    .into(),
+            ),
+            WorkerCommand::ActivatePowerProfile(choice) => Some(format!(
+                "{} · {}",
+                self.t("Активировать схему", "Activate plan"),
+                match choice {
+                    PowerProfileChoice::ExovanceV2 => "Exovance v2",
+                    PowerProfileChoice::Arsenza => "Exovance v2.3 (Arsenza)",
+                    PowerProfileChoice::LlcBalanced => "Balanced (LLC)",
+                }
             )),
             WorkerCommand::DeletePowerScheme(id) => {
                 Some(format!("{} {id}", self.t("Удалить схему", "Delete scheme")))
@@ -647,6 +678,24 @@ impl ExovanceGuiApp {
             match evt {
                 WorkerEvent::Snapshot(snap) => {
                     let snap = *snap;
+                    if let Some(old) = self.snapshot.as_ref() {
+                        if let Some(nic) = old.network_adapters.get(self.selected_nic_idx) {
+                            self.selected_nic_idx = snap
+                                .network_adapters
+                                .iter()
+                                .position(|n| {
+                                    n.adapter.net_cfg_instance_id == nic.adapter.net_cfg_instance_id
+                                })
+                                .unwrap_or(0);
+                        }
+                        if let Some(device) = old.gpu_adapters.get(self.selected_gpu_idx) {
+                            self.selected_gpu_idx = snap
+                                .gpu_adapters
+                                .iter()
+                                .position(|g| g.target.instance_id == device.target.instance_id)
+                                .unwrap_or(0);
+                        }
+                    }
                     if self.selected_gpu_idx >= snap.gpu_adapters.len() {
                         self.selected_gpu_idx = 0;
                     }
@@ -1059,6 +1108,7 @@ fn worker_loop(
                             let msg = format!("Ошибка применения эталона питания: {err:#}");
                             worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
                             worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                         }
                     }
                 }
@@ -1073,15 +1123,7 @@ fn worker_loop(
                     );
                 } else {
                     let mut pb = WinPowerBackend;
-                    let res = pb
-                        .write_value(
-                            scheme,
-                            power_manager::SUB_PROCESSOR,
-                            power_manager::SET_IDLE_DISABLE,
-                            Some(value),
-                            Some(value),
-                        )
-                        .and_then(|()| pb.set_active_scheme(scheme));
+                    let res = power_manager::set_idle_policy(&mut pb, scheme, value);
                     match res {
                         Ok(()) => {
                             let msg =
@@ -1094,6 +1136,7 @@ fn worker_loop(
                             let msg = format!("Ошибка IDLEDISABLE: {err:#}");
                             worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
                             worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                         }
                     }
                 }
@@ -1132,9 +1175,7 @@ fn worker_loop(
                             &evt_tx,
                             &ctx,
                             LogLevel::Info,
-                            format!(
-                                "Power Scheme Manager: загружено {total_st} параметров схемы {scheme}"
-                            ),
+                            format!("Power Scheme Manager: загружено {total_st} параметров схемы {scheme}"),
                         );
                     }
                     Err(err) => {
@@ -1644,8 +1685,7 @@ fn worker_loop(
                         match profile::save_profile(root, &prof) {
                             Ok(_) => {
                                 let msg =
-                                    "Слепки версий драйверов и Windows обновлены без записи в реестр."
-                                        .to_string();
+                                    "Слепки версий драйверов и Windows обновлены без записи в реестр.".to_string();
                                 worker_log(&evt_tx, &ctx, LogLevel::Info, &msg);
                                 worker_toast(&evt_tx, &ctx, LogLevel::Info, msg);
                                 let _ = evt_tx.send(WorkerEvent::Profile(Some(prof)));
@@ -2360,6 +2400,20 @@ impl ExovanceGuiApp {
             ui.columns(row.len(), |cols| {
                 for (col, tile) in cols.iter_mut().zip(row) {
                     if overview_tile(col, tile) {
+                        match tile.tab {
+                            NavTab::WindowsKernel => self.windows_page = WindowsPage::Scheduler,
+                            NavTab::GpuStudio => self.select_gpu(&snap, 0),
+                            NavTab::Network => {
+                                self.selected_nic_idx = snap
+                                    .network_adapters
+                                    .iter()
+                                    .position(|n| !n.adapter.is_usb_or_rndis)
+                                    .unwrap_or(0);
+                                self.net_search.clear();
+                            }
+                            NavTab::Power => self.power_subtab = PowerSubTab::ProfilesAndAudit,
+                            _ => {}
+                        }
                         self.tab = tile.tab;
                     }
                 }
@@ -2411,7 +2465,7 @@ impl ExovanceGuiApp {
             ui.set_width(ui.available_width());
             let mut shown = 0usize;
 
-            for g in &snap.gpu_adapters {
+            for (i, g) in snap.gpu_adapters.iter().enumerate() {
                 let origin = TweakOrigin::ExovanceAndLlc;
                 if !self.matches_dash_filter(origin, g.summary.applied) {
                     continue;
@@ -2429,6 +2483,7 @@ impl ExovanceGuiApp {
                     g.summary.total,
                     g.summary.drift,
                 ) {
+                    self.select_gpu(&snap, i);
                     self.tab = NavTab::GpuStudio;
                 }
             }
@@ -2459,16 +2514,21 @@ impl ExovanceGuiApp {
                 ) {
                     if target_tab == NavTab::WindowsKernel {
                         self.windows_page = match cat.id {
-                            "notifications"|"uac"=> WindowsPage::Security,
-                            "mmcss"|"kernel"=>WindowsPage::Scheduler,
-                            _=>WindowsPage::Gaming,
+                            "notifications" | "uac" => WindowsPage::Security,
+                            "mmcss" | "kernel" => WindowsPage::Scheduler,
+                            _ => WindowsPage::Gaming,
                         };
                     }
                     self.tab = target_tab;
                 }
             }
 
-            for nic in snap.network_adapters.iter().filter(|n| !n.adapter.is_usb_or_rndis) {
+            for (i, nic) in snap
+                .network_adapters
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !n.adapter.is_usb_or_rndis)
+            {
                 let origin = TweakOrigin::ExovanceAndLlc;
                 if !self.matches_dash_filter(origin, nic.esports_summary.applied) {
                     continue;
@@ -2486,6 +2546,9 @@ impl ExovanceGuiApp {
                     nic.esports_summary.total,
                     nic.esports_summary.drift,
                 ) {
+                    self.selected_nic_idx = i;
+                    self.net_mode = NetworkMode::EsportsLowJitter;
+                    self.net_search.clear();
                     self.tab = NavTab::Network;
                 }
             }
@@ -2873,111 +2936,34 @@ impl ExovanceGuiApp {
         row.inner
     }
 
+    fn select_gpu(&mut self, snap: &FullPcSnapshot, index: usize) {
+        let Some(gpu) = snap.gpu_adapters.get(index) else {
+            return;
+        };
+        if self.gpu_selection_initialized_for.as_deref() != Some(&gpu.target.instance_id) {
+            self.gpu_selected_keys.clear();
+            self.gpu_search.clear();
+            self.gpu_group_filter = None;
+            self.gpu_status_filter = StatusFilter::All;
+            self.gpu_selection_initialized_for = Some(gpu.target.instance_id.clone());
+        }
+        self.selected_gpu_idx = index;
+    }
+
     fn render_gpu_studio(&mut self, ui: &mut egui::Ui) {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
 
-        section_header(ui,self.t("Видеокарта","Graphics"),self.t("Выберите параметры драйвера. Совпадение в реестре не гарантирует поддержку драйвером.","Select driver settings. Matching registry values do not guarantee driver support."));
+        section_header(
+            ui,
+            self.t("Видеокарта", "Graphics"),
+            self.t(
+                "Выберите параметры драйвера. Совпадение в реестре не гарантирует поддержку драйвером.",
+                "Select driver settings. Matching registry values do not guarantee driver support.",
+            ),
+        );
         ui.add_space(10.0);
-
-        // System-level GPU controls (GraphicsDrivers + Quick Tools)
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(self.t(
-                        "СИСТЕМНЫЕ НАСТРОЙКИ GPU (GraphicsDrivers)",
-                        "WINDOWS GPU SYSTEM SETTINGS (GraphicsDrivers)",
-                    ))
-                    .size(11.5)
-                    .strong()
-                    .color(ACCENT_GPU),
-                );
-                pill_badge(
-                    ui,
-                    &format!("{} {}", snap.os.product_name, snap.os.display_version),
-                    ACCENT_VIOLET,
-                );
-            });
-            ui.add_space(8.0);
-            responsive_columns(ui, 2, |index, cell| {
-                // HAGS
-                if index == 0 {
-                    card_alt_frame().show(cell, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(86.0);
-                        ui.label(RichText::new("HAGS (HwSchMode)").strong());
-                        let state = match snap.hags_mode {
-                            Some(2) => (self.t("Включён (2)", "Enabled (2)"), ACCENT_CYAN),
-                            Some(1) => (self.t("Выключен (1)", "Disabled (1)"), ACCENT_AMBER),
-                            Some(_) => (self.t("Нестандартное", "Custom"), ACCENT_AMBER),
-                            None => (self.t("По умолчанию", "Default"), TEXT_MUTED),
-                        };
-                        pill_badge(ui, state.0, state.1);
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !self.busy,
-                                    egui::Button::new(self.t("Вкл (2)", "On (2)")),
-                                )
-                                .clicked()
-                            {
-                                self.send(WorkerCommand::ApplyOps {
-                                    title: "HAGS Enable".into(),
-                                    ops: tweaks::hags_enable_ops(),
-                                });
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.busy,
-                                    egui::Button::new(self.t("Выкл (1)", "Off (1)")),
-                                )
-                                .clicked()
-                            {
-                                self.send(WorkerCommand::ApplyOps {
-                                    title: "HAGS Disable".into(),
-                                    ops: tweaks::hags_disable_ops(),
-                                });
-                            }
-                        });
-                    });
-                }
-
-                // TDR Readout & Quick Tools
-                if index == 1 {
-                    card_alt_frame().show(cell, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(86.0);
-                        ui.label(RichText::new("TDR & GPU Tools").strong());
-                        ui.label(
-                            RichText::new(format!(
-                                "TdrDelay: {} · TdrLevel: {}",
-                                snap.tdr_delay
-                                    .map_or("дефолт (2с)".into(), |v| format!("{v}с")),
-                                snap.tdr_level
-                                    .map_or("дефолт (3)".into(), |v| v.to_string())
-                            ))
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("NVPI-R").clicked() {
-                                self.send(WorkerCommand::LaunchTool("nvpi".into()));
-                            }
-                            if ui.button("Device Tweaker").clicked() {
-                                self.send(WorkerCommand::LaunchTool("device_tweaker".into()));
-                            }
-                        });
-                    });
-                }
-            });
-        });
-
-        ui.add_space(12.0);
 
         if snap.gpu_adapters.is_empty() {
             card_frame().show(ui, |ui| {
@@ -3003,9 +2989,7 @@ impl ExovanceGuiApp {
                         )
                         .clicked()
                     {
-                        self.selected_gpu_idx = i;
-                        self.gpu_selected_keys.clear();
-                        self.gpu_selection_initialized_for = Some(g.target.instance_id.clone());
+                        self.select_gpu(&snap, i);
                     }
                 }
             });
@@ -3014,401 +2998,306 @@ impl ExovanceGuiApp {
 
         let gpu = &snap.gpu_adapters[self.selected_gpu_idx.min(snap.gpu_adapters.len() - 1)];
 
-        // GPU Target Info + Big Action Bar
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
+                draw_hw_icon(ui, HwIcon::Gpu, 23., ACCENT_GPU);
+                ui.label(RichText::new(&gpu.target.name).size(18.).strong());
+                if let Some(v) = gpu.vram_bytes {
+                    pill_badge(
+                        ui,
+                        &format!("{:.1} GB VRAM", v as f64 / 1073741824.),
+                        ACCENT_GPU,
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}  {}    ·    {}",
+                    self.t("Драйвер", "Driver"),
+                    gpu.driver_version.as_deref().unwrap_or("—"),
+                    gpu.driver_date.as_deref().unwrap_or("—")
+                ))
+                .color(TEXT_SECONDARY),
+            )
+            .on_hover_text(format!("HKLM\\{}", gpu.target.class_subkey));
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("HAGS").strong());
+                let state = match snap.hags_mode {
+                    Some(2) => self.t("Включено", "On"),
+                    Some(1) => self.t("Отключено", "Off"),
+                    Some(_) => self.t("Другое", "Other"),
+                    None => self.t("Нет данных", "No data"),
+                };
+                pill_badge(ui, state, ACCENT_LAVENDER);
+                for (value, label) in [
+                    (2, self.t("Включить", "Enable")),
+                    (1, self.t("Отключить", "Disable")),
+                ] {
+                    if ui
+                        .add_enabled(
+                            !self.busy && !self.demo && snap.hags_mode != Some(value),
+                            egui::Button::new(label),
+                        )
+                        .clicked()
+                    {
+                        self.send(WorkerCommand::ApplyOps {
+                            title: format!("HAGS · {label}"),
+                            ops: if value == 2 {
+                                tweaks::hags_enable_ops()
+                            } else {
+                                tweaks::hags_disable_ops()
+                            },
+                        });
+                    }
+                }
+            });
+            ui.collapsing(
+                self.t("Путь драйвера, TDR и утилиты", "Driver path, TDR and tools"),
+                |ui| {
+                    ui.monospace(format!("HKLM\\{}", gpu.target.class_subkey));
+                    ui.monospace(format!(
+                        "TdrDelay  {}   ·   TdrLevel  {}",
+                        snap.tdr_delay.map_or("—".into(), |v| format!("{v} s")),
+                        snap.tdr_level.map_or("—".into(), |v| v.to_string())
+                    ));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&gpu.target.name)
-                                .size(17.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        pill_badge(ui, gpu.target.vendor.label(), ACCENT_GPU);
-                        if let Some(vram) = gpu.vram_bytes {
-                            pill_badge(
-                                ui,
-                                &format!("{:.1} GB VRAM", vram as f64 / (1024.0 * 1024.0 * 1024.0)),
-                                ACCENT_VIOLET,
-                            );
+                        for (tool, title) in
+                            [("nvpi", "NVPI-R"), ("device_tweaker", "Device Tweaker V2")]
+                        {
+                            if ui
+                                .add_enabled(!self.busy && !self.demo, egui::Button::new(title))
+                                .clicked()
+                            {
+                                self.send(WorkerCommand::LaunchTool(tool.into()));
+                            }
                         }
                     });
-                    ui.label(
-                        RichText::new(format!(
-                            "Драйвер: {}  ·  Дата: {}  ·  Ветка реестра: HKLM\\{}",
-                            gpu.driver_version.as_deref().unwrap_or("—"),
-                            gpu.driver_date.as_deref().unwrap_or("—"),
-                            gpu.target.class_subkey
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
-                    );
-                });
-            });
-
-            ui.add_space(10.0);
-
-            // Live Counter Strip
-            let selected_count = gpu
-                .key_audits
-                .iter()
-                .filter(|k| self.gpu_selected_keys.contains(&k.name))
-                .count();
-            let selected_pending = gpu
-                .key_audits
-                .iter()
-                .filter(|k| {
-                    self.gpu_selected_keys.contains(&k.name) && k.status != RegDiffStatus::Applied
-                })
-                .count();
+                },
+            );
+        });
+        ui.add_space(12.);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t("Параметры драйвера", "Driver settings"))
+                        .size(17.)
+                        .strong(),
+                );
                 pill_badge(
                     ui,
                     &format!(
-                        "{}: {} / {}",
-                        self.t("В реестре сейчас", "Applied in Registry"),
+                        "{}  {} / {}",
+                        self.t("Совпало", "Matched"),
                         gpu.summary.applied,
                         gpu.summary.total
                     ),
-                    if gpu.summary.applied == gpu.summary.total {
-                        ACCENT_CYAN
-                    } else {
-                        ACCENT_VIOLET
-                    },
-                );
-                pill_badge(
-                    ui,
-                    &format!("{}: {}", self.t("Отличаются", "Drift"), gpu.summary.drift),
-                    ACCENT_AMBER,
-                );
-                pill_badge(
-                    ui,
-                    &format!(
-                        "{}: {}",
-                        self.t("Не заданы", "Not set"),
-                        gpu.summary.not_applied
-                    ),
-                    TEXT_MUTED,
-                );
-                pill_badge(
-                    ui,
-                    &format!(
-                        "{}: {} / {} ({}: {})",
-                        self.t("Выбрано", "Selected"),
-                        selected_count,
-                        gpu.summary.total,
-                        self.t("к записи", "to write"),
-                        selected_pending
-                    ),
-                    ACCENT_LAVENDER,
+                    ACCENT_GPU,
                 );
             });
-
-            ui.add_space(10.0);
-
-            // Primary Apply Buttons
+            ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
-                let apply_all_btn = egui::Button::new(
-                    RichText::new(format!(
-                        "{} ({}/{})",
-                        self.t("Применить ВСЕ ключи GPU", "Apply ALL GPU Keys"),
-                        gpu.summary.total,
-                        gpu.summary.total
-                    ))
-                    .strong()
-                    .color(Color32::WHITE),
-                )
-                .fill(ACCENT_VIOLET);
-                if ui.add_enabled(!self.busy, apply_all_btn).clicked() {
-                    if let Ok(ops) =
-                        gpu::build_gpu_ops(gpu.target.vendor, true, &gpu.target.class_subkey)
-                    {
-                        self.send(WorkerCommand::ApplyGpu {
-                            expected: gpu.target.clone(),
-                            title: format!(
-                                "GPU {} Full Optimize ({})",
-                                gpu.target.vendor.label(),
-                                gpu.target.name
-                            ),
-                            ops,
-                        });
-                    }
-                }
-
-                let apply_sel_btn = egui::Button::new(
-                    RichText::new(format!(
-                        "{} ({selected_count} · {}: {selected_pending})",
-                        self.t("Применить выбранные", "Apply Selected"),
-                        self.t("к записи", "to write")
-                    ))
-                    .strong()
-                    .color(Color32::BLACK),
-                )
-                .fill(ACCENT_CYAN);
-                if ui
-                    .add_enabled(!self.busy && selected_count > 0, apply_sel_btn)
-                    .clicked()
-                {
-                    if let Ok(ops) = gpu::build_gpu_ops_selected(
-                        gpu.target.vendor,
-                        true,
-                        &gpu.target.class_subkey,
-                        &self.gpu_selected_keys,
-                    ) {
-                        self.send(WorkerCommand::ApplyGpu {
-                            expected: gpu.target.clone(),
-                            title: format!(
-                                "GPU {} Selected ({selected_count} keys)",
-                                gpu.target.vendor.label()
-                            ),
-                            ops,
-                        });
-                    }
-                }
-
-                if ui
-                    .add_enabled(
-                        !self.busy && selected_count > 0,
-                        egui::Button::new(format!(
-                            "{} ({selected_count})",
-                            self.t("Удалить выбранные", "Delete Selected")
-                        )),
-                    )
-                    .clicked()
-                {
-                    if let Ok(ops) = gpu::build_gpu_ops_selected(
-                        gpu.target.vendor,
-                        false,
-                        &gpu.target.class_subkey,
-                        &self.gpu_selected_keys,
-                    ) {
-                        self.send(WorkerCommand::ApplyGpu {
-                            expected: gpu.target.clone(),
-                            title: format!(
-                                "GPU {} Revert Selected ({selected_count} keys)",
-                                gpu.target.vendor.label()
-                            ),
-                            ops,
-                        });
-                    }
-                }
-
-                let reset_all_btn = egui::Button::new(
-                    RichText::new(self.t("Сбросить весь GPU-реестр", "Reset All GPU Keys"))
-                        .color(ACCENT_CRIMSON),
-                )
-                .stroke(Stroke::new(1.0_f32, ACCENT_CRIMSON));
-                if ui.add_enabled(!self.busy, reset_all_btn).clicked() {
-                    if let Ok(ops) =
-                        gpu::build_gpu_ops(gpu.target.vendor, false, &gpu.target.class_subkey)
-                    {
-                        self.send(WorkerCommand::ApplyGpu {
-                            expected: gpu.target.clone(),
-                            title: format!(
-                                "GPU {} Full Revert ({})",
-                                gpu.target.vendor.label(),
-                                gpu.target.name
-                            ),
-                            ops,
-                        });
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            // Search + Group & Status Filter Bar
-            let gpu_search_hint = self
-                .t("Поиск ключа (PowerMizer, ASPM...)", "Search key name...")
-                .to_string();
-            ui.horizontal_wrapped(|ui| {
+                let hint = self.t("Поиск по имени", "Search by name");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.gpu_search)
-                        .desired_width(240.0)
-                        .hint_text(gpu_search_hint),
+                        .desired_width(200.)
+                        .hint_text(hint),
                 );
-                ui.separator();
-                if ui
-                    .selectable_label(
-                        self.gpu_status_filter == StatusFilter::All,
-                        self.t("Все", "All"),
+                let all = self.t("Все группы", "All groups");
+                egui::ComboBox::from_id_salt("gpu_group")
+                    .width(185.)
+                    .selected_text(self.gpu_group_filter.map_or(all, |g| g.label(self.ru)))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.gpu_group_filter, None, all);
+                        for g in GpuKeyGroup::ALL {
+                            ui.selectable_value(
+                                &mut self.gpu_group_filter,
+                                Some(g),
+                                g.label(self.ru),
+                            );
+                        }
+                    });
+                let states = [
+                    (StatusFilter::All, self.t("Все статусы", "All statuses")),
+                    (StatusFilter::Applied, self.t("Совпадает", "Matched")),
+                    (StatusFilter::NotApplied, self.t("Не задано", "Not set")),
+                    (StatusFilter::Drift, self.t("Отличается", "Different")),
+                    (
+                        StatusFilter::Unavailable,
+                        self.t("Нет доступа", "Unreadable"),
+                    ),
+                ];
+                egui::ComboBox::from_id_salt("gpu_status")
+                    .width(145.)
+                    .selected_text(
+                        states
+                            .iter()
+                            .find(|(k, _)| *k == self.gpu_status_filter)
+                            .map_or("", |(_, v)| *v),
                     )
-                    .clicked()
-                {
-                    self.gpu_status_filter = StatusFilter::All;
-                }
-                if ui
-                    .selectable_label(
-                        self.gpu_status_filter == StatusFilter::Applied,
-                        self.t("Применено", "Applied"),
-                    )
-                    .clicked()
-                {
-                    self.gpu_status_filter = StatusFilter::Applied;
-                }
-                if ui
-                    .selectable_label(
-                        self.gpu_status_filter == StatusFilter::NotApplied,
-                        self.t("Не применено", "Not set"),
-                    )
-                    .clicked()
-                {
-                    self.gpu_status_filter = StatusFilter::NotApplied;
-                }
-                if ui
-                    .selectable_label(
-                        self.gpu_status_filter == StatusFilter::Drift,
-                        self.t("Отличается", "Drift"),
-                    )
-                    .clicked()
-                {
-                    self.gpu_status_filter = StatusFilter::Drift;
-                }
+                    .show_ui(ui, |ui| {
+                        for (filter, label) in states {
+                            ui.selectable_value(&mut self.gpu_status_filter, filter, label);
+                        }
+                    });
             });
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(
-                        self.gpu_group_filter.is_none(),
-                        self.t("Все группы", "All Groups"),
-                    )
-                    .clicked()
-                {
-                    self.gpu_group_filter = None;
-                }
-                for grp in GpuKeyGroup::ALL {
-                    if ui
-                        .selectable_label(self.gpu_group_filter == Some(grp), grp.label(self.ru))
-                        .clicked()
-                    {
-                        self.gpu_group_filter = Some(grp);
-                    }
-                }
-            });
-
-            // Filter visible rows
-            let search_lc = self.gpu_search.trim().to_lowercase();
-            let filtered: Vec<&RegEntryAudit> = gpu
+            let search = self.gpu_search.trim().to_lowercase();
+            let filtered: Vec<_> = gpu
                 .key_audits
                 .iter()
                 .filter(|row| {
-                    if let Some(grp) = self.gpu_group_filter {
-                        if gpu::classify_gpu_key(gpu.target.vendor, &row.name) != grp {
-                            return false;
-                        }
-                    }
-                    match self.gpu_status_filter {
-                        StatusFilter::All => {}
-                        StatusFilter::Applied => {
-                            if row.status != RegDiffStatus::Applied {
-                                return false;
-                            }
-                        }
-                        StatusFilter::NotApplied => {
-                            if row.status != RegDiffStatus::NotApplied {
-                                return false;
-                            }
-                        }
-                        StatusFilter::Drift => {
-                            if row.status != RegDiffStatus::Drift {
-                                return false;
-                            }
-                        }
-                    }
-                    search_lc.is_empty() || row.name.to_lowercase().contains(&search_lc)
+                    let matches = match self.gpu_status_filter {
+                        StatusFilter::All => true,
+                        StatusFilter::Applied => row.status == RegDiffStatus::Applied,
+                        StatusFilter::NotApplied => row.status == RegDiffStatus::NotApplied,
+                        StatusFilter::Drift => row.status == RegDiffStatus::Drift,
+                        StatusFilter::Unavailable => row.status == RegDiffStatus::AccessDenied,
+                    };
+                    matches
+                        && self.gpu_group_filter.is_none_or(|g| {
+                            gpu::classify_gpu_key(gpu.target.vendor, &row.name) == g
+                        })
+                        && (search.is_empty() || row.name.to_lowercase().contains(&search))
                 })
                 .collect();
-
-            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .small_button(format!(
+                    .link(format!(
                         "{} ({})",
-                        self.t("Выбрать ВСЕ", "Select ALL"),
-                        gpu.key_audits.len()
-                    ))
-                    .clicked()
-                {
-                    self.gpu_selected_keys =
-                        gpu.key_audits.iter().map(|r| r.name.clone()).collect();
-                }
-                if ui
-                    .small_button(self.t(
-                        "PowerMizer + Flip + Телеметрия",
-                        "PowerMizer + Flip + Telemetry",
-                    ))
-                    .clicked()
-                {
-                    self.gpu_selected_keys = gpu
-                        .key_audits
-                        .iter()
-                        .filter(|r| {
-                            matches!(
-                                gpu::classify_gpu_key(gpu.target.vendor, &r.name),
-                                GpuKeyGroup::PowerMizerAndPStates
-                                    | GpuKeyGroup::FlipAndDisplay
-                                    | GpuKeyGroup::TelemetryAndLogs
-                            )
-                        })
-                        .map(|r| r.name.clone())
-                        .collect();
-                }
-                if ui
-                    .small_button(format!(
-                        "{} ({})",
-                        self.t("Выбрать видимые", "Select Visible"),
+                        self.t("Выбрать видимые", "Select visible"),
                         filtered.len()
                     ))
                     .clicked()
                 {
-                    for row in &filtered {
-                        self.gpu_selected_keys.insert(row.name.clone());
-                    }
+                    self.gpu_selected_keys.extend(
+                        filtered
+                            .iter()
+                            .filter(|r| r.status != RegDiffStatus::AccessDenied)
+                            .map(|r| r.name.clone()),
+                    );
                 }
-                if ui
-                    .small_button(self.t("Снять видимые", "Clear Visible"))
-                    .clicked()
-                {
+                if ui.link(self.t("Снять видимые", "Clear visible")).clicked() {
                     for row in &filtered {
                         self.gpu_selected_keys.remove(&row.name);
                     }
                 }
-                if ui
-                    .small_button(self.t("Только неприменённые", "Only Unapplied"))
-                    .clicked()
-                {
+                if ui.link(self.t("Снять все", "Clear all")).clicked() {
                     self.gpu_selected_keys.clear();
-                    for row in &gpu.key_audits {
-                        if row.status != RegDiffStatus::Applied {
-                            self.gpu_selected_keys.insert(row.name.clone());
+                }
+                ui.menu_button(self.t("Ещё", "More"), |ui| {
+                    for (choice, label) in [
+                        (0, self.t("Все доступные", "All readable")),
+                        (
+                            1,
+                            self.t("Все отличия и незаданные", "All differing and unset"),
+                        ),
+                        (
+                            2,
+                            self.t(
+                                "PowerMizer, Flip и телеметрия",
+                                "PowerMizer, Flip and telemetry",
+                            ),
+                        ),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.gpu_selected_keys = gpu
+                                .key_audits
+                                .iter()
+                                .filter(|r| {
+                                    r.status != RegDiffStatus::AccessDenied
+                                        && match choice {
+                                            1 => r.status != RegDiffStatus::Applied,
+                                            2 => matches!(
+                                                gpu::classify_gpu_key(gpu.target.vendor, &r.name),
+                                                GpuKeyGroup::PowerMizerAndPStates
+                                                    | GpuKeyGroup::FlipAndDisplay
+                                                    | GpuKeyGroup::TelemetryAndLogs
+                                            ),
+                                            _ => true,
+                                        }
+                                })
+                                .map(|r| r.name.clone())
+                                .collect();
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+            let selected = self.gpu_selected_keys.len();
+            let visible = filtered
+                .iter()
+                .filter(|r| self.gpu_selected_keys.contains(&r.name))
+                .count();
+            let pending = filtered
+                .iter()
+                .filter(|r| {
+                    self.gpu_selected_keys.contains(&r.name) && r.status != RegDiffStatus::Applied
+                })
+                .count();
+            let readable = filtered.iter().all(|r| {
+                !self.gpu_selected_keys.contains(&r.name) || r.status != RegDiffStatus::AccessDenied
+            });
+            let enabled =
+                !self.busy && !self.demo && readable && selected > 0 && visible == selected;
+            if selected > visible {
+                ui.colored_label(
+                    ACCENT_AMBER,
+                    format!(
+                        "{} {}. {}",
+                        self.t("Скрыто выбранных", "Hidden selections"),
+                        selected - visible,
+                        self.t(
+                            "Сбросьте фильтры или снимите выбор.",
+                            "Clear filters or deselect all."
+                        )
+                    ),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (set, label) in [
+                    (true, self.t("Применить", "Apply")),
+                    (false, self.t("Удалить", "Delete")),
+                ] {
+                    let button = if set {
+                        egui::Button::new(label).fill(ACCENT_VIOLET)
+                    } else {
+                        egui::Button::new(RichText::new(label).color(ACCENT_CRIMSON))
+                    };
+                    if ui
+                        .add_enabled(enabled && (!set || pending > 0), button)
+                        .clicked()
+                    {
+                        if let Ok(ops) = gpu::build_gpu_ops_selected(
+                            gpu.target.vendor,
+                            set,
+                            &gpu.target.class_subkey,
+                            &self.gpu_selected_keys,
+                        ) {
+                            self.send(WorkerCommand::ApplyGpu {
+                                expected: gpu.target.clone(),
+                                title: format!("{} · {label}", gpu.target.name),
+                                ops,
+                            });
                         }
                     }
                 }
-                if ui.small_button(self.t("Снять все", "Clear All")).clicked() {
-                    self.gpu_selected_keys.clear();
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}: {} / {}",
-                            self.t("Показано", "Showing"),
-                            filtered.len(),
-                            gpu.key_audits.len()
-                        ))
-                        .size(11.5)
-                        .color(TEXT_MUTED),
-                    );
-                });
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {selected}    ·    {}  {pending}",
+                        self.t("Выбрано", "Selected"),
+                        self.t("К записи", "Pending")
+                    ))
+                    .color(TEXT_SECONDARY),
+                );
             });
-
-            ui.add_space(8.0);
-            self.render_gpu_table(ui, gpu.target.vendor, &filtered);
+            ui.add_space(6.);
+            if filtered.is_empty() {
+                ui.label(self.t("Нет совпадений", "No matches"));
+            } else {
+                self.render_gpu_table(ui, gpu.target.vendor, &filtered);
+            }
         });
     }
 
@@ -3427,7 +3316,13 @@ impl ExovanceGuiApp {
                         card_alt_frame().show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let mut checked = self.gpu_selected_keys.contains(&row.name);
-                            if ui.checkbox(&mut checked, &row.name).changed() {
+                            if ui
+                                .add_enabled(
+                                    row.status != RegDiffStatus::AccessDenied,
+                                    egui::Checkbox::new(&mut checked, &row.name),
+                                )
+                                .changed()
+                            {
                                 if checked {
                                     self.gpu_selected_keys.insert(row.name.clone());
                                 } else {
@@ -3527,7 +3422,13 @@ impl ExovanceGuiApp {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let mut checked = self.gpu_selected_keys.contains(&row.name);
-                                if ui.checkbox(&mut checked, "").changed() {
+                                if ui
+                                    .add_enabled(
+                                        row.status != RegDiffStatus::AccessDenied,
+                                        egui::Checkbox::new(&mut checked, ""),
+                                    )
+                                    .changed()
+                                {
                                     if checked {
                                         self.gpu_selected_keys.insert(row.name.clone());
                                     } else {
@@ -3551,7 +3452,7 @@ impl ExovanceGuiApp {
                                 let cur_text = row
                                     .current
                                     .as_ref()
-                                    .map_or_else(|| "— (нет)".into(), RegValue::display_short);
+                                    .map_or_else(|| "—".into(), RegValue::display_short);
                                 ui.add_sized(
                                     [col_val, 18.0],
                                     egui::Label::new(
@@ -3606,9 +3507,14 @@ impl ExovanceGuiApp {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
-        section_header(ui, self.t("Настройки Windows","Windows settings"), self.t(
-            "Счётчики показывают совпадения с LLC. Перед записью Studio сохранит исходные значения.",
-            "Counts show matches with LLC presets. Studio backs up the original values before writing."));
+        section_header(
+            ui,
+            self.t("Настройки Windows", "Windows settings"),
+            self.t(
+                "Счётчики показывают совпадения с LLC CMD. Перед записью Studio сохранит исходные значения.",
+                "Counts show matches with LLC CMD presets. Studio backs up the original values before writing.",
+            ),
+        );
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
             for (page, ru, en) in [
@@ -3727,7 +3633,7 @@ impl ExovanceGuiApp {
         if primary {
             button = button.fill(ACCENT_VIOLET);
         }
-        if ui.add_enabled(!self.busy, button).clicked() {
+        if ui.add_enabled(!self.busy && !self.demo, button).clicked() {
             self.send(WorkerCommand::ApplyOps {
                 title: format!("{name} · {label}"),
                 ops,
@@ -4001,40 +3907,18 @@ impl ExovanceGuiApp {
         // 3-tab sub-navigation bar inside Power
         ui.horizontal_wrapped(|ui| {
             for (st, ru_lbl, en_lbl) in [
-                (
-                    PowerSubTab::ProfilesAndAudit,
-                    "Профили и эталон Exovance v2",
-                    "Profiles & Exovance v2 Audit",
-                ),
+                (PowerSubTab::ProfilesAndAudit, "Профили", "Profiles"),
                 (
                     PowerSubTab::FullSchemeManager,
-                    "★ Rust Power Scheme Manager (Все параметры)",
-                    "★ Rust Power Scheme Manager (All Settings)",
+                    "Параметры схемы",
+                    "Plan settings",
                 ),
-                (
-                    PowerSubTab::SchemeDiff,
-                    "Сравнение схем (Diff AC/DC)",
-                    "Compare Schemes (AC/DC Diff)",
-                ),
+                (PowerSubTab::SchemeDiff, "Сравнение", "Compare"),
             ] {
-                let selected = self.power_subtab == st;
-                let mut btn = egui::Button::new(
-                    RichText::new(self.t(ru_lbl, en_lbl))
-                        .size(13.0)
-                        .strong()
-                        .color(if selected {
-                            Color32::WHITE
-                        } else {
-                            TEXT_SECONDARY
-                        }),
-                )
-                .corner_radius(CornerRadius::same(16));
-                if selected {
-                    btn = btn.fill(ACCENT_VIOLET);
-                } else {
-                    btn = btn.fill(BG_CARD_ALT);
-                }
-                if ui.add(btn).clicked() {
+                if ui
+                    .selectable_label(self.power_subtab == st, self.t(ru_lbl, en_lbl))
+                    .clicked()
+                {
                     self.power_subtab = st;
                     if st == PowerSubTab::FullSchemeManager {
                         let target = self
@@ -4091,7 +3975,7 @@ impl ExovanceGuiApp {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
-                        !self.busy,
+                        !self.busy && !self.demo,
                         egui::Button::new(
                             RichText::new(self.t("Exovance v2", "Exovance v2"))
                                 .strong()
@@ -4106,7 +3990,10 @@ impl ExovanceGuiApp {
                     ));
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("Exovance v2.3 (Arsenza)"))
+                    .add_enabled(
+                        !self.busy && !self.demo,
+                        egui::Button::new("Exovance v2.3 (Arsenza)"),
+                    )
                     .clicked()
                 {
                     self.send(WorkerCommand::ActivatePowerProfile(
@@ -4114,7 +4001,10 @@ impl ExovanceGuiApp {
                     ));
                 }
                 if ui
-                    .add_enabled(!self.busy, egui::Button::new("[LLC БАЗА] Balanced (LLC)"))
+                    .add_enabled(
+                        !self.busy && !self.demo,
+                        egui::Button::new("Balanced (LLC)"),
+                    )
                     .clicked()
                 {
                     self.send(WorkerCommand::ActivatePowerProfile(
@@ -4122,7 +4012,10 @@ impl ExovanceGuiApp {
                     ));
                 }
                 if ui
-                    .button(self.t("Панель Windows (powercfg.cpl)", "Windows Power CPL"))
+                    .add_enabled(
+                        !self.busy && !self.demo,
+                        egui::Button::new(self.t("Панель Windows", "Windows Power CPL")),
+                    )
                     .clicked()
                 {
                     self.send(WorkerCommand::LaunchTool("power_cpl".into()));
@@ -4143,7 +4036,7 @@ impl ExovanceGuiApp {
                     for s in &snap.power.schemes {
                         let btn = egui::Button::new(
                             RichText::new(if s.active {
-                                format!("● {}", s.name)
+                                format!("{}  ({})", s.name, self.t("активна", "active"))
                             } else {
                                 s.name.clone()
                             })
@@ -4153,7 +4046,10 @@ impl ExovanceGuiApp {
                                 TEXT_PRIMARY
                             }),
                         );
-                        if ui.add_enabled(!self.busy && !s.active, btn).clicked() {
+                        if ui
+                            .add_enabled(!self.busy && !self.demo && !s.active, btn)
+                            .clicked()
+                        {
                             self.send(WorkerCommand::SwitchPowerScheme(s.id));
                         }
                     }
@@ -4168,80 +4064,72 @@ impl ExovanceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "{}: {} / {}",
-                        self.t(
-                            "Аудит активной схемы (эталон Exovance v2)",
-                            "Active Scheme Audit (Exovance v2 Baseline)"
-                        ),
-                        snap.power.audit_passed,
-                        snap.power.audit_total
-                    ))
-                    .size(15.0)
-                    .strong(),
+                    RichText::new(self.t("Сравнение с Exovance v2", "Comparison with Exovance v2"))
+                        .size(16.)
+                        .strong(),
                 );
+                pill_badge(
+                    ui,
+                    &format!("{} / {}", snap.power.audit_passed, snap.power.audit_total),
+                    ACCENT_LAVENDER,
+                );
+            });
+            if let Some(error) = &snap.power.error {
+                ui.colored_label(ACCENT_AMBER, error);
+                return;
+            }
+            if let Some(guid) = snap.power.active_guid {
+                ui.label(
+                    RichText::new(self.t(
+                        "Другие схемы могут отличаться. Применение заменит значения в активной схеме.",
+                        "Other plans may differ. Applying overwrites settings in the active plan.",
+                    ))
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.);
+                if ui
+                    .add_enabled(
+                        !self.busy && !self.demo && snap.power.audit_passed < snap.power.audit_total,
+                        egui::Button::new(self.t("Применить параметры v2", "Apply v2 settings")),
+                    )
+                    .clicked()
+                {
+                    self.send(WorkerCommand::ApplyPowerBaseline(guid));
+                }
+                ui.add_space(8.);
+                ui.separator();
+                ui.add_space(6.);
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(guid) = snap.power.active_guid {
+                    ui.label(
+                        RichText::new(self.t("Простой процессора", "Processor idle"))
+                            .size(15.)
+                            .strong(),
+                    );
+                    let value = snap.power.idledisable_ac.map_or_else(|| "—".into(), |v| v.to_string());
+                    pill_badge(ui, &format!("IDLEDISABLE  ·  AC {value}"), ACCENT_LAVENDER);
+                });
+                ui.label(
+                    RichText::new(self.t(
+                        "Запрет простоя может повысить нагрев и расход энергии. Обе кнопки меняют AC и DC.",
+                        "Disabling idle may increase heat and power use. Both buttons affect AC and DC.",
+                    ))
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    for (value, label) in [
+                        (0, self.t("Разрешить простой", "Allow idle")),
+                        (1, self.t("Запретить простой", "Disable idle")),
+                    ] {
                         if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(
-                                    RichText::new(self.t(
-                                        "Исправить все отклонения (AC + DC)",
-                                        "Fix All Mismatches (AC + DC)",
-                                    ))
-                                    .color(Color32::BLACK),
-                                )
-                                .fill(ACCENT_CYAN),
-                            )
+                            .add_enabled(!self.busy && !self.demo, egui::Button::new(label))
                             .clicked()
                         {
-                            self.send(WorkerCommand::ApplyPowerBaseline(guid));
+                            self.send(WorkerCommand::SetPowerIdleDisable { scheme: guid, value });
                         }
                     }
                 });
-            });
-
-            ui.add_space(8.0);
-            if let Some(guid) = snap.power.active_guid {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Быстрый переключатель C-States (IDLEDISABLE):")
-                            .size(12.5)
-                            .color(TEXT_SECONDARY),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(
-                                "IDLEDISABLE = 0 (C-states Вкл · штатно для Exovance v2)",
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.send(WorkerCommand::SetPowerIdleDisable {
-                            scheme: guid,
-                            value: 0,
-                        });
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(
-                                RichText::new("IDLEDISABLE = 1 (Выкл · +5°C нагрев)")
-                                    .color(ACCENT_AMBER),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        self.send(WorkerCommand::SetPowerIdleDisable {
-                            scheme: guid,
-                            value: 1,
-                        });
-                    }
-                });
             }
-
             ui.add_space(8.0);
             for (idx, item) in snap.power.audit_items.iter().enumerate() {
                 let bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
@@ -4254,28 +4142,32 @@ impl ExovanceGuiApp {
                         ui.horizontal_wrapped(|ui| {
                             pill_badge(
                                 ui,
-                                if item.ok { "OK" } else { "FIX" },
+                                if item.ok {
+                                    "OK"
+                                } else if item.ac.is_none() || item.check_dc && item.dc.is_none() {
+                                    self.t("Нет данных", "No data")
+                                } else {
+                                    self.t("Отличие", "Diff")
+                                },
                                 if item.ok { ACCENT_CYAN } else { ACCENT_AMBER },
                             );
                             ui.label(RichText::new(item.expectation).size(12.5));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("цель: {}", item.expected_label))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(ACCENT_LAVENDER),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "AC={} | DC={}",
-                                        item.ac.map_or("—".into(), |v| v.to_string()),
-                                        item.dc.map_or("—".into(), |v| v.to_string())
-                                    ))
+                            ui.label(
+                                RichText::new(format!("{}  {}", self.t("Цель", "Target"), item.expected_label))
                                     .monospace()
                                     .size(11.5)
-                                    .color(TEXT_SECONDARY),
-                                );
-                            });
+                                    .color(ACCENT_LAVENDER),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "AC={} | DC={}",
+                                    item.ac.map_or("—".into(), |v| v.to_string()),
+                                    item.dc.map_or("—".into(), |v| v.to_string())
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                            );
                         });
                     });
             }
@@ -4394,7 +4286,7 @@ impl ExovanceGuiApp {
                 for s in &snap.power.schemes {
                     let is_sel = s.id == scheme_id;
                     let lbl = if s.active {
-                        format!("● {}", s.name)
+                        format!("{}  ({})", s.name, self.t("активна", "active"))
                     } else {
                         s.name.clone()
                     };
@@ -4890,7 +4782,14 @@ impl ExovanceGuiApp {
             return;
         };
 
-        section_header(ui,self.t("Проводная сеть","Ethernet"),self.t("Проверьте адаптер, версию драйвера и параметры сети. Команды netsh действуют на всю систему.","Review the adapter, driver and settings. Changes via netsh apply system-wide."));
+        section_header(
+            ui,
+            self.t("Проводная сеть", "Ethernet"),
+            self.t(
+                "Проверьте адаптер, версию драйвера и параметры сети. Команды netsh действуют на всю систему.",
+                "Review the adapter, driver and settings. Changes via netsh apply system-wide.",
+            ),
+        );
         ui.add_space(10.0);
 
         if snap.network_adapters.is_empty() {
@@ -4912,7 +4811,7 @@ impl ExovanceGuiApp {
                     let kind = if n.adapter.is_usb_or_rndis {
                         "USB/RNDIS"
                     } else {
-                        "PCIe Ethernet"
+                        "Ethernet"
                     };
                     if ui
                         .selectable_label(
@@ -4925,6 +4824,7 @@ impl ExovanceGuiApp {
                         .clicked()
                     {
                         self.selected_nic_idx = i;
+                        self.net_search.clear();
                     }
                 }
             });
@@ -4937,246 +4837,147 @@ impl ExovanceGuiApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&nic.adapter.driver_desc).size(16.0).strong());
-                pill_badge(ui, stack_hint(nic.adapter.driver_stack,self.ru), ACCENT_CYAN);
-                if nic.adapter.is_usb_or_rndis {
-                    pill_badge(ui, "USB / RNDIS", ACCENT_AMBER);
-                } else {
-                    pill_badge(ui, "PCIe Ethernet", ACCENT_VIOLET);
-                }
+                draw_hw_icon(ui, HwIcon::Network, 22., ACCENT_CYAN);
+                ui.label(RichText::new(&nic.adapter.driver_desc).strong().size(17.));
                 pill_badge(
                     ui,
-                    &format!("Service: {}", nic.adapter.service),
-                    TEXT_MUTED,
+                    stack_hint(nic.adapter.driver_stack, self.ru),
+                    ACCENT_CYAN,
                 );
             });
             ui.label(
                 RichText::new(format!(
-                    "Драйвер: {}  ·  Дата: {}  ·  {}  ·  Файл: {}  ·  INF: {}",
+                    "{}  {}    ·    {}    ·    {}",
+                    self.t("Драйвер", "Driver"),
                     nic.adapter.driver_version.as_deref().unwrap_or("—"),
                     nic.adapter.driver_date.as_deref().unwrap_or("—"),
-                    nic.adapter.provider_name.as_deref().unwrap_or("—"),
-                    nic.adapter.sys_file.as_deref().unwrap_or("—"),
-                    nic.adapter.inf_path.as_deref().unwrap_or("—")
+                    nic.adapter.provider_name.as_deref().unwrap_or("—")
                 ))
-                .size(12.0)
-                .color(ACCENT_CYAN),
+                .color(TEXT_SECONDARY),
             );
-            ui.label(
-                RichText::new(format!("HKLM\\{}", nic.adapter.class_subkey))
-                    .monospace()
-                    .size(11.0)
-                    .color(TEXT_MUTED),
+            ui.collapsing(
+                self.t("Сведения о драйвере", "Driver details"),
+                |ui| {
+                    ui.monospace(format!(
+                        "{}    ·    {}    ·    {}",
+                        nic.adapter.service,
+                        nic.adapter.sys_file.as_deref().unwrap_or("—"),
+                        nic.adapter.inf_path.as_deref().unwrap_or("—")
+                    ));
+                    ui.monospace(format!("HKLM\\{}", nic.adapter.class_subkey));
+                },
             );
-            ui.add_space(10.0);
-
-            if nic.adapter.is_usb_or_rndis {
-                ui.colored_label(ACCENT_AMBER,self.t("USB и RNDIS доступны только для просмотра.","USB and RNDIS adapters are read-only."));
-                return;
-            }
-            // 4 Live Network Breakdown Counters
-            responsive_columns(ui,4, |index,cell| {
-                if index == 0 { net_metric_card(
-                    cell,
-                    self.t("Green Ethernet / EEE Выкл", "Green Ethernet / EEE Off"),
-                    nic.green_eee_summary.applied,
-                    nic.green_eee_summary.total,
-                ); }
-                if index == 1 { net_metric_card(
-                    cell,
-                    self.t("Экономия энергии Выкл", "NIC Powersaving Off"),
-                    nic.powersaving_summary.applied,
-                    nic.powersaving_summary.total,
-                ); }
-                if index == 2 { net_metric_card(
-                    cell,
-                    self.t("Сетевая база LLC", "LLC Core Tweaks"),
-                    nic.original_llc_summary.applied,
-                    nic.original_llc_summary.total,
-                ); }
-                if index == 3 { net_metric_card(
-                    cell,
-                    self.t("Exovance RSC/USO Выкл", "Exovance RSC/USO Off"),
-                    nic.rsc_uso_off_summary.applied,
-                    nic.rsc_uso_off_summary.total,
-                ); }
-            });
-            ui.add_space(12.0);
-
-            // 3 Crystal-Clear Profile Cards explaining EXOVANCE vs LLC!
-            responsive_columns(ui,3, |index,cell| {
-                if index == 0 { card_alt_frame().show(cell, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        origin_badge(ui, TweakOrigin::ExovanceAndLlc, self.ru);
-                        ui.label(RichText::new("Esports Low-Jitter").strong());
-                    });
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(self.t(
-                                "Меняет буферы и RSS. Отключает энергосбережение, Wake-on-LAN, RSC, USO и URO. Может увеличить нагрузку на процессор.",
-                                "Changes buffers and RSS. Disables power saving, Wake-on-LAN, RSC, USO and URO. CPU load may increase.",
-                            ))
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(6.0);
-                    if ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(
-                                RichText::new(format!(
-                                    "Применить ({}/{})",
-                                    nic.esports_summary.applied, nic.esports_summary.total
-                                ))
-                                .strong()
-                                .color(Color32::WHITE),
-                            )
-                            .fill(ACCENT_VIOLET),
-                        )
-                        .clicked()
-                    {
-                        self.send(WorkerCommand::ApplyNetwork {
-                            expected_adapter: nic.adapter.clone(),
-                            mode: NetworkMode::EsportsLowJitter,
-                        });
+        });
+        if nic.adapter.is_usb_or_rndis {
+            ui.colored_label(
+                ACCENT_AMBER,
+                self.t(
+                    "USB и RNDIS доступны только для просмотра.",
+                    "USB and RNDIS adapters are read-only.",
+                ),
+            );
+            return;
+        }
+        ui.add_space(12.);
+        ui.label(
+            RichText::new(self.t("Совпадения с профилями", "Preset matches"))
+                .size(15.)
+                .strong(),
+        );
+        let metrics = [
+            (self.t("EEE отключено", "EEE off"), nic.green_eee_summary),
+            (
+                self.t("Экономия выкл.", "Power saving off"),
+                nic.powersaving_summary,
+            ),
+            ("LLC CMD", nic.original_llc_summary),
+            (
+                self.t("RSC / USO выкл.", "RSC / USO off"),
+                nic.rsc_uso_off_summary,
+            ),
+        ];
+        responsive_columns(ui, 4, |index, cell| {
+            let (title, summary) = metrics[index];
+            net_metric_card(cell, title, summary.applied, summary.total);
+        });
+        ui.add_space(12.);
+        card_frame().show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(self.t("Профиль адаптера", "Adapter preset")).size(17.).strong());
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui|{
+                for (mode,label) in [
+                    (NetworkMode::OriginalLlc,"LLC CMD"),
+                    (NetworkMode::EsportsLowJitter,"Esports Low-Jitter"),
+                    (NetworkMode::PowersavingOff,self.t("Энергосбережение","Power saving")),
+                ] {
+                    if ui.selectable_label(self.net_mode==mode,label).clicked() {
+                        self.net_mode=mode;
+                        self.net_search.clear();
                     }
-                }); }
-
-                if index == 1 { card_alt_frame().show(cell, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        origin_badge(ui, TweakOrigin::Llc, self.ru);
-                        ui.label(RichText::new("Original LLC v2").strong());
-                    });
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(self.t(
-                                "Устанавливает буферы 4096, включает RSS, RSC и USO. Не меняет параметры энергосбережения.",
-                                "Original LLC CMD preset: 4096 buffers, IntMod=0, RSS=1, RSC=1, USO=1. Note: does NOT include Green Ethernet / powersaving off!",
-                            ))
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(6.0);
-                    if ui
-                        .add_enabled(
-                            !self.busy,
-                            egui::Button::new(format!(
-                                "Применить LLC ({}/{})",
-                                nic.original_llc_summary.applied, nic.original_llc_summary.total
-                            )),
-                        )
-                        .clicked()
-                    {
-                        self.send(WorkerCommand::ApplyNetwork {
-                            expected_adapter: nic.adapter.clone(),
-                            mode: NetworkMode::OriginalLlc,
-                        });
-                    }
-                }); }
-
-                if index == 2 { card_alt_frame().show(cell, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        origin_badge(ui, TweakOrigin::Exovance, self.ru);
-                        ui.label(RichText::new(self.t("Энергосбережение", "Power saving")).strong());
-                    });
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(self.t(
-                                "Отключает энергосбережение и Wake-on-LAN. Сохраняет текущие параметры буферов и разгрузки процессора.",
-                                "Disables ONLY Green Ethernet, EEE, GigaLite, ASPM, PowerSavingMode, Selective Suspend & WOL (63 keys). Leaves offloads/buffers untouched.",
-                            ))
-                            .size(11.5)
-                            .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(
-                                    RichText::new(format!(
-                                        "Откл. ({}/{})",
-                                        nic.powersaving_summary.applied,
-                                        nic.powersaving_summary.total
-                                    ))
-                                    .color(Color32::BLACK),
-                                )
-                                .fill(ACCENT_CYAN),
-                            )
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyNetwork {
-                                expected_adapter: nic.adapter.clone(),
-                                mode: NetworkMode::PowersavingOff,
-                            });
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.busy,
-                                egui::Button::new(
-                                    RichText::new(self.t("Удалить сетевые ключи", "Delete network keys"))
-                                        .color(ACCENT_CRIMSON),
-                                )
-                                .stroke(Stroke::new(1.0_f32, ACCENT_CRIMSON)),
-                            )
-                            .clicked()
-                        {
-                            self.send(WorkerCommand::ApplyNetwork {
-                                expected_adapter: nic.adapter.clone(),
-                                mode: NetworkMode::Revert,
-                            });
-                        }
-                    });
-                }); }
+                }
             });
-
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(if self.net_show_keys {
-                        self.t("Скрыть таблицу ключей", "Hide Key Table")
-                    } else {
-                        self.t(
-                            "Показать все сетевые ключи в реестре",
-                            "Inspect Network Registry Keys",
-                        )
-                    })
-                    .clicked()
-                {
+            let (label,desc,rows,summary)=match self.net_mode {
+                NetworkMode::OriginalLlc=>("LLC CMD",self.t("Задаёт буферы 4096, включает RSS, RSC и USO. Меняет общие параметры NDIS и сохраняет настройки питания.","Sets buffers to 4096 and enables RSS, RSC and USO. Includes shared NDIS settings. Keeps existing power options."),&nic.original_llc_rows,nic.original_llc_summary),
+                NetworkMode::EsportsLowJitter=>("Esports",self.t("Отключает энергосбережение, Wake-on-LAN, RSC и USO. Команды netsh отключают URO и RSC для всей системы. Нагрузка на процессор может вырасти.","Disables power saving, Wake-on-LAN, RSC and USO. netsh disables URO and RSC system-wide. CPU load may increase."),&nic.esports_rows,nic.esports_summary),
+                NetworkMode::PowersavingOff=>(self.t("без энергосбережения","power saving off"),self.t("Отключает энергосбережение и Wake-on-LAN. Сохраняет текущие параметры буферов и разгрузки процессора.","Disables power saving and Wake-on-LAN. Keeps current buffer and offload settings."),&nic.powersaving_rows,nic.powersaving_summary),
+                NetworkMode::Revert=>return,
+            };
+            ui.add_space(6.);
+            ui.label(RichText::new(desc).size(13.5).color(TEXT_SECONDARY));
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(!self.busy && !self.demo && summary.total>0 && summary.access_denied==0,
+                    egui::Button::new(format!("{} · {label}",self.t("Применить","Apply"))).fill(ACCENT_VIOLET)).clicked(){
+                    self.send(WorkerCommand::ApplyNetwork{expected_adapter:nic.adapter.clone(),mode:self.net_mode});
+                }
+                ui.label(RichText::new(format!("{}  {} / {}",self.t("Совпало","Matched"),summary.applied,summary.total)).color(ACCENT_LAVENDER));
+                if ui.link(if self.net_show_keys { self.t("Скрыть значения","Hide values") }else{ self.t("Значения","Values") }).clicked(){
                     self.net_show_keys = !self.net_show_keys;
                 }
-                if self.net_show_keys {
-                    let net_hint = self
-                        .t("Поиск ключа (Rss, EEE, ASPM...)", "Search key...")
-                        .to_string();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.net_search)
-                            .desired_width(220.0)
-                            .hint_text(net_hint),
-                    );
-                }
             });
-
-            if self.net_show_keys {
-                ui.add_space(8.0);
-                let q = self.net_search.trim().to_lowercase();
-                let filtered: Vec<RegEntryAudit> = nic
-                    .esports_rows
-                    .iter()
-                    .filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q))
-                    .cloned()
-                    .collect();
-                render_audit_mini_table(ui, &filtered, self.ru);
+            if summary.access_denied>0{
+                ui.colored_label(ACCENT_AMBER,format!("{}  {}",self.t("Не удалось прочитать","Unreadable"),summary.access_denied));
             }
+            if self.net_show_keys{
+                ui.add_space(6.);
+                let hint=self.t("Поиск по имени параметра","Search settings");
+                ui.add(egui::TextEdit::singleline(&mut self.net_search).hint_text(hint).desired_width(310.));
+                let q=self.net_search.trim().to_lowercase();
+                let filtered:Vec<_>=rows.iter().filter(|row| row.name.to_lowercase().contains(&q)).cloned().collect();
+                if filtered.is_empty() {ui.label(self.t("Ничего не найдено","No matches"));}else{
+                    ui.push_id((label,&nic.adapter.class_subkey,&q),|ui|render_audit_mini_table(ui,&filtered,self.ru));
+                }
+            }
+        });
+        ui.add_space(12.);
+        ui.vertical(|ui| {
+            if ui.button(self.t("Открыть резервные копии", "View backups")).clicked() {
+                self.tab = NavTab::Recovery;
+            }
+            ui.collapsing(
+                self.t("Удаление параметров", "Delete settings"),
+                |ui| {
+                    ui.label(self.t(
+                        "Удаляет параметры адаптера и NDIS, в том числе заданные драйвером до запуска Studio.",
+                        "Deletes adapter and NDIS settings, including values created by the driver before Studio ran.",
+                    ));
+                    if ui
+                        .add_enabled(
+                            !self.busy && !self.demo,
+                            egui::Button::new(
+                                RichText::new(self.t("Удалить параметры", "Delete settings")).color(ACCENT_CRIMSON),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.send(WorkerCommand::ApplyNetwork {
+                            expected_adapter: nic.adapter.clone(),
+                            mode: NetworkMode::Revert,
+                        });
+                    }
+                },
+            );
         });
     }
 
@@ -5197,58 +4998,55 @@ impl ExovanceGuiApp {
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(self.t("Наборы служб", "Service presets"))
+                    .size(16.)
+                    .strong(),
+            );
+            ui.label(
+                RichText::new(self.t(
+                    "Изменятся только доступные службы. Могут перестать работать печать и поиск.",
+                    "Only detected services are included. Printing and search may stop working.",
+                ))
+                .size(13.)
+                .color(ACCENT_AMBER),
+            );
+            ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(
-                            RichText::new(self.t(
-                                "[EXOVANCE] Отключить службы (11)",
-                                "[EXOVANCE] Disable services (11)",
-                            ))
-                            .color(Color32::WHITE),
+                for (name, mut ops) in [
+                    (
+                        self.t("Отключить · Exovance", "Disable · Exovance"),
+                        tweaks::services_safe_disable_ops(),
+                    ),
+                    (
+                        self.t("Отключить · LLC", "Disable · LLC"),
+                        tweaks::services_full_disable_ops(),
+                    ),
+                    (
+                        self.t("Типы запуска LLC", "LLC startup types"),
+                        tweaks::services_restore_defaults_ops(),
+                    ),
+                ] {
+                    ops.retain(|op| {
+                        snap.services.iter().any(|svc| {
+                            svc.current_start.is_some()
+                                && op.subkey.rsplit('\\').next() == Some(svc.name)
+                        })
+                    });
+                    if ui
+                        .add_enabled(
+                            !self.busy && !self.demo && !ops.is_empty(),
+                            egui::Button::new(format!("{name} ({})", ops.len())),
                         )
-                        .fill(ACCENT_VIOLET),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::ApplyOps {
-                        title: "Services: Disable Safe (11)".into(),
-                        ops: tweaks::services_safe_disable_ops(),
-                    });
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(self.t(
-                            "[LLC БАЗА] Отключить полный список (19)",
-                            "[LLC BASE] Disable Full List (19)",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::ApplyOps {
-                        title: "Services: Disable Full (19)".into(),
-                        ops: tweaks::services_full_disable_ops(),
-                    });
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(
-                            RichText::new(self.t("Значения из LLC", "LLC defaults"))
-                                .color(ACCENT_CYAN),
-                        ),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::ApplyOps {
-                        title: "Services: LLC defaults".into(),
-                        ops: tweaks::services_restore_defaults_ops(),
-                    });
+                        .clicked()
+                    {
+                        self.send(WorkerCommand::ApplyOps {
+                            title: name.into(),
+                            ops,
+                        });
+                    }
                 }
             });
-
             ui.add_space(10.0);
             for (idx, svc) in snap.services.iter().enumerate() {
                 let bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
@@ -5264,9 +5062,9 @@ impl ExovanceGuiApp {
                                 egui::Label::new(RichText::new(svc.name).monospace().size(12.5)),
                             );
                             if svc.in_safe_list {
-                                pill_badge(ui, "BASIC", ACCENT_VIOLET);
+                                pill_badge(ui, "Exovance + LLC", ACCENT_LAVENDER);
                             } else {
-                                pill_badge(ui, "FULL", TEXT_MUTED);
+                                pill_badge(ui, "LLC", TEXT_MUTED);
                             }
                             let cur_lbl =
                                 ServiceStateRow::start_mode_label(svc.current_start, self.ru);
@@ -5278,8 +5076,7 @@ impl ExovanceGuiApp {
                             pill_badge(ui, cur_lbl, col);
                             ui.label(
                                 RichText::new(format!(
-                                    "{}: {}",
-                                    self.t("Дефолт", "Default"),
+                                    "LLC  {}",
                                     ServiceStateRow::start_mode_label(
                                         Some(svc.default_start),
                                         self.ru
@@ -5289,15 +5086,17 @@ impl ExovanceGuiApp {
                                 .color(TEXT_MUTED),
                             );
 
-                            ui.horizontal_wrapped(|ui| {
+                            {
                                 let subkey =
                                     format!(r"SYSTEM\CurrentControlSet\Services\{}", svc.name);
                                 if svc.current_start == Some(4) {
                                     if ui
                                         .add_enabled(
-                                            !self.busy,
-                                            egui::Button::new(self.t("Включить", "Restore"))
-                                                .small(),
+                                            !self.busy && !self.demo,
+                                            egui::Button::new(
+                                                self.t("Вернуть по LLC", "Restore LLC"),
+                                            )
+                                            .small(),
                                         )
                                         .clicked()
                                     {
@@ -5318,7 +5117,7 @@ impl ExovanceGuiApp {
                                 } else if svc.current_start.is_some()
                                     && ui
                                         .add_enabled(
-                                            !self.busy,
+                                            !self.busy && !self.demo,
                                             egui::Button::new(
                                                 self.t("Отключить (4)", "Disable (4)"),
                                             )
@@ -5337,7 +5136,7 @@ impl ExovanceGuiApp {
                                         )],
                                     });
                                 }
-                            });
+                            }
                         });
                     });
             }
@@ -5345,107 +5144,154 @@ impl ExovanceGuiApp {
     }
 
     fn render_tools_and_cmd(&mut self, ui: &mut egui::Ui) {
-        section_header(ui,self.t("Инструменты","Tools"),self.t("Дополнительные утилиты и разделы классического меню PowerShell открываются отдельно.","Utilities and classic PowerShell sections open in a separate window."));
-        ui.add_space(10.0);
-
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(self.t("ВСТРОЕННЫЕ УТИЛИТЫ", "BUNDLED TOOLS"))
-                    .size(11.5)
-                    .strong()
-                    .color(ACCENT_LAVENDER),
-            );
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
+        section_header(
+            ui,
+            self.t("Инструменты", "Tools"),
+            self.t(
+                "Для каждой утилиты откроется отдельное окно.",
+                "Each tool opens in its own window.",
+            ),
+        );
+        ui.add_space(14.);
+        let tools = [
+            (
+                NavTab::GpuStudio,
+                ACCENT_GPU,
+                "NVIDIA Profile Inspector",
+                self.t(
+                    "Профили приложений и параметры драйвера NVIDIA.",
+                    "Application profiles and NVIDIA driver settings.",
+                ),
+                "nvpi",
+            ),
+            (
+                NavTab::WindowsKernel,
+                ACCENT_LAVENDER,
+                "Device Tweaker V2",
+                self.t(
+                    "Устройства, прерывания и привязка к ядрам CPU.",
+                    "Devices, interrupts and CPU affinity.",
+                ),
+                "device_tweaker",
+            ),
+            (
+                NavTab::ToolsAndCmd,
+                ACCENT_AMBER,
+                self.t("Частота мониторов", "Refresh rate"),
+                self.t(
+                    "Выбрать режим с максимальной частотой для каждого дисплея.",
+                    "Set the highest refresh rate on each display.",
+                ),
+                "hz",
+            ),
+        ];
+        responsive_columns(ui, 3, |i, cell| {
+            let (icon, color, title, desc, tool) = tools[i];
+            card_frame().show(cell, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    draw_nav_icon(ui, icon, 19., color);
+                    ui.label(RichText::new(title).size(15.).strong());
+                });
+                ui.add_space(4.);
+                ui.add_sized(
+                    [ui.available_width(), 54.],
+                    egui::Label::new(RichText::new(desc).size(13.).color(TEXT_SECONDARY)).wrap(),
+                );
                 if ui
                     .add_enabled(
-                        !self.busy,
-                        egui::Button::new("NVIDIA Profile Inspector (NVPI-R)"),
+                        !self.busy && !self.demo,
+                        egui::Button::new(if tool == "hz" {
+                            self.t("Изменить", "Change")
+                        } else {
+                            self.t("Открыть", "Open")
+                        }),
                     )
                     .clicked()
                 {
-                    self.send(WorkerCommand::LaunchTool("nvpi".into()));
-                }
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Exovance Device Tweaker"))
-                    .clicked()
-                {
-                    self.send(WorkerCommand::LaunchTool("device_tweaker".into()));
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(self.t(
-                            "Макс. герцовка мониторов (Max Hz)",
-                            "Set Max Display Refresh Rate",
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::ApplyMaxRefreshRate);
-                }
-                if let Some(root) = &self.data_root {
-                    if ui
-                        .button(self.t(
-                            "Открыть папку логов и бэкапов",
-                            "Open Logs & Backups Folder",
-                        ))
-                        .clicked()
-                    {
-                        let _ = std::fs::create_dir_all(root);
-                        let _ = host::open_folder(root);
-                    }
+                    self.send(if tool == "hz" {
+                        WorkerCommand::ApplyMaxRefreshRate
+                    } else {
+                        WorkerCommand::LaunchTool(tool.into())
+                    });
                 }
             });
         });
-
-        ui.add_space(12.0);
-
+        ui.add_space(12.);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(self.t(
-                    "ОПЦИОНАЛЬНОЕ ОКНО CMD / POWERSHELL (ТОЛЬКО ПО НАЖАТИЮ)",
-                    "OPTIONAL CMD / POWERSHELL BRIDGE (ON-DEMAND ONLY)",
-                ))
-                .size(11.5)
-                .strong()
-                .color(ACCENT_AMBER),
+                RichText::new(self.t("Классическое меню", "Classic menu"))
+                    .size(17.)
+                    .strong(),
             );
-            ui.add_space(6.0);
             ui.label(
                 RichText::new(self.t(
-                    "При нажатии откроется отдельное консольное окно Exovance с живым выводом для дополнительных разделов (QOL, Autostart, Powersaving, Drivers, Auto).",
-                    "Clicking opens a dedicated controlled console window for legacy PowerShell sections (QOL, Autostart, Powersaving, Drivers, Auto).",
+                    "Разделы CMD используют встроенный сценарий PowerShell.",
+                    "CMD sections use the bundled PowerShell script.",
                 ))
-                .size(12.5)
                 .color(TEXT_SECONDARY),
             );
-            ui.add_space(8.0);
+            ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
                 for (route, label) in [
-                    ("qol", "QOL (CMD)"),
-                    ("autostart", "Autostart (CMD)"),
-                    ("powersaving", "Powersaving (CMD)"),
-                    ("drivers", "Drivers (CMD)"),
-                    ("autoRegistryTweaks", "Auto Registry Tweaks (CMD)"),
+                    ("qol", self.t("Интерфейс Windows", "Windows interface")),
+                    ("autostart", self.t("Автозагрузка", "Startup")),
+                    ("powersaving", self.t("Энергосбережение", "Power saving")),
+                    ("drivers", self.t("Драйверы", "Drivers")),
                 ] {
-                    if ui.add_enabled(!self.busy, egui::Button::new(label)).clicked() {
+                    if ui
+                        .add_enabled(!self.busy && !self.demo, egui::Button::new(label))
+                        .clicked()
+                    {
                         self.send(WorkerCommand::LaunchLegacyCmd(route.into()));
                     }
                 }
                 if ui
                     .add_enabled(
-                        !self.busy,
-                        egui::Button::new(self.t("Открыть классический TUI (--tui)", "Open Classic TUI (--tui)")),
+                        !self.busy && !self.demo,
+                        egui::Button::new(self.t("Терминал Studio", "Studio terminal")),
                     )
                     .clicked()
                 {
                     self.send(WorkerCommand::LaunchTool("cmd_legacy_tui".into()));
                 }
             });
+            ui.add_space(12.);
+            ui.separator();
+            ui.add_space(6.);
+            ui.label(
+                RichText::new(self.t(
+                    "Автоматический сценарий может отключить UAC и изменить службы Windows.",
+                    "The automatic script may disable UAC and change Windows services.",
+                ))
+                .color(ACCENT_AMBER),
+            );
+            if ui
+                .add_enabled(
+                    !self.busy && !self.demo,
+                    egui::Button::new(
+                        self.t("Открыть автоматический сценарий", "Open automatic script"),
+                    ),
+                )
+                .clicked()
+            {
+                self.send(WorkerCommand::LaunchLegacyCmd("autoRegistryTweaks".into()));
+            }
         });
+        if let Some(root) = &self.data_root {
+            ui.add_space(10.);
+            if ui
+                .link(self.t(
+                    "Папка журналов и резервных копий",
+                    "Logs and backups folder",
+                ))
+                .clicked()
+            {
+                let _ = std::fs::create_dir_all(root);
+                let _ = host::open_folder(root);
+            }
+        }
     }
 
     fn render_recovery(&mut self, ui: &mut egui::Ui) {
@@ -5532,72 +5378,78 @@ impl ExovanceGuiApp {
 
             if index == 1 {
                 card_frame().show(cell, |ui| {
-                ui.set_width(ui.available_width());
-                if let Some(preview) = self.selected_backup_preview.clone() {
-                    if preview.version==1 { ui.colored_label(ACCENT_AMBER,self.t("Старая копия без проверки последующих изменений.", "Legacy backup without conflict detection.")); }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&preview.title).size(15.0).strong());
+                    ui.set_width(ui.available_width());
+                    if let Some(preview) = self.selected_backup_preview.clone() {
+                        if preview.version == 1 {
+                            ui.colored_label(
+                                ACCENT_AMBER,
+                                self.t(
+                                    "Старая копия без проверки последующих изменений.",
+                                    "Legacy backup without conflict detection.",
+                                ),
+                            );
+                        }
                         ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !self.busy,
-                                    egui::Button::new(
-                                        RichText::new(self.t("Восстановить снимок", "Restore Snapshot"))
-                                            .strong()
-                                            .color(Color32::WHITE),
+                            ui.label(RichText::new(&preview.title).size(15.0).strong());
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.busy,
+                                        egui::Button::new(
+                                            RichText::new(self.t("Восстановить снимок", "Restore Snapshot"))
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(ACCENT_VIOLET),
                                     )
-                                    .fill(ACCENT_VIOLET),
-                                )
-                                .clicked()
-                            {
-                                self.send(WorkerCommand::RestoreBackup(preview.clone()));
-                            }
+                                    .clicked()
+                                {
+                                    self.send(WorkerCommand::RestoreBackup(preview.clone()));
+                                }
+                            });
                         });
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} записей",
-                            preview.created_at,
-                            preview.entries.len()
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_SECONDARY),
-                    );
-                    ui.add_space(8.0);
-                    ScrollArea::vertical()
-                        .id_salt("backup_preview_scroll")
-                        .max_height(410.0)
-                        .show(ui, |ui| {
-                            for e in &preview.entries {
-                                let restore_str = match &e.previous {
-                                    Some(val) => format!("-> {}", val.display_short()),
-                                    None => self.t("-> УДАЛИТЬ (ключа не было)", "-> DELETE (did not exist)").into(),
-                                };
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}\\{} :: {}  {}",
-                                        e.hive.as_prefix(),
-                                        e.subkey,
-                                        e.name,
-                                        restore_str
-                                    ))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(TEXT_SECONDARY),
-                                );
-                            }
-                        });
-                } else {
-                    ui.label(
-                        RichText::new(self.t(
-                            "Выберите резервную копию слева, чтобы увидеть точный список изменений перед откатом.",
-                            "Select a backup on the left to inspect exact changes before restoring.",
-                        ))
-                        .color(TEXT_MUTED),
-                    );
-                }
-            });
+                        ui.label(
+                            RichText::new(format!("{} · {} записей", preview.created_at, preview.entries.len()))
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.add_space(8.0);
+                        ScrollArea::vertical()
+                            .id_salt("backup_preview_scroll")
+                            .max_height(410.0)
+                            .show(ui, |ui| {
+                                for e in &preview.entries {
+                                    let restore_str = match &e.previous {
+                                        Some(val) => format!("-> {}", val.display_short()),
+                                        None => {
+                                            self.t("-> УДАЛИТЬ (ключа не было)", "-> DELETE (did not exist)").into()
+                                        }
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}\\{} :: {}  {}",
+                                            e.hive.as_prefix(),
+                                            e.subkey,
+                                            e.name,
+                                            restore_str
+                                        ))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                }
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new(self.t(
+                                "Выберите резервную копию слева, чтобы увидеть точный список изменений перед откатом.",
+                                "Select a backup on the left to inspect exact changes before restoring.",
+                            ))
+                            .color(TEXT_MUTED),
+                        );
+                    }
+                });
             }
         });
     }
@@ -5606,28 +5458,28 @@ impl ExovanceGuiApp {
 fn draw_exovance_emblem(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter();
-    let c = rect.center();
-    let r = size * 0.46;
-    let hex: Vec<egui::Pos2> = (0..6)
-        .map(|i| {
-            let angle = std::f32::consts::FRAC_PI_6 + (i as f32) * std::f32::consts::FRAC_PI_3;
-            egui::pos2(c.x + r * angle.cos(), c.y + r * angle.sin())
-        })
-        .collect();
-    p.add(egui::Shape::convex_polygon(
-        hex,
-        Color32::from_rgba_unmultiplied(139, 92, 246, 55),
-        Stroke::new(1.5_f32, ACCENT_VIOLET),
-    ));
-    // Inner lightning / pulse glyph
-    let pts = vec![
-        egui::pos2(c.x - r * 0.42, c.y + r * 0.05),
-        egui::pos2(c.x - r * 0.12, c.y + r * 0.05),
-        egui::pos2(c.x + r * 0.04, c.y - r * 0.38),
-        egui::pos2(c.x + r * 0.16, c.y + r * 0.34),
-        egui::pos2(c.x + r * 0.42, c.y - r * 0.04),
-    ];
-    p.add(egui::Shape::line(pts, Stroke::new(1.6_f32, ACCENT_CYAN)));
+    let point = |x: f32, y: f32| rect.min + Vec2::new(x, y) * (size / 32.);
+    for (points, color) in [
+        ([(1., 5.), (9., 5.), (18., 16.), (10., 16.)], Color32::WHITE),
+        (
+            [(10., 16.), (18., 16.), (9., 27.), (1., 27.)],
+            ACCENT_LAVENDER,
+        ),
+        (
+            [(23., 5.), (31., 5.), (21., 16.), (17., 11.)],
+            ACCENT_LAVENDER,
+        ),
+        (
+            [(17., 21.), (21., 16.), (31., 27.), (23., 27.)],
+            Color32::from_rgb(157, 119, 252),
+        ),
+    ] {
+        p.add(egui::Shape::convex_polygon(
+            points.into_iter().map(|(x, y)| point(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -6074,7 +5926,7 @@ fn origin_badge(ui: &mut egui::Ui, origin: TweakOrigin, ru: bool) {
 fn net_metric_card(ui: &mut egui::Ui, title: &str, applied: usize, total: usize) {
     card_alt_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).size(11.0).color(TEXT_SECONDARY));
+        ui.label(RichText::new(title).size(13.0).color(TEXT_SECONDARY));
         let col = if total > 0 && applied == total {
             ACCENT_CYAN
         } else if applied > 0 {

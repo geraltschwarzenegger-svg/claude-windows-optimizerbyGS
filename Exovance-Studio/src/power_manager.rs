@@ -386,56 +386,96 @@ pub fn format_audit_report(scheme: Uuid, scheme_name: &str, items: &[AuditItem])
     lines.join("\n")
 }
 
-/// Writes every mismatched `ESPORTS_BASELINE` entry on both AC and DC and re-applies the active scheme.
+fn check_active(backend: &impl PowerBackend, scheme: Uuid) -> Result<()> {
+    if backend.active_scheme()? != scheme {
+        bail!("Активная схема изменилась. Обновите список перед повторной попыткой.");
+    }
+    Ok(())
+}
+
+pub fn set_idle_policy(backend: &mut impl PowerBackend, scheme: Uuid, value: u32) -> Result<()> {
+    if value > 1 {
+        bail!("Недопустимый IDLEDISABLE");
+    }
+    check_active(backend, scheme)?;
+    let (ac, dc) = backend.read_value(scheme, SUB_PROCESSOR, SET_IDLE_DISABLE)?;
+    if ac.is_none() || dc.is_none() {
+        bail!("Не удалось прочитать IDLEDISABLE для сети и батареи. Запись отменена.");
+    }
+    if ac == Some(value) && dc == Some(value) {
+        return Ok(());
+    }
+    backend.write_value(
+        scheme,
+        SUB_PROCESSOR,
+        SET_IDLE_DISABLE,
+        (ac != Some(value)).then_some(value),
+        (dc != Some(value)).then_some(value),
+    )?;
+    check_active(backend, scheme)?;
+    backend.set_active_scheme(scheme)?;
+    check_active(backend, scheme)?;
+    if backend.read_value(scheme, SUB_PROCESSOR, SET_IDLE_DISABLE)? != (Some(value), Some(value)) {
+        bail!("Проверка IDLEDISABLE после записи не пройдена.");
+    }
+    Ok(())
+}
+
+/// Never infer a writable setting from a failed read. A partial write is an error.
 pub fn apply_esports_baseline(
     backend: &mut impl PowerBackend,
     scheme: Uuid,
     log: &mut Journal,
 ) -> Result<usize> {
+    check_active(backend, scheme)?;
     let items = audit_scheme(backend, scheme)?;
-    let mut updated = 0usize;
+    let mut updated = 0;
     let mut errors = Vec::new();
-    for item in items.into_iter().filter(|i| !i.ok) {
-        let dc_val = item.check_dc.then_some(item.expected);
-        match backend.write_value(
+    for item in items.iter().filter(|i| !i.ok) {
+        if item.ac.is_none() || (item.check_dc && item.dc.is_none()) {
+            errors.push(format!("{} — нет данных для проверки", item.expectation));
+            continue;
+        }
+        check_active(backend, scheme)?;
+        let result = backend.write_value(
             scheme,
             item.subgroup,
             item.setting,
-            Some(item.expected),
-            dc_val,
-        ) {
-            Ok(()) => {
-                updated += 1;
-                log.event(
-                    "info",
-                    "power_setting_applied",
-                    &format!("Применено: {} -> {}", item.expectation, item.expected_label),
-                    json!({
-                        "scheme": scheme.to_string(),
-                        "subgroup": item.subgroup.to_string(),
-                        "setting": item.setting.to_string(),
-                        "value": item.expected
-                    }),
-                )?;
-            }
-            Err(err) => {
-                errors.push(format!("{}: {err:#}", item.expectation));
-            }
+            (item.ac != Some(item.expected)).then_some(item.expected),
+            (item.check_dc && item.dc != Some(item.expected)).then_some(item.expected),
+        );
+        if let Err(e) = result {
+            errors.push(format!("{} — {e:#}", item.expectation));
+            continue;
         }
+        updated += 1;
+        log.event("info","power_setting_written",item.expectation,json!({
+            "scheme":scheme,"subgroup":item.subgroup,"setting":item.setting,"value":item.expected,
+            "previous_ac":item.ac,"previous_dc":item.dc
+        }))?;
     }
     if updated > 0 {
+        check_active(backend, scheme)?;
         backend.set_active_scheme(scheme)?;
+        check_active(backend, scheme)?;
     }
-    if !errors.is_empty() {
+    let remaining = audit_scheme(backend, scheme)?
+        .into_iter()
+        .filter(|i| !i.ok)
+        .map(|i| i.expectation)
+        .collect::<Vec<_>>();
+    if !errors.is_empty() || !remaining.is_empty() {
         log.event(
             "warning",
             "power_baseline_partial",
-            "Часть параметров не удалось записать в текущую схему",
-            json!({"updated": updated, "errors": errors}),
+            "Схема не полностью соответствует профилю",
+            json!({"writes":updated,"errors":errors,"remaining":remaining}),
         )?;
-        if updated == 0 {
-            bail!("Ошибки записи параметров питания: {}", errors.join("; "));
-        }
+        bail!(
+            "Выполнено записей {updated}. Ошибок {}. Не подтверждено {}. Подробности в журнале.",
+            errors.len(),
+            remaining.len()
+        );
     }
     Ok(updated)
 }
@@ -1312,14 +1352,7 @@ fn run_quick_toggles(
         };
         match choice {
             0 => {
-                backend.write_value(
-                    scheme,
-                    SUB_PROCESSOR,
-                    SET_IDLE_DISABLE,
-                    Some(idle_next),
-                    Some(idle_next),
-                )?;
-                backend.set_active_scheme(scheme)?;
+                set_idle_policy(backend, scheme, idle_next)?;
                 log.event(
                     "info",
                     "power_idle_disable_toggled",
@@ -1727,6 +1760,12 @@ mod tests {
     fn audit_catches_15min_display_off_and_fixes_both_ac_and_dc() {
         let id = uuid::uuid!("11111111-1111-1111-1111-111111111111");
         let mut backend = MockPowerBackend::with_scheme(id, "Balanced Buggy");
+        for item in ESPORTS_BASELINE {
+            backend.values.insert(
+                (id, item.subgroup, item.setting),
+                (Some(item.expected), Some(item.expected)),
+            );
+        }
         // Seed old 900/300 display timeout bug and USB Selective Suspend = 1
         backend
             .values
@@ -1746,7 +1785,7 @@ mod tests {
         let mut log = Journal::create(&temp).unwrap();
 
         let changed = apply_esports_baseline(&mut backend, id, &mut log).unwrap();
-        assert_eq!(changed, ESPORTS_BASELINE.len());
+        assert_eq!(changed, 2);
         assert_eq!(backend.set_active_calls, 1);
 
         let after = audit_scheme(&backend, id).unwrap();
@@ -1756,6 +1795,37 @@ mod tests {
         );
         drop(log);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn idle_policy_rejects_stale_schemes_and_unreadable_values() {
+        let id = Uuid::new_v4();
+        let mut b = MockPowerBackend::with_scheme(id, "Test");
+        assert!(set_idle_policy(&mut b, id, 1).is_err());
+        let key = (id, SUB_PROCESSOR, SET_IDLE_DISABLE);
+        b.values.insert(key, (Some(0), Some(0)));
+        assert!(set_idle_policy(&mut b, Uuid::new_v4(), 1).is_err());
+        assert!(set_idle_policy(&mut b, id, 2).is_err());
+        assert_eq!(b.set_active_calls, 0);
+        set_idle_policy(&mut b, id, 1).unwrap();
+        assert_eq!(b.values[&key], (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn incomplete_power_baseline_never_reports_success_or_creates_missing_settings() {
+        let id = Uuid::new_v4();
+        let mut b = MockPowerBackend::with_scheme(id, "Test");
+        let key = (id, SUB_VIDEO, SET_DISPLAY_OFF);
+        b.values.insert(key, (Some(900), Some(300)));
+        let temp = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut log = Journal::create(&temp).unwrap();
+        assert!(apply_esports_baseline(&mut b, Uuid::new_v4(), &mut log).is_err());
+        assert_eq!(b.values[&key], (Some(900), Some(300)));
+        assert!(apply_esports_baseline(&mut b, id, &mut log).is_err());
+        assert_eq!(b.values.len(), 1);
+        assert_eq!(b.values[&key], (Some(0), Some(0)));
+        drop(log);
+        let _ = std::fs::remove_dir_all(temp);
     }
 
     #[test]

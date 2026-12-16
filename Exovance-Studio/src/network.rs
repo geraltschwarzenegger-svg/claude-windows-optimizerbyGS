@@ -55,10 +55,10 @@ pub enum NetworkMode {
 impl NetworkMode {
     pub fn title(self) -> &'static str {
         match self {
-            Self::EsportsLowJitter => "Network: Esports Low-Jitter (MS Learn NDIS 6.89)",
+            Self::EsportsLowJitter => "Network: Esports Low-Jitter",
             Self::OriginalLlc => "Network: Original LLC Preset (v2)",
             Self::PowersavingOff => "Network: Powersaving Off Only",
-            Self::Revert => "Network: Revert / Delete Written Keys",
+            Self::Revert => "Network: Delete adapter preset and global NDIS values",
         }
     }
 }
@@ -679,7 +679,7 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
             Entry::action(0, "Esports Low-Jitter", "esports"),
             Entry::action(1, "Original LLC Preset (Verbatim v2)", "llc"),
             Entry::action(2, "Powersaving Off Only", "powersaving"),
-            Entry::action(3, "Revert / Delete Written Keys", "revert"),
+            Entry::action(3, "Delete adapter preset and global NDIS values", "revert"),
             Entry::action(4, "Back", "back"),
         ];
         entries[0].help = Help {
