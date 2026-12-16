@@ -1,0 +1,36 @@
+name: Check Exovance Studio on Windows
+on:
+  push:
+    branches: ['ci/studio-verification-*']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    defaults:
+      run:
+        working-directory: Exovance-Studio
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Check Windows executable in diagnostic mode
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath '.\target\release\Exovance-Studio.exe' -ArgumentList '--diagnose --diagnose-output "C:\Windows\Temp\studio-ci-readonly.json"' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "diagnostic exit code $($p.ExitCode)" }
+          $data = Get-Content -Raw 'C:\Windows\Temp\studio-ci-readonly.json' | ConvertFrom-Json
+          if (!$data) { throw "Empty diagnostics" }
+          if ($data.version -ne "0.2.1" -or $data.power_manager -ne "built-in" -or !$data.ethernet) { throw "Unexpected diagnostic schema" }
+          Get-FileHash '.\target\release\Exovance-Studio.exe'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Exovance-Studio-windows-x64
+          path: Exovance-Studio/target/release/Exovance-Studio.exe
+          retention-days: 7
+          if-no-files-found: error

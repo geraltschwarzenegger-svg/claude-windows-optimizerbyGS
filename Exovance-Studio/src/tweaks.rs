@@ -10,8 +10,7 @@ use crate::{
 use anyhow::Result;
 use serde_json::json;
 use std::{
-    fs::{self, File},
-    io::Read,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -72,20 +71,7 @@ pub const LLC_SERVICE_DEFAULTS: &[(&str, u32)] = &[
     ("AMD External Events Utility", 2),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverStack {
-    Ndis,
-    NetAdapterCx,
-}
-
-impl DriverStack {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ndis => "NDIS",
-            Self::NetAdapterCx => "NetAdapterCx",
-        }
-    }
-}
+use crate::network::{detect_driver_stack_from_file, DriverStack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NicStackInfo {
@@ -505,9 +491,9 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
     let settings = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings";
     let policy_push = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications";
     let policy_explorer = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
-    let adv_explorer = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let explorer_policy = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let policy_sec = r"SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications";
-    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\System";
+    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications";
     vec![
         RegEntrySpec::dword(Hive::Hkcu, push, "ToastEnabled", 0, true),
         RegEntrySpec::dword(
@@ -573,7 +559,13 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
             1,
             true,
         ),
-        RegEntrySpec::dword(Hive::Hkcu, adv_explorer, "TaskbarNoNotification", 1, true),
+        RegEntrySpec::dword(
+            Hive::Hkcu,
+            explorer_policy,
+            "TaskbarNoNotification",
+            1,
+            true,
+        ),
         RegEntrySpec::dword(Hive::Hklm, policy_sec, "DisableNotifications", 1, true),
         RegEntrySpec::dword(
             Hive::Hklm,
@@ -583,7 +575,7 @@ pub fn notifications_disable_ops() -> Vec<RegEntrySpec> {
             true,
         ),
         RegEntrySpec::dword(
-            Hive::Hklm,
+            Hive::Hkcu,
             policy_acct,
             "DisableAccountNotifications",
             1,
@@ -599,9 +591,9 @@ pub fn notifications_enable_ops() -> Vec<RegEntrySpec> {
     let settings = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings";
     let policy_push = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications";
     let policy_explorer = r"SOFTWARE\Policies\Microsoft\Windows\Explorer";
-    let adv_explorer = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let explorer_policy = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let policy_sec = r"SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications";
-    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\System";
+    let policy_acct = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\AccountNotifications";
     vec![
         RegEntrySpec::dword(Hive::Hkcu, push, "ToastEnabled", 1, true),
         RegEntrySpec::dword(
@@ -623,22 +615,11 @@ pub fn notifications_enable_ops() -> Vec<RegEntrySpec> {
         RegEntrySpec::delete(Hive::Hklm, policy_push, "NoCloudApplicationNotification"),
         RegEntrySpec::delete(Hive::Hkcu, policy_explorer, "DisableNotificationCenter"),
         RegEntrySpec::delete(Hive::Hklm, policy_explorer, "DisableNotificationCenter"),
-        RegEntrySpec::delete(Hive::Hkcu, adv_explorer, "TaskbarNoNotification"),
+        RegEntrySpec::delete(Hive::Hkcu, explorer_policy, "TaskbarNoNotification"),
         RegEntrySpec::delete(Hive::Hklm, policy_sec, "DisableNotifications"),
         RegEntrySpec::delete(Hive::Hklm, policy_sec, "DisableEnhancedNotifications"),
-        RegEntrySpec::delete(Hive::Hklm, policy_acct, "DisableAccountNotifications"),
+        RegEntrySpec::delete(Hive::Hkcu, policy_acct, "DisableAccountNotifications"),
     ]
-}
-
-pub fn classify_driver_bytes(bytes: &[u8]) -> DriverStack {
-    if bytes
-        .windows(10)
-        .any(|window| window.eq_ignore_ascii_case(b"NetAdapter"))
-    {
-        DriverStack::NetAdapterCx
-    } else {
-        DriverStack::Ndis
-    }
 }
 
 fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
@@ -718,17 +699,6 @@ fn read_reg_text(store: &impl RegStore, hive: Hive, subkey: &str, name: &str) ->
     }
 }
 
-fn classify_driver_file(path: &Path) -> DriverStack {
-    let Ok(file) = File::open(path) else {
-        return DriverStack::Ndis;
-    };
-    let mut buf = Vec::new();
-    if file.take(1_048_576).read_to_end(&mut buf).is_err() {
-        return DriverStack::Ndis;
-    }
-    classify_driver_bytes(&buf)
-}
-
 pub fn detect_nic_stacks(store: &impl RegStore) -> Vec<NicStackInfo> {
     let mut subkeys = store
         .enum_subkeys(Hive::Hklm, NIC_CLASS_KEY)
@@ -750,8 +720,8 @@ pub fn detect_nic_stacks(store: &impl RegStore) -> Vec<NicStackInfo> {
             .unwrap_or_else(|| service.clone());
         let image_path = read_reg_text(store, Hive::Hklm, &service_subkey(&service), "ImagePath");
         let stack = match &image_path {
-            Some(raw) => classify_driver_file(&resolve_driver_image_path(raw)),
-            None => DriverStack::Ndis,
+            Some(raw) => detect_driver_stack_from_file(&resolve_driver_image_path(raw)),
+            None => DriverStack::Unknown,
         };
         out.push(NicStackInfo {
             class_subkey: sub,
@@ -1430,7 +1400,7 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
             "NIC: не обнаружено".to_string()
         } else {
             nics.iter()
-                .map(|n| format!("{} [{}]", n.driver_desc, n.stack.as_str()))
+                .map(|n| format!("{} [{}]", n.driver_desc, n.stack.label()))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1544,7 +1514,7 @@ pub fn run_mmcss(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
                                 "[{}] {} ({})\n   Служба: {}\n   Драйвер: {}",
                                 n.class_subkey,
                                 n.driver_desc,
-                                n.stack.as_str(),
+                                n.stack.label(),
                                 n.service,
                                 n.image_path.as_deref().unwrap_or("<нет ImagePath>")
                             )
@@ -1755,6 +1725,7 @@ mod tests {
 
     #[test]
     fn classify_driver_bytes_distinguishes_netadaptercx_and_ndis() {
+        use crate::network::detect_driver_stack_from_bytes as classify_driver_bytes;
         assert_eq!(
             classify_driver_bytes(b"\x00\x01NetAdapterCx.sys\x00"),
             DriverStack::NetAdapterCx
@@ -1767,7 +1738,7 @@ mod tests {
             classify_driver_bytes(b"MZ...NDIS680...rt640x64.sys"),
             DriverStack::Ndis
         );
-        assert_eq!(classify_driver_bytes(b""), DriverStack::Ndis);
+        assert_eq!(classify_driver_bytes(b""), DriverStack::Unknown);
     }
 
     #[test]
@@ -1843,6 +1814,11 @@ mod tests {
         let notif_on = notifications_enable_ops();
         assert_eq!(notif_off.len(), 14);
         assert_eq!(notif_on.len(), 14);
+        for off in notif_off {
+            assert!(notif_on
+                .iter()
+                .any(|on| on.hive == off.hive && on.subkey == off.subkey && on.name == off.name));
+        }
 
         let mut mock = MockRegistry::new();
         let report = registry::apply_with_backup(&mut mock, "Mouse + Notif", &mouse_off, None)

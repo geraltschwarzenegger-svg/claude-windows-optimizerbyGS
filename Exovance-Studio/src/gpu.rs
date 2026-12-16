@@ -263,7 +263,9 @@ pub fn is_valid_gpu_class_subkey(subkey: &str) -> bool {
     if subkey.len() <= prefix.len() {
         return false;
     }
-    let (head, tail) = subkey.split_at(prefix.len());
+    let Some((head, tail)) = subkey.split_at_checked(prefix.len()) else {
+        return false;
+    };
     head.eq_ignore_ascii_case(&prefix) && is_valid_display_driver_rel(tail)
 }
 
@@ -524,6 +526,7 @@ pub enum GpuKeyGroup {
     RmAndAdvanced,
 }
 
+#[cfg(windows)]
 impl GpuKeyGroup {
     pub const ALL: [Self; 6] = [
         Self::PowerMizerAndPStates,
@@ -835,7 +838,13 @@ fn read_vram_bytes(store: &impl RegStore, class_subkey: &str) -> Option<u64> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn format_nvidia_driver_version(raw: &str) -> String {
     let parts: Vec<&str> = raw.split('.').collect();
-    if parts.len() == 4 && parts[2].len() >= 2 && parts[3].len() == 4 {
+    if parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && parts[2].len() >= 2
+        && parts[3].len() == 4
+    {
         let major_tail = &parts[2][parts[2].len() - 1..];
         let minor_head = &parts[3][..2];
         let minor_tail = &parts[3][2..];
@@ -1196,7 +1205,22 @@ mod tests {
     }
 
     #[test]
+    fn driver_versions_do_not_split_unicode_or_accept_non_numeric_suffixes() {
+        for raw in ["32.0.яя.1234", "32.0.15.1я2", "32.0.15.test", ""] {
+            assert_eq!(format_nvidia_driver_version(raw), raw);
+        }
+        assert_eq!(
+            format_nvidia_driver_version("32.0.15.9186"),
+            "591.86 (32.0.15.9186)"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_or_guessed_class_keys() {
+        assert!(!is_valid_gpu_class_subkey(&format!(
+            "{}я",
+            "x".repeat(CLASS_PREFIX.len())
+        )));
         assert!(build_gpu_ops(
             GpuVendor::Nvidia,
             true,
