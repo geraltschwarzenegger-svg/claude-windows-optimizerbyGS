@@ -17,7 +17,7 @@ use crate::{
         self, BackupSnapshot, Hive, RegDiffStatus, RegEntryAudit, RegEntrySpec, RegValue,
         WindowsRegistry,
     },
-    tweaks,
+    startup, tweaks,
 };
 use anyhow::{bail, Result};
 use eframe::egui::{
@@ -37,12 +37,12 @@ use std::{
 use uuid::Uuid;
 
 // Midnight Violet Flagship Palette (Strictly ZERO green)
-const BG_CANVAS: Color32 = Color32::from_rgb(12, 12, 21);
-const BG_SIDEBAR: Color32 = Color32::from_rgb(17, 17, 30);
-const BG_CARD: Color32 = Color32::from_rgb(24, 24, 40);
+const BG_CANVAS: Color32 = Color32::from_rgb(11, 10, 18);
+const BG_SIDEBAR: Color32 = Color32::from_rgb(16, 15, 26);
+const BG_CARD: Color32 = Color32::from_rgb(23, 22, 36);
 const BG_CARD_ALT: Color32 = Color32::from_rgb(27, 27, 48); // #1B1B30
 const BG_INPUT: Color32 = Color32::from_rgb(13, 13, 25); // #0D0D19
-const BORDER: Color32 = Color32::from_rgb(42, 42, 70); // #2A2A46
+const BORDER: Color32 = Color32::from_rgb(43, 41, 63); // #2A2A46
 const ACCENT_VIOLET: Color32 = Color32::from_rgb(118, 77, 219);
 const ACCENT_LAVENDER: Color32 = Color32::from_rgb(196, 181, 253); // #C4B5FD
 const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8 (Applied)
@@ -51,8 +51,8 @@ const ACCENT_PINK: Color32 = Color32::from_rgb(244, 114, 182); // #F472B6
 const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B (Drift / Warn)
 const ACCENT_CRIMSON: Color32 = Color32::from_rgb(251, 70, 104); // #FB4668 (Error / Reset)
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 246, 252); // #F4F6FC
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(156, 168, 192); // #9CA8C0
-const TEXT_MUTED: Color32 = Color32::from_rgb(148, 153, 182);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(182, 183, 207); // #9CA8C0
+const TEXT_MUTED: Color32 = Color32::from_rgb(170, 171, 197);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -122,6 +122,7 @@ enum LogLevel {
 
 enum WorkerCommand {
     Refresh,
+    AcceptStartup(Box<startup::StartupReport>),
     ApplyOps {
         title: String,
         ops: Vec<RegEntrySpec>,
@@ -184,7 +185,7 @@ enum WorkerCommand {
     SaveProfile,
     DeleteProfile,
     AcceptCurrentFingerprints,
-    ResyncProfile,
+    ResyncProfile(Box<(PcProfile, profile::ProfileResyncPlan)>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,6 +198,7 @@ enum PowerProfileChoice {
 enum WorkerEvent {
     Snapshot(Box<FullPcSnapshot>),
     Profile(Option<PcProfile>),
+    Startup(Arc<startup::StartupReport>),
     PowerTree {
         scheme: Uuid,
         subgroups: Vec<PowerSubgroupData>,
@@ -217,6 +219,9 @@ struct ExovanceGuiApp {
     demo: bool,
     saved_profile: Option<PcProfile>,
     drift_report: Option<ProfileDriftReport>,
+    startup: Option<Arc<startup::StartupReport>>,
+    show_startup: bool,
+    audit_details: bool,
     show_subsystems: bool,
     busy: bool,
     cmd_tx: Sender<WorkerCommand>,
@@ -432,6 +437,7 @@ impl ExovanceGuiApp {
                 external_root,
                 worker_data_root,
                 can_write,
+                read_only_demo,
             );
         });
 
@@ -444,6 +450,9 @@ impl ExovanceGuiApp {
             demo: read_only_demo,
             saved_profile: None,
             drift_report: None,
+            startup: None,
+            show_startup: false,
+            audit_details: false,
             show_subsystems: false,
             busy: true,
             cmd_tx,
@@ -533,10 +542,6 @@ impl ExovanceGuiApp {
                 "Параметры LLC могут влиять на энергопотребление, нагрев и стабильность драйвера.",
                 "LLC settings may affect power, heat and stability.",
             ),
-            WorkerCommand::ApplyNetwork { .. } => self.t(
-                "Возможен разрыв соединения. Параметры NDIS и netsh действуют на весь ПК. Копия реестра не отменяет команды netsh.",
-                "Connectivity may be interrupted. NDIS and netsh can affect the whole PC. Registry backups do not revert netsh.",
-            ),
             WorkerCommand::RestoreBackup(snapshot) if snapshot.version == 1 => self.t(
                 "Старая копия. Откат может перезаписать более новые значения реестра.",
                 "Legacy backup. Restoring may overwrite newer registry values.",
@@ -544,9 +549,11 @@ impl ExovanceGuiApp {
             WorkerCommand::DeletePowerScheme(_) | WorkerCommand::DeleteProfile => self.t(
                 "Удаление нельзя отменить.","Deletion cannot be undone.",
             ),
-            WorkerCommand::ResyncProfile => self.t(
-                "Профиль может изменить реестр, сетевые параметры и схему питания.",
-                "The profile can change registry settings, networking and the power plan.",
+            WorkerCommand::AcceptStartup(_) => self.t("Сохранится только список Run для сравнения. Программы останутся как есть.","This saves the Run inventory for comparison. No programs will be switched on or off."),
+            WorkerCommand::SaveProfile => self.t("Сохранятся совпавшие цели и активная схема. Предыдущий профиль будет заменён. Это не резервная копия.","Matched targets and the active plan will replace the previous profile. This is not a backup."),
+            WorkerCommand::ResyncProfile(_) => self.t(
+                "Проверьте значения реестра и схему питания. Общие параметры NDIS могут прервать связь. Команды netsh не запускаются.",
+                "Review registry values and the power plan. Shared NDIS settings can interrupt connectivity. No netsh commands will run.",
             ),
             _ => self.t(
                 "Проверьте выбранное действие. Для вступления изменений в силу может потребоваться перезагрузка.",
@@ -604,7 +611,14 @@ impl ExovanceGuiApp {
                 )
                 .into(),
             ),
-            WorkerCommand::ResyncProfile => Some(
+            WorkerCommand::SaveProfile => {
+                Some(self.t("Сохранить профиль ПК", "Save PC profile").into())
+            }
+            WorkerCommand::AcceptStartup(_) => Some(
+                self.t("Запомнить автозагрузку", "Save startup inventory")
+                    .into(),
+            ),
+            WorkerCommand::ResyncProfile(_) => Some(
                 self.t("Применить сохранённый профиль", "Apply saved profile")
                     .into(),
             ),
@@ -717,6 +731,7 @@ impl ExovanceGuiApp {
                         .map(|p| profile::evaluate_drift(p, &snap));
                     self.snapshot = Some(Arc::new(snap));
                 }
+                WorkerEvent::Startup(report) => self.startup = Some(report),
                 WorkerEvent::Profile(prof) => {
                     self.drift_report = match (&prof, &self.snapshot) {
                         (Some(p), Some(s)) => Some(profile::evaluate_drift(p, s)),
@@ -776,6 +791,32 @@ fn worker_log(
     ctx.request_repaint();
 }
 
+fn log_failures(
+    tx: &Sender<WorkerEvent>,
+    ctx: &egui::Context,
+    journal: Option<&mut Journal>,
+    report: &registry::ApplyReport,
+) {
+    let mut journal = journal;
+    for (kind, items) in [
+        ("ERR", &report.errors),
+        ("VERIFY", &report.verify_mismatches),
+    ] {
+        for item in items {
+            let msg = format!("{kind}: {item}");
+            worker_log(tx, ctx, LogLevel::Error, &msg);
+            if let Some(log) = journal.as_deref_mut() {
+                let _ = log.event(
+                    "error",
+                    "registry_detail",
+                    &msg,
+                    json!({"operation": report.title}),
+                );
+            }
+        }
+    }
+}
+
 fn worker_toast(
     tx: &Sender<WorkerEvent>,
     ctx: &egui::Context,
@@ -796,6 +837,7 @@ fn worker_loop(
     external_root: Option<PathBuf>,
     data_root: Option<PathBuf>,
     can_write: bool,
+    demo: bool,
 ) {
     let mut bundle = Bundle::new(external_root.as_deref()).unwrap_or_default();
     let mut journal = if can_write {
@@ -815,6 +857,9 @@ fn worker_loop(
     let can_write = can_write && journal.is_some();
     let send_snapshot = |tx: &Sender<WorkerEvent>, ctx: &egui::Context, root: Option<&PathBuf>| {
         let snap = inspector::collect_live_snapshot(root.map(PathBuf::as_path));
+        if let Some(dir) = root.filter(|_| !demo) {
+            let _ = tx.send(WorkerEvent::Startup(Arc::new(startup::scan(dir))));
+        }
         let prof = root.and_then(|r| profile::load_profile(r));
         let _ = tx.send(WorkerEvent::Profile(prof));
         let (applied, total) = snap.total_registry_audited();
@@ -865,6 +910,25 @@ fn worker_loop(
         };
         match cmd {
             WorkerCommand::ApplyGpu { .. } => unreachable!("GPU target validated above"),
+            WorkerCommand::AcceptStartup(shown) => {
+                if let Some(root) = data_root.as_ref().filter(|_| !demo) {
+                    match startup::accept(root, &shown) {
+                        Ok(()) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Success,
+                            "Список автозагрузки сохранён. Параметры Windows не изменены.",
+                        ),
+                        Err(e) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            format!("Список не сохранён. Обновите данные (F5). {e:#}"),
+                        ),
+                    }
+                    let _ = evt_tx.send(WorkerEvent::Startup(Arc::new(startup::scan(root))));
+                }
+            }
             WorkerCommand::Refresh => {
                 send_snapshot(&evt_tx, &ctx, data_root.as_ref());
             }
@@ -912,17 +976,7 @@ fn worker_loop(
                                 LogLevel::Success
                             };
                             worker_log(&evt_tx, &ctx, level, &summary);
-                            for err in &report.errors {
-                                worker_log(&evt_tx, &ctx, LogLevel::Error, format!("  ERR: {err}"));
-                            }
-                            for mm in &report.verify_mismatches {
-                                worker_log(
-                                    &evt_tx,
-                                    &ctx,
-                                    LogLevel::Warn,
-                                    format!("  VERIFY: {mm}"),
-                                );
-                            }
+                            log_failures(&evt_tx, &ctx, journal.as_mut(), &report);
                             worker_toast(&evt_tx, &ctx, level, summary);
                             send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                         }
@@ -963,26 +1017,8 @@ fn worker_loop(
                     let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
                     match registry::apply_with_backup(&mut store, mode.title(), &ops, backup_dir) {
                         Ok(report) => {
-                            let mut netsh_failed = false;
-                            if mode == NetworkMode::EsportsLowJitter && report.failed == 0 {
-                                if let Some(log) = journal.as_mut() {
-                                    for note in network::apply_esports_netsh(log) {
-                                        netsh_failed |= note.is_err();
-                                        let level = if note.is_err() {
-                                            LogLevel::Warn
-                                        } else {
-                                            LogLevel::Info
-                                        };
-                                        worker_log(
-                                            &evt_tx,
-                                            &ctx,
-                                            level,
-                                            note.unwrap_or_else(|err| err),
-                                        );
-                                    }
-                                }
-                            }
-                            let mut msg = format!(
+                            log_failures(&evt_tx, &ctx, journal.as_mut(), &report);
+                            let msg = format!(
                                 "{}: создано {}, обновлено {}, удалено {}, подтверждено {}/{}, ошибок {}",
                                 mode.title(),
                                 report.created,
@@ -992,15 +1028,15 @@ fn worker_loop(
                                 report.total,
                                 report.failed
                             );
-                            if netsh_failed {
-                                msg.push_str(" · netsh: есть ошибки, см. журнал");
-                            }
-                            let lvl = if report.failed > 0 || netsh_failed {
+                            let lvl = if report.failed > 0 {
                                 LogLevel::Warn
                             } else {
                                 LogLevel::Success
                             };
                             worker_log(&evt_tx, &ctx, lvl, &msg);
+                            if let Some(log) = journal.as_mut() {
+                                let _=log.event(if report.failed>0 {"warning"}else{"info"},"gui_network_applied",&msg,json!({"mode":mode.title(),"total":report.total,"verified":report.verified,"failed":report.failed}));
+                            }
                             worker_toast(&evt_tx, &ctx, lvl, msg);
                             send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                         }
@@ -1642,7 +1678,7 @@ fn worker_loop(
                 match profile::save_profile(root, &prof) {
                     Ok(path) => {
                         let msg = format!(
-                            "Профиль ПК сохранён ({}): GPU {}, NIC {}, модулей {}. Страж драйверов активен.",
+                            "Профиль ПК сохранён ({}): GPU {}, NIC {}, модулей {}. Повторная проверка при запуске и по F5.",
                             path.display(),
                             prof.gpus.len(),
                             prof.nics.len(),
@@ -1700,7 +1736,7 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::ResyncProfile => {
+            WorkerCommand::ResyncProfile(expected) => {
                 if !can_write {
                     worker_toast(
                         &evt_tx,
@@ -1722,6 +1758,18 @@ fn worker_loop(
                     };
                     let snap = inspector::collect_live_snapshot(Some(root.as_path()));
                     let plan = profile::build_resync_plan(&prof, &snap);
+                    if prof != expected.0 || plan != expected.1 {
+                        worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            "План изменился после предпросмотра. Проверьте обновлённый список.",
+                        );
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        let _ = evt_tx.send(WorkerEvent::Busy(false));
+                        ctx.request_repaint();
+                        continue;
+                    }
                     let mut notes: Vec<String> = Vec::new();
                     let mut had_error = false;
 
@@ -1745,14 +1793,7 @@ fn worker_loop(
                                     report.total,
                                     report.failed
                                 ));
-                                for err in &report.errors {
-                                    worker_log(
-                                        &evt_tx,
-                                        &ctx,
-                                        LogLevel::Error,
-                                        format!("  ERR: {err}"),
-                                    );
-                                }
+                                log_failures(&evt_tx, &ctx, Some(log), &report);
                             }
                             Err(err) => {
                                 had_error = true;
@@ -1763,12 +1804,6 @@ fn worker_loop(
                                     format!("Ошибка восстановления реестра: {err:#}"),
                                 );
                             }
-                        }
-                    }
-                    if plan.run_esports_netsh && !had_error {
-                        for outcome in network::apply_esports_netsh(log) {
-                            had_error |= outcome.is_err();
-                            notes.push(outcome.unwrap_or_else(|err| err));
                         }
                     }
                     if let Some(guid) = plan.restore_power_scheme.filter(|_| !had_error) {
@@ -1860,6 +1895,40 @@ impl eframe::App for ExovanceGuiApp {
                 ui.label(RichText::new(title).color(ACCENT_LAVENDER));
                 let warning = self.confirmation_warning(cmd);
                 ui.label(warning);
+                if let WorkerCommand::ResyncProfile(expected) = cmd {
+                    let plan = &expected.1;
+                    ScrollArea::vertical()
+                        .max_height((ctx.screen_rect().height() * 0.43).min(335.))
+                        .show(ui, |ui| {
+                            for note in &plan.summary_items {
+                                ui.label(note);
+                            }
+                            if let Some(id) = plan.restore_power_scheme {
+                                ui.monospace(id.to_string());
+                            }
+                            for op in &plan.ops {
+                                let target = match &op.action {
+                                    registry::RegAction::Set { value, .. } => value.display_short(),
+                                    registry::RegAction::DeleteValue => {
+                                        self.t("удалить", "delete").into()
+                                    }
+                                };
+                                ui.label(
+                                    RichText::new(format!("{}  →  {}", op.name, target))
+                                        .color(ACCENT_LAVENDER),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        r"{}\{}",
+                                        op.hive.as_prefix(),
+                                        op.subkey
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                                );
+                            }
+                        });
+                }
                 ui.horizontal(|ui| {
                     cancel = ui.button(self.t("Отмена", "Cancel")).clicked();
                     accept = ui
@@ -2073,22 +2142,25 @@ impl ExovanceGuiApp {
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
             });
-            if active || response.hovered() || response.has_focus() {
+            let fade = ui
+                .ctx()
+                .animate_bool_with_time(response.id.with("active"), active, 0.14);
+            if fade > 0. || response.hovered() || response.has_focus() {
                 ui.painter().rect_filled(
                     rect,
                     8.0,
-                    if active {
-                        Color32::from_rgb(55, 40, 94)
+                    if fade > 0. {
+                        Color32::from_rgb(55, 40, 94).gamma_multiply(fade)
                     } else {
                         BG_CARD_ALT
                     },
                 );
             }
-            if active {
+            if fade > 0. {
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(
-                        rect.left_center() - egui::vec2(0., 10.),
-                        egui::vec2(3., 20.),
+                        rect.left_center() - egui::vec2(0., 10. * fade),
+                        egui::vec2(3., 20. * fade),
                     ),
                     2.0,
                     ACCENT_LAVENDER,
@@ -2116,6 +2188,9 @@ impl ExovanceGuiApp {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
+                if tab == NavTab::Network && self.tab != tab {
+                    self.net_mode = NetworkMode::OriginalLlc;
+                }
                 self.tab = tab;
             }
         }
@@ -2189,83 +2264,169 @@ impl ExovanceGuiApp {
             });
     }
 
+    fn startup_card(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.startup.clone() else {
+            return;
+        };
+        let changes = r.added.len() + r.changed.len() + r.removed.len();
+        let failed = !r.errors.is_empty();
+        card_frame().show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui|{
+                draw_nav_icon(ui,NavTab::Services,18.,ACCENT_PINK);
+                ui.label(RichText::new(self.t("Автозагрузка","Startup")).strong().size(16.));
+                let status=if failed {self.t("Данные неполные","Incomplete scan").into()}
+                else if !r.baseline_exists {self.t("Нет снимка","No baseline").into()}
+                else if changes==0 {self.t("Без изменений","No changes").into()}
+                else {format!("{}  {changes}",self.t("Изменений","Changes"))};
+                pill_badge(ui,&status,if changes>0 || failed{ACCENT_AMBER}else{ACCENT_LAVENDER});
+                if ui.link(if self.show_startup {self.t("Скрыть","Hide").to_string()}else{format!("{} ({})",self.t("Показать","Show"),r.total)}).clicked(){self.show_startup = !self.show_startup;}
+            });
+            if failed {for err in &r.errors {ui.colored_label(ACCENT_AMBER,err);}}
+            if self.show_startup || (!r.baseline_exists && !failed) {
+                ui.label(RichText::new(self.t("Только записи Run пользователя и компьютера. Снимок не включает задачи, службы и статус в диспетчере задач.","User and machine Run entries only. Scheduled tasks, services and Task Manager enablement are not tracked.")).size(13.).color(TEXT_SECONDARY));
+            }
+            if self.show_startup {
+                for (items,ru,en,c) in [
+                    (&r.added,"Добавлены","Added",ACCENT_CYAN),
+                    (&r.changed,"Изменены","Changed",ACCENT_AMBER),
+                    (&r.removed,"Удалены","Removed",ACCENT_PINK),
+                    (&r.entries,"Сейчас","Current",TEXT_PRIMARY)
+                ] {
+                    if items.is_empty(){continue}
+                    ui.colored_label(c,format!("{}  ·  {}",self.t(ru,en),items.len()));
+                    for item in items {ui.label(egui::RichText::new(item).size(13.).color(TEXT_SECONDARY));}
+                }
+                if !failed && (!r.baseline_exists || changes>0) && ui.add_enabled(!self.busy && !self.demo,egui::Button::new(self.t("Запомнить этот список","Remember this list"))).clicked(){
+                    self.send(WorkerCommand::AcceptStartup(Box::new((*r).clone())));
+                }
+            }
+        });
+    }
+
     fn render_dashboard(&mut self, ui: &mut egui::Ui) {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(self.t("Обзор системы", "System overview"))
-                    .size(25.)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}   {}",
-                        self.t("Снимок", "Snapshot"),
-                        snap.collected_at
-                    ))
-                    .size(13.)
-                    .color(TEXT_SECONDARY),
-                );
-            });
-        });
-        let (matched, total) = snap.total_registry_audited();
-        let (full, partial, none) = snap.module_change_counts();
-        let ratio = matched as f32 / total.max(1) as f32;
         let width = ui.available_width();
         let prominent = self.drift_report.as_ref().is_some_and(|r| r.has_drift());
+        let inventory = self.startup.clone();
+        let startup_delta = inventory
+            .as_ref()
+            .map_or(0, |r| r.added.len() + r.removed.len() + r.changed.len());
+        let startup_error = inventory.as_ref().is_some_and(|r| !r.errors.is_empty());
+        let counts = snap.registry_overview();
+        let title = if prominent {
+            self.t("Изменения профиля", "Profile changes")
+        } else if startup_error || counts.access_denied > 0 || snap.power.error.is_some() {
+            self.t("Неполная проверка", "Partial scan")
+        } else if startup_delta > 0 {
+            self.t("Изменения автозагрузки", "Startup changes")
+        } else if self.saved_profile.is_some() {
+            self.t("Профиль без изменений", "Profile unchanged")
+        } else {
+            self.t("Обзор системы", "System overview")
+        };
+        let shape = ui.painter().add(egui::Shape::Noop);
+        let banner = Frame::new()
+            .inner_margin(Margin::symmetric(20, 18))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    draw_progress_ring(
+                        ui,
+                        if width < 700. { 84. } else { 112. },
+                        counts.applied as f32 / counts.total.max(1) as f32,
+                        ACCENT_LAVENDER,
+                        &counts.applied.to_string(),
+                    );
+                    ui.add_space(6.);
+                    ui.vertical(|ui| {
+                        ui.set_max_width((width - 175.).clamp(280., 490.));
+                        ui.spacing_mut().item_spacing.y = 6.;
+                        ui.label(
+                            RichText::new(format!(
+                                "{}    /    {}",
+                                self.t("СНИМОК ПК", "PC SNAPSHOT"),
+                                snap.collected_at
+                            ))
+                            .size(11.5)
+                            .color(ACCENT_LAVENDER),
+                        );
+                        ui.label(
+                            RichText::new(title)
+                                .size(if width < 710. { 22. } else { 27. })
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new(if self.ru {
+                                format!(
+                                    "Параметры реестра  ·  совпало {} из {}",
+                                    counts.applied, counts.total
+                                )
+                            } else {
+                                format!(
+                                    "Registry preset matches   {} of {}",
+                                    counts.applied, counts.total
+                                )
+                            })
+                            .size(14.)
+                            .color(Color32::from_rgb(213, 211, 235)),
+                        );
+                        ui.add_space(4.);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new(
+                                        RichText::new(self.t("Проверить сейчас", "Check now"))
+                                            .strong()
+                                            .color(Color32::from_rgb(23, 16, 45)),
+                                    )
+                                    .fill(Color32::from_rgb(232, 224, 255))
+                                    .corner_radius(16.),
+                                )
+                                .clicked()
+                            {
+                                self.send(WorkerCommand::Refresh);
+                            }
+                            if ui
+                                .link(self.t("Что проверено", "What is checked"))
+                                .clicked()
+                            {
+                                self.audit_details = !self.audit_details;
+                            }
+                        });
+                    });
+                });
+            });
+        draw_ribbon(ui, shape, banner.response.rect, ACCENT_LAVENDER);
+        if self.audit_details || counts.access_denied > 0 {
+            card_alt_frame().show(ui,|ui|{
+                ui.set_width(ui.available_width());
+                ui.label(self.t("Круг показывает совпадения с наборами реестра, включая LLC CMD для сети. Это не оценка скорости. Не нужно стремиться к 100%. Питание и профиль ПК проверяются отдельно.","The ring compares registry settings against presets, including LLC CMD for Ethernet. It does not measure speed. 100% is not a goal. Power and your PC profile are checked separately."));
+                ui.horizontal_wrapped(|ui|{
+                    for (n,ru,en,color) in [
+                        (counts.applied,"Совпало","Matched",ACCENT_CYAN),
+                        (counts.drift,"Отличия","Different",ACCENT_LAVENDER),
+                        (counts.not_applied,"Не задано","Not set",TEXT_SECONDARY),
+                        (counts.access_denied,"Не прочитано","Unreadable",ACCENT_AMBER),
+                    ] { pill_badge(ui,&format!("{}  {n}", self.t(ru,en)),color); }
+                });
+            });
+        }
         if prominent {
             self.render_profile_watchdog_banner(ui, &snap);
         }
-        let strip = card_frame()
-            .fill(Color32::from_rgb(31, 26, 53))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(62, 51, 99)));
-        let strip_response = strip.show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let pct = format!("{:.0}%", 100.0 * ratio);
-                draw_progress_ring(ui, 60.0, ratio, ACCENT_LAVENDER, &pct);
-                let label_width = if width < 760.0 { 116.0 } else { 165.0 };
-                ui.allocate_ui_with_layout(
-                    Vec2::new(label_width, 54.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.label(
-                            RichText::new(format!("{matched} / {total}"))
-                                .size(22.0)
-                                .strong(),
-                        );
-                        let label = self.t("Совпало ключей", "Matching keys");
-                        ui.label(RichText::new(label).size(12.5).color(TEXT_SECONDARY));
-                    },
-                );
-                ui.separator();
-                let metrics = [
-                    (full, self.t("Полностью", "Complete"), ACCENT_CYAN),
-                    (partial, self.t("Частично", "Partial"), ACCENT_AMBER),
-                    (none, self.t("Нет совпадений", "No matches"), TEXT_SECONDARY),
-                    (
-                        snap.backups.len(),
-                        self.t("Копии реестра", "Backups"),
-                        ACCENT_LAVENDER,
-                    ),
-                ];
-                let count = if width >= 760.0 { 4 } else { 2 };
-                ui.columns(count, |cols| {
-                    for (col, (value, label, color)) in cols.iter_mut().zip(metrics) {
-                        col.label(RichText::new(value.to_string()).size(22.0).color(color));
-                        short_line(col, label, 12.5, TEXT_SECONDARY);
-                    }
-                });
-            });
-        });
-        strip_response.response.on_hover_text(self.t(
-            "Совпадение с пресетами, включая сетевой Esports. Это не тест скорости.",
-            "Matches against target settings, including the Esports network preset. This is not a performance score.",
-        ));
-        ui.add_space(2.);
+        if startup_delta > 0 || startup_error {
+            self.startup_card(ui);
+        }
+        ui.add_space(3.);
+        ui.label(
+            RichText::new(self.t("Оборудование", "Hardware"))
+                .size(18.)
+                .strong(),
+        );
         let gpu = snap.gpu_adapters.first();
         let display = snap.all_display_adapters.first();
         let nic = snap
@@ -2404,6 +2565,7 @@ impl ExovanceGuiApp {
                             NavTab::WindowsKernel => self.windows_page = WindowsPage::Scheduler,
                             NavTab::GpuStudio => self.select_gpu(&snap, 0),
                             NavTab::Network => {
+                                self.net_mode = NetworkMode::OriginalLlc;
                                 self.selected_nic_idx = snap
                                     .network_adapters
                                     .iter()
@@ -2421,6 +2583,9 @@ impl ExovanceGuiApp {
         }
         if !prominent {
             self.render_profile_watchdog_banner(ui, &snap);
+        }
+        if startup_delta == 0 && !startup_error {
+            self.startup_card(ui);
         }
         self.render_subsystems_card(ui, &snap);
         ui.add_space(6.);
@@ -2530,24 +2695,24 @@ impl ExovanceGuiApp {
                 .filter(|(_, n)| !n.adapter.is_usb_or_rndis)
             {
                 let origin = TweakOrigin::ExovanceAndLlc;
-                if !self.matches_dash_filter(origin, nic.esports_summary.applied) {
+                if !self.matches_dash_filter(origin, nic.original_llc_summary.applied) {
                     continue;
                 }
                 shown += 1;
                 if self.render_matrix_row(
                     ui,
                     origin,
-                    &format!("NIC · {} (Esports Low-Jitter)", nic.adapter.driver_desc),
+                    &format!("{} · LLC CMD", nic.adapter.driver_desc),
                     self.t(
-                        "Откл. Green Ethernet/EEE/экономии энергии (Exovance 63) + буферы/IntMod (LLC 64) + RSC/USO=0",
-                        "Disable Green Ethernet/EEE/powersaving (Exovance 63) + LLC buffers/IntMod (64) + RSC/USO=0",
+                        "Сравнение с LLC CMD. Энергосбережение проверяется отдельно.",
+                        "Compared with LLC CMD. Power saving is checked separately.",
                     ),
-                    nic.esports_summary.applied,
-                    nic.esports_summary.total,
-                    nic.esports_summary.drift,
+                    nic.original_llc_summary.applied,
+                    nic.original_llc_summary.total,
+                    nic.original_llc_summary.drift,
                 ) {
                     self.selected_nic_idx = i;
-                    self.net_mode = NetworkMode::EsportsLowJitter;
+                    self.net_mode = NetworkMode::OriginalLlc;
                     self.net_search.clear();
                     self.tab = NavTab::Network;
                 }
@@ -2578,12 +2743,18 @@ impl ExovanceGuiApp {
                             self.t("Изменения профиля", "DRIVER WATCHDOG · DRIFT"),
                             ACCENT_AMBER,
                         );
+                        if prof.schema_version==1 && (!prof.gpus.is_empty() || !prof.nics.is_empty()) {
+                            ui.label(self.t("У старого профиля нет привязки к устройствам. Проверьте GPU и сеть, затем сохраните профиль заново.","Legacy profile lacks device IDs. Check GPU and network settings before saving again."));
+                        }
+                        if ui.add_enabled(!self.busy && !self.demo,egui::Button::new(self.t("Пересохранить профиль","Replace profile"))).clicked() {
+                            self.send(WorkerCommand::SaveProfile);
+                        }
                         for name in &report.unresolved_devices {
                             ui.colored_label(
                                 ACCENT_AMBER,
                                 format!(
                                     "{} · {name}",
-                                    self.t("Нет однозначного совпадения", "No unique match")
+                                    self.t("Не подтверждено", "Unverified")
                                 ),
                             );
                         }
@@ -2601,7 +2772,7 @@ impl ExovanceGuiApp {
                             if ui
                                 .add_enabled(
                                     !self.busy,
-                                    egui::Button::new(self.t("Принять как есть", "Accept Current"))
+                                    egui::Button::new(self.t("Запомнить версии", "Remember versions"))
                                         .small(),
                                 )
                                 .clicked()
@@ -2611,7 +2782,7 @@ impl ExovanceGuiApp {
                             if report.needs_reapply() {
                                 let btn_txt = format!(
                                     "{} ({})",
-                                    self.t("Применить профиль", "Reapply profile"),
+                                    self.t("Проверить план", "Review changes"),
                                     report.total_drifted_keys
                                 );
                                 if ui
@@ -2624,7 +2795,7 @@ impl ExovanceGuiApp {
                                     )
                                     .clicked()
                                 {
-                                    self.send(WorkerCommand::ResyncProfile);
+                                    self.send(WorkerCommand::ResyncProfile(Box::new((prof.clone(), profile::build_resync_plan(&prof,snap)))));
                                 }
                             }
                         });
@@ -2710,15 +2881,11 @@ impl ExovanceGuiApp {
                 card_alt_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        pill_badge(
-                            ui,
-                            self.t("Профиль ПК", "DRIVER WATCHDOG ACTIVE"),
-                            ACCENT_CYAN,
-                        );
+                        pill_badge(ui, self.t("Профиль ПК", "PC PROFILE"), ACCENT_CYAN);
                         ui.label(
                             RichText::new(format!(
                                 "{} {} · GPU: {} · NIC: {} · Win {}",
-                                self.t("Профиль ПК синхронизирован от", "PC Profile synced at"),
+                                self.t("Профиль сохранён", "Profile saved"),
                                 prof.saved_at,
                                 prof.gpus.len(),
                                 prof.nics.len(),
@@ -2920,19 +3087,22 @@ impl ExovanceGuiApp {
         } else {
             TEXT_SECONDARY
         };
-        let row = card_alt_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                pill_badge(ui, &format!("{applied} / {total}"), color);
-                short_line(ui, title, 14.5, TEXT_PRIMARY);
+        let row = Frame::new()
+            .inner_margin(Margin::symmetric(4, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    pill_badge(ui, &format!("{applied} / {total}"), color);
+                    short_line(ui, title, 14.5, TEXT_PRIMARY);
+                });
+                ui.label(RichText::new(desc).size(12.5).color(TEXT_SECONDARY));
+                ui.horizontal_wrapped(|ui| {
+                    origin_badge(ui, origin, self.ru);
+                    ui.small_button(self.t("Открыть", "Open")).clicked()
+                })
+                .inner
             });
-            ui.label(RichText::new(desc).size(12.5).color(TEXT_SECONDARY));
-            ui.horizontal_wrapped(|ui| {
-                origin_badge(ui, origin, self.ru);
-                ui.small_button(self.t("Открыть", "Open")).clicked()
-            })
-            .inner
-        });
+        ui.separator();
         row.inner
     }
 
@@ -2956,7 +3126,7 @@ impl ExovanceGuiApp {
         };
 
         section_header(
-            ui,
+            ui,self.tab,
             self.t("Видеокарта", "Graphics"),
             self.t(
                 "Выберите параметры драйвера. Совпадение в реестре не гарантирует поддержку драйвером.",
@@ -3508,7 +3678,7 @@ impl ExovanceGuiApp {
             return;
         };
         section_header(
-            ui,
+            ui,self.tab,
             self.t("Настройки Windows", "Windows settings"),
             self.t(
                 "Счётчики показывают совпадения с LLC CMD. Перед записью Studio сохранит исходные значения.",
@@ -3896,6 +4066,7 @@ impl ExovanceGuiApp {
 
         section_header(
             ui,
+            self.tab,
             self.t("Электропитание", "Power"),
             self.t(
                 "Переключайте схемы, редактируйте параметры или сравните два плана.",
@@ -4783,11 +4954,11 @@ impl ExovanceGuiApp {
         };
 
         section_header(
-            ui,
+            ui,self.tab,
             self.t("Проводная сеть", "Ethernet"),
             self.t(
-                "Проверьте адаптер, версию драйвера и параметры сети. Команды netsh действуют на всю систему.",
-                "Review the adapter, driver and settings. Changes via netsh apply system-wide.",
+                "Проверьте адаптер, версию драйвера и параметры сети. Параметры NDIS влияют на все подключения.",
+                "Review the adapter, driver and settings. NDIS settings apply system-wide.",
             ),
         );
         ui.add_space(10.0);
@@ -4823,6 +4994,7 @@ impl ExovanceGuiApp {
                         )
                         .clicked()
                     {
+                        self.net_mode = NetworkMode::OriginalLlc;
                         self.selected_nic_idx = i;
                         self.net_search.clear();
                     }
@@ -4892,8 +5064,8 @@ impl ExovanceGuiApp {
             ),
             ("LLC CMD", nic.original_llc_summary),
             (
-                self.t("RSC / USO выкл.", "RSC / USO off"),
-                nic.rsc_uso_off_summary,
+                self.t("RSC / USO вкл.", "RSC / USO on"),
+                nic.rsc_uso_on_summary,
             ),
         ];
         responsive_columns(ui, 4, |index, cell| {
@@ -4908,7 +5080,7 @@ impl ExovanceGuiApp {
             ui.horizontal_wrapped(|ui|{
                 for (mode,label) in [
                     (NetworkMode::OriginalLlc,"LLC CMD"),
-                    (NetworkMode::EsportsLowJitter,"Esports Low-Jitter"),
+
                     (NetworkMode::PowersavingOff,self.t("Энергосбережение","Power saving")),
                 ] {
                     if ui.selectable_label(self.net_mode==mode,label).clicked() {
@@ -4919,7 +5091,6 @@ impl ExovanceGuiApp {
             });
             let (label,desc,rows,summary)=match self.net_mode {
                 NetworkMode::OriginalLlc=>("LLC CMD",self.t("Задаёт буферы 4096, включает RSS, RSC и USO. Меняет общие параметры NDIS и сохраняет настройки питания.","Sets buffers to 4096 and enables RSS, RSC and USO. Includes shared NDIS settings. Keeps existing power options."),&nic.original_llc_rows,nic.original_llc_summary),
-                NetworkMode::EsportsLowJitter=>("Esports",self.t("Отключает энергосбережение, Wake-on-LAN, RSC и USO. Команды netsh отключают URO и RSC для всей системы. Нагрузка на процессор может вырасти.","Disables power saving, Wake-on-LAN, RSC and USO. netsh disables URO and RSC system-wide. CPU load may increase."),&nic.esports_rows,nic.esports_summary),
                 NetworkMode::PowersavingOff=>(self.t("без энергосбережения","power saving off"),self.t("Отключает энергосбережение и Wake-on-LAN. Сохраняет текущие параметры буферов и разгрузки процессора.","Disables power saving and Wake-on-LAN. Keeps current buffer and offload settings."),&nic.powersaving_rows,nic.powersaving_summary),
                 NetworkMode::Revert=>return,
             };
@@ -4988,6 +5159,7 @@ impl ExovanceGuiApp {
 
         section_header(
             ui,
+            self.tab,
             self.t("Службы Windows", "Windows services"),
             self.t(
                 "Здесь показан тип запуска службы. Текущее состояние процесса может отличаться.",
@@ -5146,6 +5318,7 @@ impl ExovanceGuiApp {
     fn render_tools_and_cmd(&mut self, ui: &mut egui::Ui) {
         section_header(
             ui,
+            self.tab,
             self.t("Инструменты", "Tools"),
             self.t(
                 "Для каждой утилиты откроется отдельное окно.",
@@ -5301,6 +5474,7 @@ impl ExovanceGuiApp {
 
         section_header(
             ui,
+            self.tab,
             self.t("Восстановление", "Recovery"),
             self.t(
                 "Выберите копию реестра и проверьте список значений перед откатом.",
@@ -5686,11 +5860,11 @@ fn draw_progress_ring(ui: &mut egui::Ui, size: f32, ratio: f32, color: Color32, 
     let p = ui.painter();
     let c = rect.center();
     let radius = size * 0.42;
-    let thickness = 4.5_f32;
+    let thickness = 6.0_f32;
     p.circle_stroke(c, radius, Stroke::new(thickness, BG_INPUT));
     let clamped = ratio.clamp(0.0, 1.0);
     if clamped > 0.001 {
-        let steps = ((clamped * 48.0).ceil() as usize).max(2);
+        let steps = ((clamped * 96.0).ceil() as usize).max(2);
         let start = -std::f32::consts::FRAC_PI_2;
         let sweep = clamped * std::f32::consts::TAU;
         let pts: Vec<egui::Pos2> = (0..=steps)
@@ -5888,10 +6062,90 @@ fn card_alt_frame() -> Frame {
         .inner_margin(Margin::same(12))
 }
 
-fn section_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(24.0).strong().color(TEXT_PRIMARY));
-    ui.add_space(2.0);
-    ui.label(RichText::new(subtitle).size(13.5).color(TEXT_SECONDARY));
+// Resolution-independent decoration. Mesh only, no texture loading or idle repaint.
+fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, tint: Color32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let mut shapes = vec![egui::Shape::rect_filled(
+        rect,
+        16.,
+        Color32::from_rgb(30, 24, 52),
+    )];
+    let mut mesh = egui::Mesh::default();
+    let w = rect.width();
+    let h = rect.height();
+    let point = |u: f32, v: f32| egui::pos2(rect.left() + w * u, rect.top() + h * v);
+    let col = |a: u8| Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), a);
+    for layer in 0..3 {
+        for j in 0..=48 {
+            let v = j as f32 / 48.;
+            let bend = 0.075 * ((v * 1.35 + 0.12) * std::f32::consts::PI).cos();
+            let x = 0.72 + layer as f32 * 0.095 + bend + v * (0.1 - layer as f32 * 0.052);
+            let base = (layer * 49 + j) * 7;
+            for (i, (dx, a)) in [
+                (-0.25, 0),
+                (-0.075, 20),
+                (-0.018, 75),
+                (0., 185),
+                (0.004, 54),
+                (0.028, 12),
+                (0.075, 0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let narrow = ((850. - w) / 300.).clamp(0., 1.);
+                let u = (x + dx + 0.065 * narrow).min(1. - 16. / w);
+                let fade = ((u - 0.58 - narrow * 0.12) * 4.0).clamp(0., 1.)
+                    * ((1. - u - 16. / w) * 16.).clamp(0., 1.);
+                let color = match layer {
+                    0 => Color32::from_rgba_unmultiplied(121, 54, 252, (a as f32 * fade) as u8),
+                    1 => col((a as f32 * fade) as u8),
+                    _ => Color32::from_rgba_unmultiplied(96, 150, 255, (a as f32 * fade) as u8),
+                };
+                mesh.colored_vertex(point(u, v), color);
+                if j > 0 && i > 0 {
+                    let k = base + i as u32;
+                    mesh.add_triangle(k - 8, k - 7, k);
+                    mesh.add_triangle(k - 8, k, k - 1);
+                }
+            }
+        }
+    }
+    shapes.push(egui::Shape::mesh(mesh));
+    ui.painter().set(slot, egui::Shape::Vec(shapes));
+}
+
+fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
+    let tint = match tab {
+        NavTab::GpuStudio => ACCENT_GPU,
+        NavTab::Power => ACCENT_AMBER,
+        NavTab::Network => ACCENT_CYAN,
+        NavTab::Services => ACCENT_PINK,
+        _ => ACCENT_LAVENDER,
+    };
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let banner = Frame::new()
+        .inner_margin(Margin::symmetric(18, 16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                draw_nav_icon(ui, tab, 32., tint);
+                ui.add_space(4.);
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() * 0.70).max(295.));
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.label(RichText::new(title).size(23.).strong());
+                    ui.label(
+                        RichText::new(subtitle)
+                            .size(13.5)
+                            .color(Color32::from_rgb(209, 207, 230)),
+                    );
+                });
+            });
+        });
+    draw_ribbon(ui, slot, banner.response.rect, tint);
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {

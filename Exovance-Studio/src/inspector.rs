@@ -185,14 +185,12 @@ impl ServiceStateRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkAdapterAudit {
     pub adapter: NetworkAdapter,
-    pub esports_rows: Vec<RegEntryAudit>,
     pub original_llc_rows: Vec<RegEntryAudit>,
     pub powersaving_rows: Vec<RegEntryAudit>,
-    pub esports_summary: AuditSummary,
     pub original_llc_summary: AuditSummary,
     pub powersaving_summary: AuditSummary,
     pub green_eee_summary: AuditSummary,
-    pub rsc_uso_off_summary: AuditSummary,
+    pub rsc_uso_on_summary: AuditSummary,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -246,41 +244,44 @@ impl FullPcSnapshot {
         self.categories.iter().find(|c| c.id == id)
     }
 
-    fn module_summaries(&self) -> impl Iterator<Item = AuditSummary> + '_ {
-        let categories = self
+    /// One target per registry value. Shared NDIS values occur in every NIC preview.
+    pub fn registry_overview(&self) -> AuditSummary {
+        let mut seen = std::collections::HashSet::new();
+        let mut summary = AuditSummary::default();
+        for row in self
             .categories
             .iter()
             .filter(|c| c.id != "services_full")
-            .map(|c| c.summary);
-        let graphics = self.gpu_adapters.iter().map(|g| g.summary);
-        let network = self
-            .network_adapters
-            .iter()
-            .filter(|n| !n.adapter.is_usb_or_rndis)
-            .map(|n| n.esports_summary);
-        categories.chain(graphics).chain(network)
+            .flat_map(|c| &c.rows)
+            .chain(self.gpu_adapters.iter().flat_map(|g| &g.key_audits))
+            .chain(
+                self.network_adapters
+                    .iter()
+                    .filter(|n| !n.adapter.is_usb_or_rndis)
+                    .flat_map(|n| &n.original_llc_rows),
+            )
+        {
+            if !seen.insert((
+                row.hive,
+                row.subkey.to_ascii_lowercase(),
+                row.name.to_ascii_lowercase(),
+            )) {
+                continue;
+            }
+            summary.total += 1;
+            match row.status {
+                registry::RegDiffStatus::Applied => summary.applied += 1,
+                registry::RegDiffStatus::NotApplied => summary.not_applied += 1,
+                registry::RegDiffStatus::Drift => summary.drift += 1,
+                registry::RegDiffStatus::AccessDenied => summary.access_denied += 1,
+            }
+        }
+        summary
     }
 
     pub fn total_registry_audited(&self) -> (usize, usize) {
-        self.module_summaries().fold((0, 0), |(matched, total), s| {
-            (matched + s.applied, total + s.total)
-        })
-    }
-
-    pub fn module_change_counts(&self) -> (usize, usize, usize) {
-        let mut full = 0;
-        let mut partial = 0;
-        let mut none = 0;
-        for s in self.module_summaries() {
-            if s.applied == 0 {
-                none += 1;
-            } else if s.applied == s.total {
-                full += 1;
-            } else {
-                partial += 1;
-            }
-        }
-        (full, partial, none)
+        let s = self.registry_overview();
+        (s.applied, s.total)
     }
 }
 
@@ -923,9 +924,6 @@ pub fn collect_snapshot_with_store(
         .into_iter()
         .map(|adapter| {
             let single = std::slice::from_ref(&adapter);
-            let esports_ops = network::build_network_ops(single, NetworkMode::EsportsLowJitter);
-            let esports_rows = registry::inspect_ops(store, &esports_ops);
-            let esports_summary = registry::summarize_audit(&esports_rows);
 
             let orig_ops = network::build_network_ops(single, NetworkMode::OriginalLlc);
             let original_llc_rows = registry::inspect_ops(store, &orig_ops);
@@ -943,7 +941,7 @@ pub fn collect_snapshot_with_store(
                 "GigaLite",
                 "EEELinkAdvertisement",
             ];
-            let green_rows: Vec<RegEntryAudit> = esports_rows
+            let green_rows: Vec<RegEntryAudit> = powersaving_rows
                 .iter()
                 .filter(|r| green_names.contains(&r.name.as_str()))
                 .cloned()
@@ -958,23 +956,21 @@ pub fn collect_snapshot_with_store(
                 "*UsoIPv4",
                 "*UsoIPv6",
             ];
-            let rsc_rows: Vec<RegEntryAudit> = esports_rows
+            let rsc_rows: Vec<RegEntryAudit> = original_llc_rows
                 .iter()
                 .filter(|r| rsc_names.contains(&r.name.as_str()))
                 .cloned()
                 .collect();
-            let rsc_uso_off_summary = registry::summarize_audit(&rsc_rows);
+            let rsc_uso_on_summary = registry::summarize_audit(&rsc_rows);
 
             NetworkAdapterAudit {
                 adapter,
-                esports_rows,
                 original_llc_rows,
                 powersaving_rows,
-                esports_summary,
                 original_llc_summary,
                 powersaving_summary,
                 green_eee_summary,
-                rsc_uso_off_summary,
+                rsc_uso_on_summary,
             }
         })
         .collect();
@@ -1035,8 +1031,35 @@ mod tests {
             rsc(&nic.original_llc_rows),
             Some(RegValue::String("1".into()))
         );
-        assert_eq!(rsc(&nic.esports_rows), Some(RegValue::String("0".into())));
         assert_eq!(rsc(&nic.powersaving_rows), None);
+    }
+
+    #[test]
+    fn dashboard_counts_shared_keys_once_and_uses_llc() {
+        let mut reg = MockRegistry::new();
+        let before = collect_snapshot_with_store(&reg, None, None, false).registry_overview();
+        for i in [1, 2] {
+            let key = format!(r"{}\{i:04}", network::NET_CLASS_KEY);
+            for (name, value) in [
+                ("Characteristics", RegValue::Dword(4)),
+                ("*IfType", RegValue::Dword(6)),
+                ("DriverDesc", RegValue::String("Ethernet".into())),
+                ("NetCfgInstanceId", RegValue::String(format!("nic-{i}"))),
+            ] {
+                reg.seed(Hive::Hklm, &key, name, value);
+            }
+        }
+        let adapters = network::discover_wired_adapters(&reg).unwrap();
+        assert_eq!(adapters.len(), 2);
+        let ops = network::build_network_ops(&adapters, NetworkMode::OriginalLlc);
+        registry::apply_with_backup(&mut reg, "LLC", &ops, None).unwrap();
+        let mut snap = collect_snapshot_with_store(&reg, None, None, false);
+        assert_eq!(snap.registry_overview().total, before.total + ops.len());
+        assert_eq!(snap.registry_overview().applied, before.applied + ops.len());
+        assert_eq!(snap.network_adapters[0].rsc_uso_on_summary.applied, 6);
+        snap.network_adapters[0].original_llc_rows[0].status =
+            registry::RegDiffStatus::AccessDenied;
+        assert_eq!(snap.registry_overview().access_denied, 1);
     }
 
     #[test]

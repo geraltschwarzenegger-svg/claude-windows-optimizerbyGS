@@ -1,5 +1,4 @@
 use crate::{
-    host,
     journal::Journal,
     model::{self, Entry, Help},
     registry::{
@@ -46,7 +45,6 @@ impl DriverStack {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkMode {
-    EsportsLowJitter,
     OriginalLlc,
     PowersavingOff,
     Revert,
@@ -55,8 +53,7 @@ pub enum NetworkMode {
 impl NetworkMode {
     pub fn title(self) -> &'static str {
         match self {
-            Self::EsportsLowJitter => "Network: Esports Low-Jitter",
-            Self::OriginalLlc => "Network: Original LLC Preset (v2)",
+            Self::OriginalLlc => "Network: LLC CMD v2",
             Self::PowersavingOff => "Network: Powersaving Off Only",
             Self::Revert => "Network: Delete adapter preset and global NDIS values",
         }
@@ -444,13 +441,6 @@ pub fn discover_wired_adapters(store: &impl RegStore) -> Result<Vec<NetworkAdapt
     Ok(adapters)
 }
 
-fn esports_adapter_value<'a>(name: &str, original_val: &'a str) -> &'a str {
-    match name {
-        "*RscIPv4" | "*RscIPv6" | "ForceRscEnabled" | "*UdpRsc" | "*UsoIPv4" | "*UsoIPv6" => "0",
-        _ => original_val,
-    }
-}
-
 fn push_powersaving_ops(ops: &mut Vec<RegEntrySpec>, class_subkey: &str) {
     for &(name, val) in POWERSAVING_STRINGS {
         ops.push(RegEntrySpec::sz(Hive::Hklm, class_subkey, name, val, false));
@@ -486,21 +476,6 @@ pub fn build_network_ops(adapters: &[NetworkAdapter], mode: NetworkMode) -> Vec<
     }
 
     match mode {
-        NetworkMode::EsportsLowJitter => {
-            push_ndis_ops(&mut ops);
-            for adapter in adapters {
-                push_powersaving_ops(&mut ops, &adapter.class_subkey);
-                for &(name, val) in ORIGINAL_LLC_ADAPTER_STRINGS {
-                    ops.push(RegEntrySpec::sz(
-                        Hive::Hklm,
-                        &adapter.class_subkey,
-                        name,
-                        esports_adapter_value(name, val),
-                        false,
-                    ));
-                }
-            }
-        }
         NetworkMode::OriginalLlc => {
             push_ndis_ops(&mut ops);
             for adapter in adapters {
@@ -553,34 +528,6 @@ pub fn build_network_ops(adapters: &[NetworkAdapter], mode: NetworkMode) -> Vec<
     ops
 }
 
-pub fn apply_esports_netsh(log: &mut Journal) -> Vec<Result<String, String>> {
-    let mut notes = Vec::new();
-    if !cfg!(windows) {
-        return notes;
-    }
-    let commands: [&[&str]; 2] = [
-        &["int", "udp", "set", "global", "uro=disabled"],
-        &["int", "tcp", "set", "global", "rsc=disabled"],
-    ];
-    for cmd in commands {
-        let args: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
-        let display = format!("netsh.exe {}", args.join(" "));
-        match host::run("netsh.exe", &args) {
-            Ok(out) => {
-                let msg = format!("{display}: OK {}", out.trim());
-                let _ = log.output(&msg);
-                notes.push(Ok(msg));
-            }
-            Err(err) => {
-                let msg = format!("{display}: {err:#}");
-                let _ = log.event("warning", "network_netsh_skipped", &msg, json!({}));
-                notes.push(Err(msg));
-            }
-        }
-    }
-    notes
-}
-
 fn format_adapter_overview(adapters: &[NetworkAdapter]) -> String {
     adapters
         .iter()
@@ -610,29 +557,10 @@ fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Resu
     let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
 
     let report = apply_with_backup(&mut store, mode.title(), &ops, Some(&log.directory))?;
-    let mut summary = format_apply_summary(&report);
+    let summary = format_apply_summary(&report);
     log.output(&summary)?;
 
-    let mut netsh_failed = false;
-    if mode == NetworkMode::EsportsLowJitter && report.failed == 0 {
-        let netsh_notes: Vec<_> = apply_esports_netsh(log)
-            .into_iter()
-            .map(|note| {
-                netsh_failed |= note.is_err();
-                note.unwrap_or_else(|err| err)
-            })
-            .collect();
-        if !netsh_notes.is_empty() {
-            summary.push_str("\n\nnetsh:\n");
-            summary.push_str(&netsh_notes.join("\n"));
-        }
-    }
-
-    let level = if report.failed > 0 || netsh_failed {
-        "warning"
-    } else {
-        "info"
-    };
+    let level = if report.failed > 0 { "warning" } else { "info" };
     log.event(
         level,
         "network_applied",
@@ -676,38 +604,30 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
         let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
 
         let mut entries = vec![
-            Entry::action(0, "Esports Low-Jitter", "esports"),
-            Entry::action(1, "Original LLC Preset (Verbatim v2)", "llc"),
-            Entry::action(2, "Powersaving Off Only", "powersaving"),
-            Entry::action(3, "Delete adapter preset and global NDIS values", "revert"),
-            Entry::action(4, "Back", "back"),
+            Entry::action(0, "LLC CMD v2", "llc"),
+            Entry::action(1, "Powersaving Off Only", "powersaving"),
+            Entry::action(2, "Delete adapter preset and global NDIS values", "revert"),
+            Entry::action(3, "Back", "back"),
         ];
         entries[0].help = Help {
-            summary: "Оптимизация NDIS/адаптера с отключением энергосбережения и UDP RSC/URO/USO.".into(),
-            effect: "Отключает энергосбережение (63 ключа), задаёт NDIS\\Parameters, отключает Interrupt Moderation, Packet Coalescing, RSC/URO/USO и сохраняет checksum/RSS.".into(),
-            r#where: format!(r"HKLM\{NET_CLASS_KEY}\NNNN и {NDIS_PARAMS_KEY}"),
-            recommendation: "Рекомендуемый профиль для соревновательных онлайн-игр. Создаёт JSON-бэкап в папке журнала.".into(),
-            ..Default::default()
-        };
-        entries[1].help = Help {
             summary: "Точный перенос пресета Network Optimization из Low-Latency-Corp-Menu v2.".into(),
             effect: "Записывает 57 параметров адаптера (включая *UdpRsc=1, *RscIPv4=1) и 7 DWORD в NDIS\\Parameters.".into(),
             r#where: format!(r"HKLM\{NET_CLASS_KEY}\NNNN и {NDIS_PARAMS_KEY}"),
             recommendation: "Используй для 1:1 совместимости со старым скриптом v2.".into(),
             ..Default::default()
         };
-        entries[2].help = Help {
+        entries[1].help = Help {
             summary: "Отключение только энергосбережения сетевого адаптера.".into(),
             effect:
                 "Записывает 60 строковых параметров и 3 DWORD HwOption* в ключ класса адаптера."
                     .into(),
             r#where: format!(r"HKLM\{NET_CLASS_KEY}\NNNN"),
-            recommendation:
-                "Безопасно отключает EEE, Green Ethernet, Wake-on-LAN и Selective Suspend.".into(),
+            recommendation: "Отключает EEE, Green Ethernet, Wake-on-LAN и Selective Suspend."
+                .into(),
             ..Default::default()
         };
-        entries[3].help = Help {
-            summary: "Удаляет все параметры сети, записанные обоими пресетами и энергосбережением.".into(),
+        entries[2].help = Help {
+            summary: "Удаляет все параметры сети, записанные пресетом LLC и настройками питания.".into(),
             effect: "Удаляет 120 параметров адаптера и 7 DWORD в NDIS\\Parameters; значения по умолчанию не подставляются.".into(),
             r#where: format!(r"HKLM\{NET_CLASS_KEY}\NNNN · JSON-бэкап: {}", log.directory.display()),
             recommendation: "Также можно восстановить прежние значения из JSON-бэкапа в папке журнала.".into(),
@@ -717,15 +637,14 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
         let Some(choice) = ui.choose(&title, &entries, &status)? else {
             return Ok(());
         };
-        if choice == 4 {
+        if choice == 3 {
             return Ok(());
         }
 
         let mode = match choice {
-            0 => NetworkMode::EsportsLowJitter,
-            1 => NetworkMode::OriginalLlc,
-            2 => NetworkMode::PowersavingOff,
-            3 => NetworkMode::Revert,
+            0 => NetworkMode::OriginalLlc,
+            1 => NetworkMode::PowersavingOff,
+            2 => NetworkMode::Revert,
             _ => return Ok(()),
         };
         if let Err(err) = apply_network_mode(ui, mode, log) {
@@ -890,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn esports_mode_disables_rsc_and_uso_while_llc_enables_and_revert_deletes_all() {
+    fn llc_keeps_rsc_and_uso_enabled_and_power_changes_separate() {
         assert_eq!(POWERSAVING_STRINGS.len(), 60);
         assert_eq!(POWERSAVING_DWORDS.len(), 3);
         assert_eq!(ORIGINAL_LLC_ADAPTER_STRINGS.len(), 57);
@@ -908,36 +827,32 @@ mod tests {
         );
         let adapters = discover_wired_adapters(&reg).unwrap();
 
-        let esports_ops = build_network_ops(&adapters, NetworkMode::EsportsLowJitter);
-        // 7 NDIS + 60 ps strings + 3 ps dwords + 57 adapter strings = 127
-        assert_eq!(esports_ops.len(), 127);
-        let r1 = apply_with_backup(&mut reg, "Esports", &esports_ops, None).unwrap();
-        assert_eq!(r1.failed, 0);
+        let ps = build_network_ops(&adapters, NetworkMode::PowersavingOff);
+        assert_eq!(ps.len(), 63);
+        assert_eq!(
+            apply_with_backup(&mut reg, "power", &ps, None)
+                .unwrap()
+                .failed,
+            0
+        );
         assert_eq!(
             reg.read_value(Hive::Hklm, &nic_key, "*UdpRsc").unwrap(),
-            Some(RegValue::String("0".into()))
+            None
         );
-        assert_eq!(
-            reg.read_value(Hive::Hklm, &nic_key, "*RscIPv4").unwrap(),
-            Some(RegValue::String("0".into()))
-        );
-        assert_eq!(
-            reg.read_value(Hive::Hklm, &nic_key, "*UsoIPv4").unwrap(),
-            Some(RegValue::String("0".into()))
-        );
-        assert_eq!(
-            reg.read_value(Hive::Hklm, &nic_key, "*Rss").unwrap(),
-            Some(RegValue::String("1".into()))
-        );
-        assert_eq!(
-            reg.read_value(Hive::Hklm, &nic_key, "HwOption").unwrap(),
-            Some(RegValue::Dword(0x00C0_0000))
-        );
-
         let llc_ops = build_network_ops(&adapters, NetworkMode::OriginalLlc);
         assert_eq!(llc_ops.len(), 64);
         let r2 = apply_with_backup(&mut reg, "LLC", &llc_ops, None).unwrap();
         assert_eq!(r2.failed, 0);
+        for name in ["*RscIPv4", "*RscIPv6", "*UsoIPv4", "*UsoIPv6", "*Rss"] {
+            assert_eq!(
+                reg.read_value(Hive::Hklm, &nic_key, name).unwrap(),
+                Some(RegValue::String("1".into()))
+            );
+        }
+        assert_eq!(
+            reg.read_value(Hive::Hklm, &nic_key, "HwOption").unwrap(),
+            Some(RegValue::Dword(0x00C0_0000))
+        );
         assert_eq!(
             reg.read_value(Hive::Hklm, &nic_key, "*UdpRsc").unwrap(),
             Some(RegValue::String("1".into()))
