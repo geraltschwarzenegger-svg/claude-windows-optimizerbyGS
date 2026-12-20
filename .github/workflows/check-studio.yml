@@ -1,0 +1,29 @@
+name: Check Exovance Studio on Windows
+on:
+  push:
+    branches: ['ci/studio-verification-*']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: Exovance-Studio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Check Windows executable in diagnostic mode
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'studio-ci-readonly.json'
+          $p = Start-Process -FilePath '.\target\release\Exovance-Studio.exe' -ArgumentList "--diagnose --diagnose-output `"$path`"" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Diagnostic command failed' }
+          $data = Get-Content -Raw $path | ConvertFrom-Json
+          if ($data.version -ne "0.2.3" -or $data.registry_audit.unique_total -lt 1 -or $null -eq $data.startup_run -or $null -eq $data.power.audit) { throw 'Diagnostic structure is incomplete' }
