@@ -33,23 +33,52 @@ impl DisplayMode {
     }
 }
 
-/// Selects the highest-refresh display mode (preferring higher resolution and progressive scan).
+/// Only explicit progressive modes are eligible. Win32 uses 0 and 1 for the default rate.
 #[cfg(any(windows, test))]
 pub fn select_best_display_mode(modes: &[DisplayMode]) -> Option<DisplayMode> {
     modes
         .iter()
         .copied()
-        .filter(|m| m.width >= 640 && m.height >= 480 && m.refresh >= 1 && m.bits >= 24)
-        .max_by_key(|m| {
-            (
-                m.refresh,
-                m.pixels(),
-                m.is_progressive(),
-                m.width,
-                m.height,
-                m.bits,
-            )
+        .filter(|m| {
+            m.width >= 640 && m.height >= 480 && m.refresh > 1 && m.bits >= 24 && m.is_progressive()
         })
+        .max_by_key(|m| (m.refresh, m.pixels(), m.width, m.height, m.bits))
+}
+
+/// A higher refresh rate must not alter resolution, pixel format or scan flags.
+/// Do not infer the current mode when Windows could not report it.
+#[cfg(any(windows, test))]
+fn best_at_current_settings(
+    current: Option<DisplayMode>,
+    modes: &[DisplayMode],
+) -> Option<DisplayMode> {
+    let current = current?;
+    if current.refresh <= 1 {
+        return None;
+    }
+    let compatible: Vec<_> = modes
+        .iter()
+        .copied()
+        .filter(|m| {
+            (m.width, m.height, m.bits, m.flags)
+                == (current.width, current.height, current.bits, current.flags)
+                && m.refresh >= current.refresh
+        })
+        .collect();
+    select_best_display_mode(&compatible)
+}
+
+#[cfg(any(windows, test))]
+fn verify_display_mode(target: DisplayMode, readback: Option<DisplayMode>) -> Result<()> {
+    match readback {
+        Some(actual) if actual == target => Ok(()),
+        Some(actual) => bail!(
+            "Режим не подтверждён. Запрошено {}×{}, {} бит, {} Гц, флаги {}. Прочитано {}×{}, {} бит, {} Гц, флаги {}.",
+            target.width, target.height, target.bits, target.refresh, target.flags,
+            actual.width, actual.height, actual.bits, actual.refresh, actual.flags
+        ),
+        None => bail!("Не удалось прочитать режим после изменения частоты."),
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -74,7 +103,9 @@ pub fn resolve_kit_app(root: &Path, relative: &str) -> Result<PathBuf> {
 
 #[cfg(windows)]
 mod display_native {
-    use super::{format_disp_change_code, select_best_display_mode, DisplayMode};
+    use super::{
+        best_at_current_settings, format_disp_change_code, verify_display_mode, DisplayMode,
+    };
     use anyhow::{bail, Result};
     use std::collections::HashSet;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -150,7 +181,6 @@ mod display_native {
 
     fn attached_displays() -> Vec<(String, String)> {
         let mut attached = Vec::new();
-        let mut fallback = Vec::new();
         let mut seen = HashSet::new();
 
         for idx in 0..32u32 {
@@ -170,23 +200,9 @@ mod display_native {
             let desc = from_wide_z(&dev.DeviceString).trim().to_string();
             if (dev.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 {
                 attached.push((name, desc));
-            } else if read_current_mode(&to_wide_null(&name)).is_some() {
-                fallback.push((name, desc));
             }
         }
-
-        if !attached.is_empty() {
-            return attached;
-        }
-        if !fallback.is_empty() {
-            return fallback;
-        }
-        (1..=32)
-            .filter_map(|i| {
-                let name = format!(r"\\.\DISPLAY{i}");
-                read_current_mode(&to_wide_null(&name)).map(|_| (name, "Display".to_string()))
-            })
-            .collect()
+        attached
     }
 
     pub fn apply_all() -> Result<Vec<String>> {
@@ -196,90 +212,83 @@ mod display_native {
         }
 
         let mut lines = Vec::new();
+        let mut failed = false;
         for (name, desc) in displays {
             let wide = to_wide_null(&name);
-            let current = read_current_mode(&wide);
-            let candidates = enumerate_modes(&wide);
-            let Some(best) = select_best_display_mode(&candidates) else {
-                lines.push(format!("{name} ({desc}): нет подходящих режимов"));
-                continue;
+            let result = set_maximum(&wide);
+            let message = match result {
+                Ok(summary) => summary,
+                Err(err) => {
+                    failed = true;
+                    format!("{err:#}")
+                }
             };
-
-            if current.is_some_and(|c| {
-                c.width == best.width && c.height == best.height && c.refresh == best.refresh
-            }) {
-                lines.push(format!(
-                    "{name} ({desc}): уже активен максимум {}x{} @ {} Hz",
-                    best.width, best.height, best.refresh
-                ));
-                continue;
-            }
-
-            let test_mode = build_target_devmode(best);
-            let test_rc = unsafe {
-                ChangeDisplaySettingsExW(
-                    wide.as_ptr(),
-                    &test_mode,
-                    std::ptr::null_mut(),
-                    CDS_TEST,
-                    std::ptr::null_mut(),
-                )
-            };
-            if test_rc != DISP_CHANGE_SUCCESSFUL {
-                lines.push(format!(
-                    "{name} ({desc}): отклонён драйвером на CDS_TEST ({}: {test_rc})",
-                    format_disp_change_code(test_rc)
-                ));
-                continue;
-            }
-
-            let apply_mode = build_target_devmode(best);
-            let apply_rc = unsafe {
-                ChangeDisplaySettingsExW(
-                    wide.as_ptr(),
-                    &apply_mode,
-                    std::ptr::null_mut(),
-                    CDS_UPDATEREGISTRY,
-                    std::ptr::null_mut(),
-                )
-            };
-            if apply_rc != DISP_CHANGE_SUCCESSFUL && apply_rc != DISP_CHANGE_RESTART {
-                lines.push(format!(
-                    "{name} ({desc}): ошибка применения ({}: {apply_rc})",
-                    format_disp_change_code(apply_rc)
-                ));
-                continue;
-            }
-
-            unsafe {
-                ChangeDisplaySettingsExW(
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                );
-            }
-
-            let verified = read_current_mode(&wide);
-            let suffix = if apply_rc == DISP_CHANGE_RESTART {
-                " (требуется перезагрузка)"
-            } else {
-                ""
-            };
-            if let Some(after) = verified {
-                lines.push(format!(
-                    "{name} ({desc}): установлено {}x{} @ {} Hz{suffix}",
-                    after.width, after.height, after.refresh
-                ));
-            } else {
-                lines.push(format!(
-                    "{name} ({desc}): запрошено {}x{} @ {} Hz{suffix}",
-                    best.width, best.height, best.refresh
-                ));
-            }
+            lines.push(format!("{name} ({desc}): {message}"));
+        }
+        if failed {
+            bail!("Не все мониторы подтверждены.\n{}", lines.join("\n"));
         }
         Ok(lines)
+    }
+
+    fn set_maximum(wide: &[u16]) -> Result<String> {
+        let Some(current) = read_current_mode(wide) else {
+            bail!("Текущий режим неизвестен. Изменения пропущены.");
+        };
+        let candidates = enumerate_modes(wide);
+        let Some(best) = best_at_current_settings(Some(current), &candidates) else {
+            bail!("Нет совместимых режимов для текущего разрешения и глубины цвета.");
+        };
+        if current == best {
+            return Ok(format!(
+                "Уже активен максимум {}×{} при {} Гц",
+                best.width, best.height, best.refresh
+            ));
+        }
+        let mode = build_target_devmode(best);
+        let test_rc = unsafe {
+            ChangeDisplaySettingsExW(
+                wide.as_ptr(),
+                &mode,
+                std::ptr::null_mut(),
+                CDS_TEST,
+                std::ptr::null_mut(),
+            )
+        };
+        if test_rc != DISP_CHANGE_SUCCESSFUL {
+            bail!(
+                "Драйвер отклонил режим на CDS_TEST ({}: {test_rc})",
+                format_disp_change_code(test_rc)
+            );
+        }
+        if read_current_mode(wide) != Some(current) {
+            bail!("Исходный режим экрана изменился. Обновите список мониторов.");
+        }
+        // CDS_UPDATEREGISTRY applies immediately. Do not issue a global reset:
+        // that would also reapply saved modes to unrelated monitors.
+        let rc = unsafe {
+            ChangeDisplaySettingsExW(
+                wide.as_ptr(),
+                &mode,
+                std::ptr::null_mut(),
+                CDS_UPDATEREGISTRY,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc == DISP_CHANGE_RESTART {
+            bail!(
+                "Запрошено {} Гц. Нужна перезагрузка и повторная проверка.",
+                best.refresh
+            );
+        }
+        if rc != DISP_CHANGE_SUCCESSFUL {
+            bail!("Ошибка применения ({}: {rc})", format_disp_change_code(rc));
+        }
+        verify_display_mode(best, read_current_mode(wide))?;
+        Ok(format!(
+            "Подтверждено {}×{} при {} Гц",
+            best.width, best.height, best.refresh
+        ))
     }
 
     pub fn list_displays() -> Vec<super::DisplaySnapshot> {
@@ -289,7 +298,7 @@ mod display_native {
             let wide = to_wide_null(&name);
             let current = read_current_mode(&wide);
             let candidates = enumerate_modes(&wide);
-            let best = select_best_display_mode(&candidates);
+            let best = best_at_current_settings(current, &candidates);
             out.push(super::DisplaySnapshot {
                 device_name: name,
                 description: desc,
@@ -356,6 +365,38 @@ pub fn launch_tool_by_id(
                 "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
                 log,
             )
+        }
+        "display_settings" | "sound_settings" | "personalization" | "datetime" | "updates" => {
+            let page = match tool_id {
+                "sound_settings" => "ms-settings:sound",
+                "personalization" => "ms-settings:personalization",
+                "datetime" => "ms-settings:dateandtime",
+                "updates" => "ms-settings:windowsupdate",
+                _ => "ms-settings:display",
+            };
+            let explorer = host::system_program("cmd.exe")?;
+            // Only compile-time Settings URIs can be passed here.
+            let mut command = Command::new(explorer);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            if !command
+                .args(["/d", "/c", "start", "", page])
+                .status()?
+                .success()
+            {
+                bail!("Не удалось открыть параметры Windows");
+            }
+            Ok(format!("Windows · {page}"))
+        }
+        "nvidia_panel" => {
+            let app = host::system_program("control.exe")?;
+            Command::new(app)
+                .args(["/name", "NVIDIA.Display"])
+                .spawn()?;
+            Ok("Запрошена панель управления NVIDIA. Для DCH может потребоваться приложение из Microsoft Store.".into())
         }
         "power_cpl" => {
             let control = host::system_program("control.exe")?;
@@ -427,7 +468,14 @@ pub fn apply_highest_refresh_rate(log: &mut Journal) -> Result<String> {
     host::require_windows()?;
     #[cfg(windows)]
     {
-        let lines = display_native::apply_all()?;
+        let lines = display_native::apply_all().inspect_err(|err| {
+            let _ = log.event(
+                "error",
+                "display_refresh_unconfirmed",
+                &format!("{err:#}"),
+                json!({}),
+            );
+        })?;
         let summary = lines.join("\n");
         log.output(&summary)?;
         log.event(
@@ -646,7 +694,7 @@ pub fn run_apps_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Res
             summary: "Автоматическая установка максимальной частоты обновления (Гц) для активных мониторов.".into(),
             effect: "Вызывает Win32 GDI EnumDisplayDevicesW / EnumDisplaySettingsExW / ChangeDisplaySettingsExW (CDS_TEST + CDS_UPDATEREGISTRY).".into(),
             r#where: "Нативный Win32 API (без PowerShell Add-Type)".into(),
-            recommendation: "Выбирает максимальную частоту обновления при наибольшем прогрессивном разрешении.".into(),
+            recommendation: "Сохраняет текущее разрешение и глубину цвета. Проверяет результат на каждом активном экране.".into(),
             ..Default::default()
         };
 
@@ -716,7 +764,21 @@ pub fn run_apps_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Res
                 log,
             )
             .map(Some),
-            9 => apply_highest_refresh_rate(log).map(Some),
+            9 => {
+                let options = [
+                    Entry::action(0, "Отмена", "cancel"),
+                    Entry::action(1, "Повысить частоту на всех активных экранах", "apply"),
+                ];
+                if ui.choose(
+                    "Максимальная частота при текущем разрешении",
+                    &options,
+                    "Экран может кратко погаснуть.",
+                )? != Some(1)
+                {
+                    continue;
+                }
+                apply_highest_refresh_rate(log).map(Some)
+            }
             _ => return Ok(()),
         };
 
@@ -831,6 +893,93 @@ mod tests {
         assert_eq!(best.height, 1440);
         assert_eq!(best.refresh, 240);
         assert_eq!(best.flags, 0);
+    }
+
+    #[test]
+    fn refresh_requires_a_matching_active_mode_and_never_downgrades() {
+        let current = DisplayMode {
+            width: 2560,
+            height: 1440,
+            refresh: 144,
+            bits: 32,
+            flags: 0,
+        };
+        let higher = DisplayMode {
+            refresh: 240,
+            ..current
+        };
+        let rejected = [
+            DisplayMode {
+                width: 1920,
+                height: 1080,
+                refresh: 360,
+                ..current
+            },
+            DisplayMode {
+                bits: 24,
+                refresh: 360,
+                ..current
+            },
+            DisplayMode {
+                flags: 2,
+                refresh: 360,
+                ..current
+            },
+            DisplayMode {
+                refresh: 120,
+                ..current
+            },
+            DisplayMode {
+                refresh: 1,
+                ..current
+            },
+        ];
+        assert_eq!(best_at_current_settings(Some(current), &rejected), None);
+        let mut modes = rejected.to_vec();
+        modes.extend([current, higher]);
+        assert_eq!(
+            best_at_current_settings(Some(current), &modes),
+            Some(higher)
+        );
+        assert_eq!(best_at_current_settings(Some(higher), &modes), Some(higher));
+        assert_eq!(best_at_current_settings(None, &modes), None);
+        assert_eq!(
+            best_at_current_settings(
+                Some(DisplayMode {
+                    refresh: 1,
+                    ..current
+                }),
+                &modes
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn refresh_verification_requires_exact_readback() {
+        let target = DisplayMode {
+            width: 1920,
+            height: 1080,
+            refresh: 240,
+            bits: 32,
+            flags: 0,
+        };
+        assert!(verify_display_mode(target, Some(target)).is_ok());
+        for actual in [
+            None,
+            Some(DisplayMode {
+                refresh: 60,
+                ..target
+            }),
+            Some(DisplayMode { bits: 24, ..target }),
+            Some(DisplayMode { flags: 2, ..target }),
+            Some(DisplayMode {
+                width: 1280,
+                ..target
+            }),
+        ] {
+            assert!(verify_display_mode(target, actual).is_err());
+        }
     }
 
     #[test]

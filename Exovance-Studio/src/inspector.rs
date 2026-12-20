@@ -184,6 +184,7 @@ impl ServiceStateRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkAdapterAudit {
+    pub moderation: Option<bool>,
     pub adapter: NetworkAdapter,
     pub original_llc_rows: Vec<RegEntryAudit>,
     pub powersaving_rows: Vec<RegEntryAudit>,
@@ -217,6 +218,10 @@ pub struct BackupSummaryItem {
 
 #[derive(Debug, Clone)]
 pub struct FullPcSnapshot {
+    pub nvidia: crate::nvidia::NvidiaAudit,
+    pub mpo: Vec<RegEntryAudit>,
+    pub health: crate::health::Health,
+    pub equipment: crate::equipment::Equipment,
     pub collected_at: String,
     pub cpu: CpuInfo,
     pub firmware: FirmwareInfo,
@@ -964,6 +969,7 @@ pub fn collect_snapshot_with_store(
             let rsc_uso_on_summary = registry::summarize_audit(&rsc_rows);
 
             NetworkAdapterAudit {
+                moderation: network::moderation_state_with_store(store, &adapter),
                 adapter,
                 original_llc_rows,
                 powersaving_rows,
@@ -980,6 +986,24 @@ pub fn collect_snapshot_with_store(
     let backups = collect_backups(data_root);
 
     FullPcSnapshot {
+        nvidia: if include_live_hardware
+            && targets.iter().any(|g| g.vendor == gpu::GpuVendor::Nvidia)
+        {
+            crate::nvidia::scan()
+        } else {
+            Default::default()
+        },
+        mpo: registry::inspect_ops(store, &tweaks::mpo_disable_ops()),
+        health: if include_live_hardware {
+            crate::health::scan()
+        } else {
+            Default::default()
+        },
+        equipment: if include_live_hardware {
+            crate::equipment::scan()
+        } else {
+            Default::default()
+        },
         collected_at: chrono::Local::now().format("%H:%M:%S").to_string(),
         cpu,
         firmware,

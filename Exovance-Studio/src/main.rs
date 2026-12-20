@@ -3,9 +3,11 @@
 mod backend;
 mod bundle;
 mod diagnostics;
+mod equipment;
 mod gpu;
 #[cfg(windows)]
 mod gui;
+mod health;
 mod host;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod inspector;
@@ -15,6 +17,7 @@ mod launchers;
 mod llc_parity;
 mod model;
 mod network;
+mod nvidia;
 mod power;
 mod power_manager;
 #[cfg_attr(not(windows), allow(dead_code))]
