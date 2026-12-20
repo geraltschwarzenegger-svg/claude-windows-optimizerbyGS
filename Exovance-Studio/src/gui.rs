@@ -35,12 +35,14 @@ use std::{
     thread,
 };
 use uuid::Uuid;
+#[path = "studio_pages.rs"]
+mod studio_pages;
 
 // Midnight Violet Flagship Palette (Strictly ZERO green)
-const BG_CANVAS: Color32 = Color32::from_rgb(11, 10, 18);
-const BG_SIDEBAR: Color32 = Color32::from_rgb(16, 15, 26);
-const BG_CARD: Color32 = Color32::from_rgb(23, 22, 36);
-const BG_CARD_ALT: Color32 = Color32::from_rgb(27, 27, 48); // #1B1B30
+const BG_CANVAS: Color32 = Color32::from_rgb(10, 11, 16);
+const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 14, 20);
+const BG_CARD: Color32 = Color32::from_rgb(23, 24, 32);
+const BG_CARD_ALT: Color32 = Color32::from_rgb(38, 38, 48); // #1B1B30
 const BG_INPUT: Color32 = Color32::from_rgb(13, 13, 25); // #0D0D19
 const BORDER: Color32 = Color32::from_rgb(43, 41, 63); // #2A2A46
 const ACCENT_VIOLET: Color32 = Color32::from_rgb(118, 77, 219);
@@ -56,6 +58,9 @@ const TEXT_MUTED: Color32 = Color32::from_rgb(170, 171, 197);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
+    Hardware,
+    Games,
+    Look,
     Dashboard,
     GpuStudio,
     WindowsKernel,
@@ -193,6 +198,8 @@ enum PowerProfileChoice {
     ExovanceV2,
     Arsenza,
     LlcBalanced,
+    FileBalanced,
+    FileUltimate,
 }
 
 enum WorkerEvent {
@@ -521,6 +528,10 @@ impl ExovanceGuiApp {
         if let WorkerCommand::ApplyOps { ops, .. } = cmd {
             for op in ops {
                 match (op.name.as_str(), &op.action) {
+                    ("OverlayTestMode",_) => return self.t(
+                        "Изменятся два параметра DWM и видеодрайвера. Возможен рост задержки. Перезагрузите ПК для проверки. Для отмены используйте резервную копию.",
+                        "Changes two DWM and graphics settings. Latency may increase. Restart to verify. Restore your backup to undo.",
+                    ),
                     ("EnableLUA",registry::RegAction::Set{value: RegValue::Dword(0),..}) => return self.t(
                         "Отключение UAC ослабляет защиту Windows. Рекомендуется оставить UAC включённым.",
                         "Disabling UAC weakens Windows security. Keep UAC enabled.",
@@ -545,6 +556,8 @@ impl ExovanceGuiApp {
             WorkerCommand::ApplyGpu { ops,.. } if ops.iter().any(|op| matches!(op.action,registry::RegAction::DeleteValue)) => self.t(
                 "Параметры будут удалены, включая ранее заданные драйвером. Для возврата прежних значений используйте копию.",
                 "This removes settings including existing driver values. Restore a backup to recover previous values."),
+            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileBalanced | PowerProfileChoice::FileUltimate)=>self.t("Studio экспортирует активную схему и включит выбранную. Если она уже установлена через Studio, её параметры сохранятся. Ultimate может повысить нагрев и расход батареи.","Studio exports the current plan and activates the selection. Existing Studio imports are reused. Ultimate may increase heat and battery drain."),
+            WorkerCommand::ApplyNetwork{mode:NetworkMode::ModerationOff|NetworkMode::ModerationOn,..}=>self.t("Изменится модерация прерываний одного адаптера. Возможен рост нагрузки на ЦП. После перезагрузки нажмите F5.","Changes interrupt moderation on one adapter. CPU usage may increase. Press F5 after restarting."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::Revert,..}=>self.t("Удаляются все параметры из сетевого набора, включая общие настройки NDIS. Для возврата прежних значений используйте копию.","Deletes the full adapter preset and shared NDIS settings. Use a backup to restore previous values."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::PowersavingOff,..}=>self.t("Может прерваться подключение. Пробуждение через сеть будет отключено.","Connectivity may be interrupted. Wake-on-LAN will be disabled."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::OriginalLlc,..}=>self.t("Может прерваться подключение. Параметры NDIS влияют на всю систему.","Connectivity may be interrupted. NDIS settings affect the whole system."),
@@ -601,8 +614,11 @@ impl ExovanceGuiApp {
                 Some(format!("IDLEDISABLE = {value}  ·  AC / DC"))
             }
             WorkerCommand::ApplyMaxRefreshRate => Some(
-                self.t("Изменить режимы мониторов", "Change display modes")
-                    .into(),
+                self.t(
+                    "Максимальная частота на всех активных экранах без смены разрешения",
+                    "Highest refresh on all active displays at current resolution",
+                )
+                .into(),
             ),
             WorkerCommand::ActivatePowerProfile(choice) => Some(format!(
                 "{} · {}",
@@ -610,7 +626,9 @@ impl ExovanceGuiApp {
                 match choice {
                     PowerProfileChoice::ExovanceV2 => "Exovance v2",
                     PowerProfileChoice::Arsenza => "Exovance v2.3 (Arsenza)",
-                    PowerProfileChoice::LlcBalanced => "Balanced (LLC)",
+                    PowerProfileChoice::FileBalanced => "LLC Balanced (.pow)",
+                    PowerProfileChoice::FileUltimate => "LLC Ultimate (.pow)",
+                    PowerProfileChoice::LlcBalanced => "Balanced (LLC CMD)",
                 }
             )),
             WorkerCommand::DeletePowerScheme(id) => {
@@ -1026,6 +1044,15 @@ fn worker_loop(
                         continue;
                     }
                     let ops = network::build_network_ops(&selected, mode);
+                    if ops.is_empty()
+                        || !network::moderation_change_is_valid(&store, &selected, mode)
+                    {
+                        worker_toast(&evt_tx,&ctx,LogLevel::Warn,"Драйвер не подтвердил параметр или значение уже изменено. Проверьте снимок.");
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        let _ = evt_tx.send(WorkerEvent::Busy(false));
+                        ctx.request_repaint();
+                        continue;
+                    }
                     let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
                     match registry::apply_with_backup(&mut store, mode.title(), &ops, backup_dir) {
                         Ok(report) => {
@@ -1089,6 +1116,23 @@ fn worker_loop(
                                 power::ARSENZA.name
                             ))
                         })(),
+                        PowerProfileChoice::FileBalanced | PowerProfileChoice::FileUltimate => {
+                            (|| {
+                                let profile = if matches!(choice, PowerProfileChoice::FileBalanced)
+                                {
+                                    power::IMPORT_BALANCED
+                                } else {
+                                    power::IMPORT_ULTIMATE
+                                };
+                                let root = bundle.prepare(&log.directory)?.to_path_buf();
+                                let src = power::source_file(&root, profile.filename)?;
+                                power::activate(&mut runner, &src, profile, log)?;
+                                Ok(format!(
+                                    "Windows подтвердила активную схему {}",
+                                    profile.name
+                                ))
+                            })()
+                        }
                         PowerProfileChoice::LlcBalanced => (|| {
                             power::activate_llc_balanced(&mut runner, log)?;
                             Ok("Схема Balanced (LLC) активирована.".into())
@@ -1583,7 +1627,8 @@ fn worker_loop(
                         send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                     }
                     Err(err) => {
-                        let msg = format!("Ошибка герцовки: {err:#}");
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                        let msg = format!("Ошибка частоты экрана: {err:#}");
                         worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
                         worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
                     }
@@ -1964,7 +2009,7 @@ impl eframe::App for ExovanceGuiApp {
             .frame(
                 Frame::new()
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(20, 12))
+                    .inner_margin(Margin::symmetric(16, 7))
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
@@ -1994,7 +2039,7 @@ impl eframe::App for ExovanceGuiApp {
             .frame(
                 Frame::new()
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(14, 16))
+                    .inner_margin(Margin::symmetric(10, 11))
                     .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
@@ -2005,8 +2050,9 @@ impl eframe::App for ExovanceGuiApp {
 
         // Main Content Canvas
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(20)))
+            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(17)))
             .show(ctx, |ui| {
+                ambience(ui, ui.max_rect(), false);
                 ScrollArea::vertical()
                     .id_salt(("main_scroll", self.tab as usize))
                     .auto_shrink([false, false])
@@ -2032,6 +2078,9 @@ impl eframe::App for ExovanceGuiApp {
                         }
 
                         match self.tab {
+                            NavTab::Hardware => self.hardware(ui),
+                            NavTab::Games => self.games(ui),
+                            NavTab::Look => self.look(ui),
                             NavTab::Dashboard => self.render_dashboard(ui),
                             NavTab::GpuStudio => self.render_gpu_studio(ui),
                             NavTab::WindowsKernel => self.render_windows_kernel(ui),
@@ -2126,14 +2175,24 @@ impl ExovanceGuiApp {
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 5.;
+        ambience(ui, ui.max_rect(), true);
         for (i, (tab, ru, en, color)) in [
-            (NavTab::Dashboard, "Обзор", "Overview", ACCENT_LAVENDER),
+            (NavTab::Dashboard, "Главная", "Home", ACCENT_LAVENDER),
+            (NavTab::Hardware, "Железо", "Hardware", TEXT_PRIMARY),
+            (NavTab::Games, "Игры", "Games", TEXT_PRIMARY),
+            (NavTab::WindowsKernel, "Windows", "Windows", TEXT_PRIMARY),
+            (
+                NavTab::ToolsAndCmd,
+                "Обслуживание",
+                "Maintenance",
+                TEXT_PRIMARY,
+            ),
+            (NavTab::Look, "Вид и время", "Look & time", TEXT_PRIMARY),
             (NavTab::GpuStudio, "Видеокарта", "Graphics", ACCENT_GPU),
-            (NavTab::WindowsKernel, "Windows", "Windows", ACCENT_LAVENDER),
             (NavTab::Power, "Питание", "Power", ACCENT_AMBER),
             (NavTab::Network, "Сеть", "Network", ACCENT_CYAN),
             (NavTab::Services, "Службы", "Services", ACCENT_PINK),
-            (NavTab::ToolsAndCmd, "Инструменты", "Tools", ACCENT_LAVENDER),
             (NavTab::Recovery, "Восстановление", "Recovery", ACCENT_GPU),
         ]
         .into_iter()
@@ -2148,14 +2207,14 @@ impl ExovanceGuiApp {
                 let text = if i == 0 {
                     self.t("СИСТЕМА", "SYSTEM")
                 } else {
-                    self.t("ОБСЛУЖИВАНИЕ", "MAINTENANCE")
+                    self.t("ПОДРОБНО", "ADVANCED")
                 };
                 ui.label(RichText::new(text).size(11.5).color(TEXT_SECONDARY));
             }
             let active = self.tab == tab;
             let label = self.t(ru, en);
             let (rect, response) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 35.0), Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
             });
@@ -2167,7 +2226,7 @@ impl ExovanceGuiApp {
                     rect,
                     8.0,
                     if fade > 0. {
-                        Color32::from_rgb(55, 40, 94).gamma_multiply(fade)
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (25. * fade) as u8)
                     } else {
                         BG_CARD_ALT
                     },
@@ -3209,8 +3268,8 @@ impl ExovanceGuiApp {
             card_frame().show(ui, |ui| {
                 ui.label(
                     RichText::new(self.t(
-                        "Активный адаптер NVIDIA или AMD с проверенным ключом Control\\Class\\{4d36e968-...}\\NNNN не найден.",
-                        "No active NVIDIA or AMD adapter with verified Display Class registry key found.",
+                        "Нет подтверждённой ветки NVIDIA или AMD для редактирования. Сведения о графике доступны в разделе «Железо».",
+                        "No verified NVIDIA or AMD registry target for editing. See Hardware for detected graphics.",
                     ))
                     .color(ACCENT_AMBER),
                 );
@@ -4265,7 +4324,7 @@ impl ExovanceGuiApp {
                 if ui
                     .add_enabled(
                         !self.busy && !self.demo,
-                        egui::Button::new("Balanced (LLC)"),
+                        egui::Button::new("Balanced · CMD"),
                     )
                     .clicked()
                 {
@@ -4284,6 +4343,24 @@ impl ExovanceGuiApp {
                 }
             });
 
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(self.t("Схемы из файлов", "Power plan files"))
+                        .color(TEXT_SECONDARY),
+                );
+                for (title, choice) in [
+                    ("LLC Balanced", PowerProfileChoice::FileBalanced),
+                    ("LLC Ultimate", PowerProfileChoice::FileUltimate),
+                ] {
+                    if ui
+                        .add_enabled(!self.busy && !self.demo, egui::Button::new(title))
+                        .clicked()
+                    {
+                        self.send(WorkerCommand::ActivatePowerProfile(choice));
+                    }
+                }
+            });
             if !snap.power.schemes.is_empty() {
                 ui.add_space(10.0);
                 ui.label(
@@ -5225,7 +5302,7 @@ impl ExovanceGuiApp {
                             ),
                             &nic.powersaving_rows,nic.powersaving_summary,
                         ),
-                        NetworkMode::Revert=>return,
+                        NetworkMode::ModerationOff | NetworkMode::ModerationOn | NetworkMode::Revert=>return,
                     };
             ui.add_space(6.);
             ui.label(RichText::new(desc).size(13.5).color(TEXT_SECONDARY));
@@ -5944,6 +6021,9 @@ fn draw_hw_icon(ui: &mut egui::Ui, icon: HwIcon, size: f32, color: Color32) {
 
 fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, size: f32, color: Color32) {
     match tab {
+        NavTab::Hardware | NavTab::Games | NavTab::Look => {
+            studio_pages::nav_symbol(ui, tab, size, color)
+        }
         NavTab::GpuStudio => draw_hw_icon(ui, HwIcon::Gpu, size, color),
         NavTab::Power => draw_hw_icon(ui, HwIcon::Power, size, color),
         NavTab::Network => draw_hw_icon(ui, HwIcon::Network, size, color),
@@ -6262,89 +6342,166 @@ fn card_alt_frame() -> Frame {
 }
 
 // Resolution-independent decoration. Mesh only, no texture loading or idle repaint.
-fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, tint: Color32) {
+fn ambience(ui: &egui::Ui, rect: egui::Rect, side: bool) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let mut shapes = vec![egui::Shape::rect_filled(
-        rect,
-        16.,
-        Color32::from_rgb(30, 24, 52),
-    )];
     let mut mesh = egui::Mesh::default();
     let w = rect.width();
     let h = rect.height();
-    let point = |u: f32, v: f32| egui::pos2(rect.left() + w * u, rect.top() + h * v);
-    let col = |a: u8| Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), a);
-    for layer in 0..3 {
-        for j in 0..=48 {
-            let v = j as f32 / 48.;
-            let bend = 0.075 * ((v * 1.35 + 0.12) * std::f32::consts::PI).cos();
-            let x = 0.72 + layer as f32 * 0.095 + bend + v * (0.1 - layer as f32 * 0.052);
-            let base = (layer * 49 + j) * 7;
-            for (i, (dx, a)) in [
-                (-0.25, 0),
-                (-0.075, 20),
-                (-0.018, 75),
-                (0., 185),
-                (0.004, 54),
-                (0.028, 12),
-                (0.075, 0),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let narrow = ((850. - w) / 300.).clamp(0., 1.);
-                let u = (x + dx + 0.065 * narrow).min(1. - 16. / w);
-                let fade = ((u - 0.58 - narrow * 0.12) * 4.0).clamp(0., 1.)
-                    * ((1. - u - 16. / w) * 16.).clamp(0., 1.);
-                let color = match layer {
-                    0 => Color32::from_rgba_unmultiplied(121, 54, 252, (a as f32 * fade) as u8),
-                    1 => col((a as f32 * fade) as u8),
-                    _ => Color32::from_rgba_unmultiplied(96, 150, 255, (a as f32 * fade) as u8),
-                };
-                mesh.colored_vertex(point(u, v), color);
-                if j > 0 && i > 0 {
-                    let k = base + i as u32;
-                    mesh.add_triangle(k - 8, k - 7, k);
-                    mesh.add_triangle(k - 8, k, k - 1);
-                }
+    let center = if side { rect.left_top() } else { rect.center() };
+    let radius = if side { w * 1.65 } else { w * 0.68 };
+    let glow = if side {
+        Color32::from_rgba_unmultiplied(51, 60, 205, 70)
+    } else {
+        Color32::from_rgba_unmultiplied(53, 38, 148, 45)
+    };
+    mesh.colored_vertex(center, glow);
+    for j in 0..=48 {
+        let a = std::f32::consts::TAU * j as f32 / 48.;
+        mesh.colored_vertex(
+            center + egui::vec2(a.cos() * radius, a.sin() * radius.min(h)),
+            Color32::TRANSPARENT,
+        );
+        if j > 0 {
+            mesh.add_triangle(0, j, j + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+// Each strip follows the same analytic curve. The rim is evaluated in logical
+// pixels and aligned once to the monitor scale, including fractional DPI.
+fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, tint: Color32) {
+    use egui::emath::GuiRounding;
+    let rect = rect.round_to_pixels(ui.painter().pixels_per_point());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let rgb = Color32::from_rgb;
+    let stops = [
+        (-1., rgb(7, 9, 20)),
+        (-0.75, rgb(6, 7, 17)),
+        (-0.65, rgb(4, 17, 28)),
+        (-0.59, rgb(27, 27, 34)),
+        (-0.36, rgb(42, 40, 47)),
+        (-0.29, rgb(70, 66, 79)),
+        (-0.26, rgb(120, 117, 131)),
+        (-0.259, rgb(5, 5, 11)),
+        (-0.19, rgb(3, 3, 14)),
+        (-0.10, rgb(10, 8, 66)),
+        (-0.058, rgb(38, 20, 161)),
+        (-0.032, tint),
+        (-0.012, rgb(101, 199, 255)),
+        (0., rgb(254, 248, 255)),
+        (0.008, rgb(255, 213, 158)),
+        (0.017, rgb(255, 102, 45)),
+        (0.023, rgb(152, 29, 53)),
+        (0.025, rgb(14, 12, 19)),
+        (0.19, rgb(20, 20, 24)),
+        (0.43, rgb(42, 41, 46)),
+    ];
+    let n = stops.len() as u32;
+    let radius = 20.;
+    let h = rect.height();
+    let w = rect.width();
+    for j in 0..=88 {
+        let v = j as f32 / 88.;
+        let y = h * v;
+        let edge = (radius - y.min(h - y)).max(0.);
+        let inset = radius - (radius * radius - edge * edge).max(0.).sqrt();
+        let crest =
+            0.82 + 0.082 * (v * std::f32::consts::PI - 1.6).sin() + 0.035 * (v * 5.2 + 0.5).cos();
+        for (i, (dx, color)) in stops.iter().enumerate() {
+            let t = if *dx <= -0.259 {
+                *dx + 0.11 * (0.5 - v) + 0.76 - crest
+            } else {
+                *dx
+            };
+            let x = (w * (crest + t)).clamp(inset, w - inset);
+            let shade = if *dx < -0.25 {
+                (0.45 + 0.45 * v) * (w / 850.).clamp(0.45, 1.)
+            } else {
+                1.
+            };
+            mesh.colored_vertex(rect.min + egui::vec2(x, y), color.gamma_multiply(shade));
+            if j > 0 && i > 0 {
+                let k = j * n + i as u32;
+                mesh.add_triangle(k - n - 1, k - 1, k);
+                mesh.add_triangle(k - n - 1, k, k - n);
             }
         }
     }
-    shapes.push(egui::Shape::mesh(mesh));
-    ui.painter().set(slot, egui::Shape::Vec(shapes));
+    ui.painter().set(
+        slot,
+        egui::Shape::Vec(vec![
+            egui::Shape::rect_filled(rect, radius, Color32::from_rgb(7, 7, 15)),
+            egui::Shape::mesh(mesh),
+            egui::Shape::rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 34)),
+                egui::StrokeKind::Inside,
+            ),
+        ]),
+    );
 }
 
 fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
-    let tint = match tab {
-        NavTab::GpuStudio => ACCENT_GPU,
-        NavTab::Power => ACCENT_AMBER,
-        NavTab::Network => ACCENT_CYAN,
-        NavTab::Services => ACCENT_PINK,
-        _ => ACCENT_LAVENDER,
-    };
+    let full = matches!(tab, NavTab::Hardware | NavTab::Games | NavTab::Look);
     let slot = ui.painter().add(egui::Shape::Noop);
+    let width = ui.available_width();
+    let large = full && width > 620.;
+    let radius = if large {
+        60.
+    } else if full {
+        42.
+    } else {
+        27.
+    };
     let banner = Frame::new()
-        .inner_margin(Margin::symmetric(18, 16))
+        .inner_margin(Margin::symmetric(
+            if large { 26 } else { 16 },
+            if large { 25 } else { 16 },
+        ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                draw_nav_icon(ui, tab, 32., tint);
-                ui.add_space(4.);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(2. * radius), Sense::hover());
+                ui.painter().circle(
+                    r.center(),
+                    radius,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                    Stroke::new(1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 54)),
+                );
+                let size = radius * 0.87;
+                let mut icon = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_center_size(r.center(), Vec2::splat(size)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                draw_nav_icon(&mut icon, tab, size, Color32::WHITE);
+                ui.add_space(if large { 16. } else { 5. });
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() * 0.61).max(295.));
+                    ui.set_width((width * 0.67 - radius * 2. - 48.).max(230.));
                     ui.spacing_mut().item_spacing.y = 4.;
-                    ui.label(RichText::new(title).size(23.).family(semibold()).strong());
+                    ui.label(
+                        RichText::new(title)
+                            .size(if large { 26. } else { 21. })
+                            .family(semibold())
+                            .color(Color32::WHITE),
+                    );
                     ui.label(
                         RichText::new(subtitle)
                             .size(13.5)
-                            .color(Color32::from_rgb(209, 207, 230)),
+                            .color(Color32::from_rgb(207, 206, 222)),
                     );
                 });
             });
         });
-    draw_ribbon(ui, slot, banner.response.rect, tint);
+    draw_ribbon(ui, slot, banner.response.rect, ACCENT_VIOLET);
+    ui.add_space(6.);
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {

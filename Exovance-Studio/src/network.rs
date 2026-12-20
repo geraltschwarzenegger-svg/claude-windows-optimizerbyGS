@@ -45,6 +45,10 @@ impl DriverStack {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkMode {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ModerationOff,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ModerationOn,
     OriginalLlc,
     PowersavingOff,
     Revert,
@@ -53,6 +57,8 @@ pub enum NetworkMode {
 impl NetworkMode {
     pub fn title(self) -> &'static str {
         match self {
+            Self::ModerationOff => "Interrupt Moderation · Off",
+            Self::ModerationOn => "Interrupt Moderation · On",
             Self::OriginalLlc => "Network: LLC CMD v2",
             Self::PowersavingOff => "Network: Powersaving Off Only",
             Self::Revert => "Network: Delete adapter preset and global NDIS values",
@@ -441,6 +447,60 @@ pub fn discover_wired_adapters(store: &impl RegStore) -> Result<Vec<NetworkAdapt
     Ok(adapters)
 }
 
+const INTERRUPT_MODERATION: &str = "*InterruptModeration";
+
+/// A previous full preset can leave a synthetic value even on unsupported
+/// adapters. Only expose a switch if the installed INF advertises both
+/// options and its configured REG_SZ value is readable and unambiguous.
+/// This is configuration, not a measurement of hardware interrupt rates.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn moderation_state_with_store(
+    store: &impl RegStore,
+    adapter: &NetworkAdapter,
+) -> Option<bool> {
+    if adapter.is_usb_or_rndis || !is_four_digit_subkey(&adapter.subkey_index) {
+        return None;
+    }
+    let key = format!(r"{NET_CLASS_KEY}\{}", adapter.subkey_index);
+    if !key.eq_ignore_ascii_case(&adapter.class_subkey)
+        || !read_string(store, &key, "NetCfgInstanceId")?
+            .eq_ignore_ascii_case(&adapter.net_cfg_instance_id)
+    {
+        return None;
+    }
+    let info = format!(r"{key}\Ndi\Params\{INTERRUPT_MODERATION}");
+    if !read_string(store, &info, "type")?.eq_ignore_ascii_case("enum") {
+        return None;
+    }
+    let options = format!(r"{info}\enum");
+    read_string(store, &options, "0")?;
+    read_string(store, &options, "1")?;
+    match store
+        .read_value(Hive::Hklm, &key, INTERRUPT_MODERATION)
+        .ok()??
+    {
+        RegValue::String(value) if value == "0" => Some(false),
+        RegValue::String(value) if value == "1" => Some(true),
+        _ => None,
+    }
+}
+
+/// Recheck support and the value behind the toggle after confirmation. A
+/// stale card must not turn a no-op into a misleading successful change.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn moderation_change_is_valid(
+    store: &impl RegStore,
+    adapters: &[NetworkAdapter],
+    mode: NetworkMode,
+) -> bool {
+    let desired = match mode {
+        NetworkMode::ModerationOff => false,
+        NetworkMode::ModerationOn => true,
+        _ => return true,
+    };
+    matches!(adapters, [adapter] if moderation_state_with_store(store,adapter) == Some(!desired))
+}
+
 fn push_powersaving_ops(ops: &mut Vec<RegEntrySpec>, class_subkey: &str) {
     for &(name, val) in POWERSAVING_STRINGS {
         ops.push(RegEntrySpec::sz(Hive::Hklm, class_subkey, name, val, false));
@@ -476,6 +536,23 @@ pub fn build_network_ops(adapters: &[NetworkAdapter], mode: NetworkMode) -> Vec<
     }
 
     match mode {
+        NetworkMode::ModerationOff | NetworkMode::ModerationOn => {
+            if let [adapter] = adapters {
+                if !adapter.is_usb_or_rndis {
+                    ops.push(RegEntrySpec::sz(
+                        Hive::Hklm,
+                        &adapter.class_subkey,
+                        INTERRUPT_MODERATION,
+                        if mode == NetworkMode::ModerationOn {
+                            "1"
+                        } else {
+                            "0"
+                        },
+                        false,
+                    ));
+                }
+            }
+        }
         NetworkMode::OriginalLlc => {
             push_ndis_ops(&mut ops);
             for adapter in adapters {
@@ -562,6 +639,9 @@ fn apply_network_mode(
         bail!("Изменился список сетевых адаптеров. Проверьте устройства ещё раз.");
     }
     let ops = build_network_ops(&adapters, mode);
+    if ops.is_empty() || !moderation_change_is_valid(&store, &adapters, mode) {
+        bail!("Нельзя подтвердить поддержку параметра или его текущее значение. Обновите список.");
+    }
     let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
 
     let report = apply_with_backup(&mut store, mode.title(), &ops, Some(&log.directory))?;
@@ -656,6 +736,9 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
             _ => return Ok(()),
         };
         let warning = match mode {
+            NetworkMode::ModerationOff | NetworkMode::ModerationOn => {
+                "Может потребоваться перезапуск сетевого адаптера."
+            }
             NetworkMode::OriginalLlc => "Изменятся общие параметры NDIS. Возможен разрыв связи.",
             NetworkMode::PowersavingOff => "Будут отключены энергосбережение и Wake-on-LAN.",
             NetworkMode::Revert => {
@@ -728,6 +811,131 @@ mod tests {
             );
         }
         key
+    }
+
+    #[test]
+    fn realtek_moderation_requires_driver_support_and_rechecks_after_reload() {
+        let mut reg = MockRegistry::default();
+        reg.seed_key(Hive::Hklm, NET_CLASS_KEY);
+        let key = seed_adapter(
+            &mut reg,
+            "0002",
+            "Realtek PCIe GbE",
+            0x84,
+            Some(6),
+            Some(14),
+        );
+        let adapters = discover_wired_adapters(&reg).unwrap();
+        let adapter = &adapters[0];
+        let off = NetworkMode::ModerationOff;
+        let on = NetworkMode::ModerationOn;
+        reg.seed(
+            Hive::Hklm,
+            &key,
+            INTERRUPT_MODERATION,
+            RegValue::String("1".into()),
+        );
+        // Presence of a lone keyword is not proof of driver support.
+        assert!(!moderation_change_is_valid(&reg, &adapters, off));
+        let info = format!(r"{key}\Ndi\Params\{INTERRUPT_MODERATION}");
+        reg.seed(Hive::Hklm, &info, "type", RegValue::String("Enum".into()));
+        let options = format!(r"{info}\enum");
+        reg.seed(
+            Hive::Hklm,
+            &options,
+            "0",
+            RegValue::String("Disabled".into()),
+        );
+        assert_eq!(moderation_state_with_store(&reg, adapter), None);
+        reg.seed(
+            Hive::Hklm,
+            &options,
+            "1",
+            RegValue::String("Enabled".into()),
+        );
+        assert!(moderation_change_is_valid(&reg, &adapters, off));
+        assert!(!moderation_change_is_valid(&reg, &adapters, on));
+        let ops = build_network_ops(&adapters, off);
+        assert_eq!(
+            ops,
+            vec![RegEntrySpec::sz(
+                Hive::Hklm,
+                &key,
+                INTERRUPT_MODERATION,
+                "0",
+                false
+            )]
+        );
+        assert_eq!(
+            apply_with_backup(&mut reg, "N03", &ops, None)
+                .unwrap()
+                .verified,
+            1
+        );
+        assert_eq!(moderation_state_with_store(&reg, adapter), Some(false));
+        assert!(moderation_change_is_valid(&reg, &adapters, on));
+        // A simulated driver reset is visible on the next read. Never
+        // reapply automatically or report a stale cached toggle.
+        reg.seed(
+            Hive::Hklm,
+            &key,
+            INTERRUPT_MODERATION,
+            RegValue::String("1".into()),
+        );
+        assert_eq!(moderation_state_with_store(&reg, adapter), Some(true));
+        assert!(!moderation_change_is_valid(&reg, &adapters, on));
+        reg.seed(Hive::Hklm, &key, INTERRUPT_MODERATION, RegValue::Dword(1));
+        assert_eq!(moderation_state_with_store(&reg, adapter), None);
+        reg.seed(
+            Hive::Hklm,
+            &key,
+            INTERRUPT_MODERATION,
+            RegValue::String("1".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            &key,
+            "NetCfgInstanceId",
+            RegValue::String("another adapter".into()),
+        );
+        assert_eq!(moderation_state_with_store(&reg, adapter), None);
+        let mut usb = adapter.clone();
+        usb.is_usb_or_rndis = true;
+        assert!(build_network_ops(&[usb], on).is_empty());
+        assert!(build_network_ops(&[adapter.clone(), adapter.clone()], off).is_empty());
+    }
+
+    #[test]
+    fn power_saving_values_match_both_cmd_menus() {
+        use std::collections::BTreeMap;
+        fn table<'a>(cmd: &'a str, marker: &str) -> BTreeMap<&'a str, &'a str> {
+            cmd.split_once(marker)
+                .unwrap()
+                .1
+                .split_once('}')
+                .unwrap()
+                .0
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    let (key, value) = line.trim().split_once(" = ").unwrap();
+                    (key.trim_matches('\''), value.trim_matches('\''))
+                })
+                .collect()
+        }
+        for cmd in [
+            include_str!("../../Low-Latency-Corp-Menu_v2.cmd"),
+            include_str!("../../Low-Latency-Corp-Menu_SPI_24H2_VisualizationFix.cmd"),
+        ] {
+            let strings = table(cmd, "$stringValues = [ordered]@{");
+            assert_eq!(strings, POWERSAVING_STRINGS.iter().copied().collect());
+            let dwords = table(cmd, "$dwordValues = [ordered]@{");
+            assert_eq!(dwords.len(), POWERSAVING_DWORDS.len());
+            for &(key, wanted) in POWERSAVING_DWORDS {
+                let hex = dwords[key].strip_prefix("[uint32]0x").unwrap();
+                assert_eq!(u32::from_str_radix(hex, 16).unwrap(), wanted);
+            }
+        }
     }
 
     #[test]

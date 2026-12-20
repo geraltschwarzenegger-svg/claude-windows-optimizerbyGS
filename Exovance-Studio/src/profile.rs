@@ -497,7 +497,9 @@ fn reconcile(
         let (rows, mode_label) = match mode {
             NetworkMode::OriginalLlc => (&live.original_llc_rows, "Original LLC v2"),
             NetworkMode::PowersavingOff => (&live.powersaving_rows, "Powersaving Off"),
-            NetworkMode::Revert => continue,
+            NetworkMode::ModerationOff | NetworkMode::ModerationOn | NetworkMode::Revert => {
+                continue
+            }
         };
         let total = rows.len();
         let ops = network::build_network_ops(std::slice::from_ref(&live.adapter), mode);

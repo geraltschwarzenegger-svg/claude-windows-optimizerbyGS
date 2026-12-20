@@ -12,6 +12,9 @@ macro_rules! resources {
 }
 
 const FILES: &[(&str, &[u8])] = resources![
+    "POWER-PLAN/LLC_Balanced.pow",
+    "POWER-PLAN/LLC_Ultimate.pow",
+    "Resources/NVIDIA-PROFILE-INSPECTOR/LLC-OPTIMIZED-V5.nip",
     "POWER-PLAN/EXOVANCE.pow",
     "POWER-PLAN/arsenza.pow",
     "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",

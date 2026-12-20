@@ -152,6 +152,16 @@ fn module_audit(id: &str, rows: &[registry::RegEntryAudit]) -> Value {
 }
 
 fn add_audit(report: &mut Value, snap: &inspector::FullPcSnapshot) {
+    report["equipment"] = json!(snap.equipment);
+    report["health"] = json!(snap.health);
+    report["nvidia_base_profile"] = json!(snap.nvidia);
+    report["mpo_workaround"] = module_audit("mpo", &snap.mpo);
+    report["ethernet_moderation"] = json!(snap
+        .network_adapters
+        .iter()
+        .filter(|n| !n.adapter.is_usb_or_rndis)
+        .map(|n| json!({"adapter":n.adapter.driver_desc,"enabled":n.moderation}))
+        .collect::<Vec<_>>());
     let s = snap.registry_overview();
     let mut modules = snap
         .categories
@@ -193,6 +203,12 @@ pub fn collect_with_store(
     store: &impl RegStore,
 ) -> Value {
     let resources = [
+        ("LLC Balanced", &["POWER-PLAN/LLC_Balanced.pow"][..]),
+        ("LLC Ultimate", &["POWER-PLAN/LLC_Ultimate.pow"][..]),
+        (
+            "NVIDIA V5",
+            &["Resources/NVIDIA-PROFILE-INSPECTOR/LLC-OPTIMIZED-V5.nip"][..],
+        ),
         (
             "Exovance power plan",
             &[

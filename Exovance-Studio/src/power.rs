@@ -34,6 +34,21 @@ pub const ARSENZA: Profile = Profile {
     filename: "arsenza.pow",
 };
 
+// Studio-specific GUIDs keep existing installs from other tools intact.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const IMPORT_BALANCED: Profile = Profile {
+    id: uuid::uuid!("e300c26d-e9ac-4ded-a214-d93d92233479"),
+    name: "LLC Balanced",
+    description: "LLC Balanced · imported power plan",
+    filename: "LLC_Balanced.pow",
+};
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const IMPORT_ULTIMATE: Profile = Profile {
+    id: uuid::uuid!("b7a99bac-89ff-4cd7-9e97-d518a3ccdd43"),
+    name: "LLC Ultimate",
+    description: "LLC Ultimate · imported power plan",
+    filename: "LLC_Ultimate.pow",
+};
 const WINDOWS_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 const LLC_BALANCED_ID: Uuid = uuid::uuid!("115e11f1-1a07-4865-ad47-ab7972aa6750");
 const LLC_BALANCED_NAME: &str = "Balanced (LLC)";
@@ -508,6 +523,25 @@ pub fn run_power_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llc_files_use_separate_guids_and_preserve_installed_schemes() {
+        assert_ne!(IMPORT_BALANCED.id, IMPORT_ULTIMATE.id);
+        for profile in [IMPORT_BALANCED, IMPORT_ULTIMATE] {
+            assert_ne!(profile.id, LLC_BALANCED_ID);
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let src = source_file(dir, profile.filename).unwrap();
+            let bytes = std::fs::read(&src).unwrap();
+            assert!(bytes.starts_with(b"regf") && bytes.len() >= 8192);
+            let plan = activation_plan(false, &src, profile);
+            assert_eq!(plan[0][0], "/import");
+            assert_eq!(plan[0][2], profile.id.to_string());
+            assert_eq!(plan.last().unwrap()[0], "/setactive");
+            assert!(activation_plan(true, &src, profile)
+                .iter()
+                .all(|c| c[0] != "/import" && c[0] != "/delete"));
+        }
+    }
 
     #[test]
     fn localized_schemes_and_nested_parentheses_are_preserved() {

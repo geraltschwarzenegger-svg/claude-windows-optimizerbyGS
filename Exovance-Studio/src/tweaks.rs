@@ -103,6 +103,26 @@ pub fn uac_enable_ops() -> Vec<RegEntrySpec> {
     .collect()
 }
 
+/// Separate, opt-in display workaround (G05). Never part of automatic profiles.
+pub fn mpo_disable_ops() -> Vec<RegEntrySpec> {
+    vec![
+        RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\Dwm",
+            "OverlayTestMode",
+            5,
+            false,
+        ),
+        RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "DisableOverlays",
+            1,
+            false,
+        ),
+    ]
+}
+
 pub fn fso_disable_ops() -> Vec<RegEntrySpec> {
     [
         ("GameDVR_DXGIHonorFSEWindowsCompatible", 1),
@@ -1130,6 +1150,31 @@ pub fn handle_route(ui: &mut Ui, root: &Path, route: &str, log: &mut Journal) ->
 mod tests {
     use super::*;
     use crate::registry::{MockRegistry, RegAction, RegValue};
+
+    #[test]
+    fn mpo_workaround_uses_only_two_existing_display_keys() {
+        let ops = mpo_disable_ops();
+        let mut mock = MockRegistry::new();
+        assert_eq!(ops.len(), 2);
+        for (op, (name, target)) in ops
+            .iter()
+            .zip([("OverlayTestMode", 5), ("DisableOverlays", 1)])
+        {
+            assert_eq!(op.name, name);
+            assert_eq!(op.hive, Hive::Hklm);
+            assert_eq!(
+                op.action,
+                RegAction::Set {
+                    value: RegValue::Dword(target),
+                    create_key: false
+                }
+            );
+            mock.seed_key(op.hive, &op.subkey);
+        }
+        let report = registry::apply_with_backup(&mut mock, "MPO", &ops, None).unwrap();
+        assert_eq!(report.verified, 2);
+        assert_eq!(report.failed, 0);
+    }
 
     #[test]
     fn uac_presets_have_exact_counts_and_values() {
