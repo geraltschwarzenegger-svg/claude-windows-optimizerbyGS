@@ -1,9 +1,11 @@
 //! Native, read-only diagnostic report. This module never applies system tweaks.
 use crate::{
     bundle::Bundle,
-    gpu, host, network,
+    gpu, host, inspector, network,
     power::{self, PowerCommand},
-    registry::{Hive, RegStore, RegValue, WindowsRegistry},
+    profile,
+    registry::{self, Hive, RegStore, RegValue, WindowsRegistry},
+    startup,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -100,7 +102,88 @@ fn collect_gpu_targets(store: &impl RegStore) -> Vec<Value> {
 /// The power command abstraction is used for read-only operations.
 pub fn collect(bundle: &Bundle, runner: &mut impl PowerCommand) -> Value {
     let store = WindowsRegistry::new();
-    collect_with_store(bundle, runner, &store)
+    let mut report = collect_with_store(bundle, runner, &store);
+    let snap = inspector::collect_live_snapshot(None);
+    add_audit(&mut report, &snap);
+    if let Ok(root) = host::data_root() {
+        let run = startup::scan(&root);
+        report["startup_run"] = startup_counts(&run);
+        report["profile"] = if let Some(saved) = profile::load_profile(&root) {
+            let drift = profile::evaluate_drift(&saved, &snap);
+            json!({"status":"loaded","schema":saved.schema_version,
+                "changed_keys":drift.total_drifted_keys,"unresolved_devices":drift.unresolved_devices.len(),
+                "power_scheme_changed":drift.power_scheme_drifted,"os_updated":drift.os_updated})
+        } else if profile::profile_path(&root).try_exists().unwrap_or(true) {
+            json!({"status":"unreadable_or_unsupported"})
+        } else {
+            json!({"status":"not_saved"})
+        };
+    }
+    report
+}
+
+// Don't export Run entry names, commands, fingerprints or error strings.
+fn startup_counts(run: &startup::StartupReport) -> Value {
+    let compared = run.baseline_exists && run.errors.is_empty();
+    json!({"entries":run.total,"errors":run.errors.len(),"baseline":run.baseline_exists,
+        "added":compared.then_some(run.added.len()),"changed":compared.then_some(run.changed.len()),
+        "removed":compared.then_some(run.removed.len())})
+}
+
+fn module_audit(id: &str, rows: &[registry::RegEntryAudit]) -> Value {
+    let s = registry::summarize_audit(rows);
+    let differences = rows
+        .iter()
+        .filter(|r| r.status != registry::RegDiffStatus::Applied)
+        .map(|r| {
+            // Values can contain unexpected text. Only report numeric current settings.
+            let current = match r.current.as_ref() {
+                Some(RegValue::Dword(v)) => Some(u64::from(*v)),
+                Some(RegValue::Qword(v)) => Some(*v),
+                Some(RegValue::String(v)) => v.parse::<u64>().ok(),
+                _ => None,
+            };
+            json!({"name":r.name,"key":r.subkey,"hive":r.hive,"status":r.status,
+               "current_numeric":current,"target":r.target.as_ref().map(RegValue::display_short)})
+        })
+        .collect::<Vec<_>>();
+    json!({"module":id,"total":s.total,"applied":s.applied,"unreadable":s.access_denied,
+        "differences":differences})
+}
+
+fn add_audit(report: &mut Value, snap: &inspector::FullPcSnapshot) {
+    let s = snap.registry_overview();
+    let mut modules = snap
+        .categories
+        .iter()
+        .filter(|c| c.id != "services_full")
+        .map(|c| module_audit(c.id, &c.rows))
+        .collect::<Vec<_>>();
+    modules.extend(
+        snap.gpu_adapters
+            .iter()
+            .map(|g| module_audit("gpu", &g.key_audits)),
+    );
+    modules.extend(
+        snap.network_adapters
+            .iter()
+            .filter(|n| !n.adapter.is_usb_or_rndis)
+            .map(|n| module_audit("ethernet_llc", &n.original_llc_rows)),
+    );
+    report["registry_audit"] = json!({"unique_total":s.total,"applied":s.applied,"missing":s.not_applied,
+        "different":s.drift,"unreadable":s.access_denied,"modules":modules});
+    let power = &snap.power;
+    let items = power
+        .audit_items
+        .iter()
+        .map(|i| {
+            let readable = i.ac.is_some() && (!i.check_dc || i.dc.is_some());
+            json!({"name":i.expectation,"setting":i.setting.to_string(),"ac":i.ac,"dc":i.dc,
+            "check_dc":i.check_dc,"expected":i.expected,"matches":readable.then_some(i.ok)})
+        })
+        .collect::<Vec<_>>();
+    report["power"]["audit"] = json!({"scheme_guid":power.active_guid.map(|id|id.to_string()),
+        "error":power.error,"passed":power.audit_passed,"total":power.audit_total,"items":items});
 }
 
 /// Collects diagnostic data using an explicit read-only registry store.
@@ -375,6 +458,33 @@ mod tests {
             "1.2.3.4"
         );
         assert!(report["ethernet"]["adapters"][0]["stack_hint"].is_null());
+    }
+
+    #[test]
+    fn audit_counts_agree_with_overview_and_missing_data_is_not_success() {
+        let snap = inspector::collect_snapshot_with_store(
+            &crate::registry::MockRegistry::new(),
+            None,
+            None,
+            false,
+        );
+        let mut report = json!({});
+        add_audit(&mut report, &snap);
+        let s = snap.registry_overview();
+        assert!(s.total > 0);
+        let a = &report["registry_audit"];
+        assert_eq!(a["unique_total"], s.total);
+        assert_eq!(a["applied"], s.applied);
+        assert_eq!(
+            s.total,
+            s.applied + s.not_applied + s.drift + s.access_denied
+        );
+        assert_eq!(report["power"]["audit"]["scheme_guid"], Value::Null);
+        let mut startup = startup::StartupReport::default();
+        startup.entries.push("private command".into());
+        let data = startup_counts(&startup);
+        assert!(!data.to_string().contains("private"));
+        assert_eq!(data["removed"], Value::Null);
     }
 
     #[test]

@@ -20,6 +20,8 @@ mod power_manager;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod profile;
 mod registry;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod startup;
 mod tweaks;
 mod ui;
 use crate::{
@@ -240,7 +242,7 @@ fn overview(bundle: &Bundle) -> String {
         |root| root.display().to_string(),
     );
     let mut text = format!(
-        "Exovance Studio {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust GUI + Live Registry: GPU Registry Studio (69 NVIDIA / 120 AMD + HAGS, чтение TDR),\nUAC, FSO, GameBar/Game Mode, Win32PrioritySeparation, Clock Interrupts (Core 0),\nServices, MMCSS, Сеть (NDIS/NetAdapterCx, Esports Low-Jitter / LLC),\nPower v2/Arsenza + Manager, Display Highest Hz, лаунчеры Apps и JSON-откат с проверкой чтения.\nОпционально в окне CMD работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
+        "Exovance Studio {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust GUI + Live Registry: GPU Registry Studio (69 NVIDIA / 120 AMD + HAGS, чтение TDR),\nUAC, FSO, GameBar/Game Mode, Win32PrioritySeparation, Clock Interrupts (Core 0),\nServices, MMCSS, Сеть (NDIS/NetAdapterCx, LLC CMD),\nPower v2/Arsenza + Manager, Display Highest Hz, лаунчеры Apps и JSON-откат с проверкой чтения.\nОпционально в окне CMD работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
         env!("CARGO_PKG_VERSION"),
         host::windows_x64(),
         host::is_admin()
