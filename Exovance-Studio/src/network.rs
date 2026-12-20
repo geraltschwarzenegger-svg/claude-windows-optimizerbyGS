@@ -543,7 +543,12 @@ fn format_adapter_overview(adapters: &[NetworkAdapter]) -> String {
         .join(", ")
 }
 
-fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Result<()> {
+fn apply_network_mode(
+    ui: &mut Ui,
+    mode: NetworkMode,
+    log: &mut Journal,
+    expected: &[NetworkAdapter],
+) -> Result<()> {
     let mut store = WindowsRegistry::new();
     let adapters: Vec<_> = discover_wired_adapters(&store)?
         .into_iter()
@@ -553,6 +558,9 @@ fn apply_network_mode(ui: &mut Ui, mode: NetworkMode, log: &mut Journal) -> Resu
         bail!("Физические проводные Ethernet-адаптеры не найдены.");
     }
 
+    if adapters != expected {
+        bail!("Изменился список сетевых адаптеров. Проверьте устройства ещё раз.");
+    }
     let ops = build_network_ops(&adapters, mode);
     let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
 
@@ -647,7 +655,33 @@ pub fn run_network_menu(ui: &mut Ui, _root: &Path, log: &mut Journal) -> Result<
             2 => NetworkMode::Revert,
             _ => return Ok(()),
         };
-        if let Err(err) = apply_network_mode(ui, mode, log) {
+        let warning = match mode {
+            NetworkMode::OriginalLlc => "Изменятся общие параметры NDIS. Возможен разрыв связи.",
+            NetworkMode::PowersavingOff => "Будут отключены энергосбережение и Wake-on-LAN.",
+            NetworkMode::Revert => {
+                "Будут удалены и параметры драйвера. Это не восстановление из копии."
+            }
+        };
+        let confirmation = [
+            Entry::action(0, "Отмена", "cancel"),
+            Entry::action(
+                1,
+                &format!(
+                    "{} · все проводные адаптеры ({})",
+                    mode.title(),
+                    adapters.len()
+                ),
+                "apply",
+            ),
+        ];
+        if adapters.is_empty() {
+            ui.text("Сеть", "Подходящих адаптеров нет.", &status)?;
+            continue;
+        }
+        if ui.choose(&title, &confirmation, warning)? != Some(1) {
+            continue;
+        }
+        if let Err(err) = apply_network_mode(ui, mode, log, &adapters) {
             log.event("error", "network_failed", &format!("{err:#}"), json!({}))?;
             ui.text("Ошибка сети", &format!("{err:#}"), &status)?;
         }

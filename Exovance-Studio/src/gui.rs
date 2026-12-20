@@ -301,6 +301,10 @@ pub fn run(external_root: Option<PathBuf>, read_only_demo: bool) -> Result<()> {
     .map_err(|err| anyhow::anyhow!("Ошибка запуска графического интерфейса: {err}"))
 }
 
+fn semibold() -> FontFamily {
+    FontFamily::Name("Studio Semibold".into())
+}
+
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -333,6 +337,14 @@ fn setup_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "SegoeUIVar".to_owned());
     }
+
+    // egui's strong() changes text colour only. Register an actual heavier
+    // face with the same Cyrillic and symbol fallbacks as the body text.
+    let mut headings = fonts.families[&FontFamily::Proportional].clone();
+    if fonts.font_data.contains_key("SegoeUISemibold") {
+        headings.insert(0, "SegoeUISemibold".to_owned());
+    }
+    fonts.families.insert(semibold(), headings);
 
     for mono_file in ["CascadiaMono.ttf", "consola.ttf", "lucon.ttf"] {
         let path = font_dir.join(mono_file);
@@ -2038,7 +2050,12 @@ impl ExovanceGuiApp {
     fn render_header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             draw_exovance_emblem(ui, 32.0);
-            ui.label(RichText::new("Exovance Studio").strong().size(21.0));
+            ui.label(
+                RichText::new("Exovance Studio")
+                    .family(semibold())
+                    .strong()
+                    .size(21.0),
+            );
             if ui.ctx().screen_rect().width() > 910.0 {
                 ui.label(
                     RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
@@ -2177,7 +2194,14 @@ impl ExovanceGuiApp {
                 rect.left_center() + egui::vec2(36., 0.),
                 egui::Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(14.0),
+                FontId::new(
+                    14.,
+                    if active {
+                        semibold()
+                    } else {
+                        FontFamily::Proportional
+                    },
+                ),
                 if active {
                     TEXT_PRIMARY
                 } else {
@@ -2270,34 +2294,74 @@ impl ExovanceGuiApp {
         };
         let changes = r.added.len() + r.changed.len() + r.removed.len();
         let failed = !r.errors.is_empty();
-        card_frame().show(ui,|ui|{
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui|{
-                draw_nav_icon(ui,NavTab::Services,18.,ACCENT_PINK);
-                ui.label(RichText::new(self.t("Автозагрузка","Startup")).strong().size(16.));
-                let status=if failed {self.t("Данные неполные","Incomplete scan").into()}
-                else if !r.baseline_exists {self.t("Нет снимка","No baseline").into()}
-                else if changes==0 {self.t("Без изменений","No changes").into()}
-                else {format!("{}  {changes}",self.t("Изменений","Changes"))};
-                pill_badge(ui,&status,if changes>0 || failed{ACCENT_AMBER}else{ACCENT_LAVENDER});
-                if ui.link(if self.show_startup {self.t("Скрыть","Hide").to_string()}else{format!("{} ({})",self.t("Показать","Show"),r.total)}).clicked(){self.show_startup = !self.show_startup;}
+            ui.horizontal_wrapped(|ui| {
+                draw_nav_icon(ui, NavTab::Services, 18., ACCENT_PINK);
+                ui.label(
+                    RichText::new(self.t("Автозагрузка", "Startup"))
+                        .family(semibold())
+                        .size(16.),
+                );
+                let status = if failed {
+                    self.t("Данные неполные", "Incomplete scan").into()
+                } else if !r.baseline_exists {
+                    self.t("Нет снимка", "No baseline").into()
+                } else if changes == 0 {
+                    self.t("Без изменений", "No changes").into()
+                } else {
+                    format!("{}  {changes}", self.t("Изменений", "Changes"))
+                };
+                pill_badge(
+                    ui,
+                    &status,
+                    if changes > 0 || failed {
+                        ACCENT_AMBER
+                    } else {
+                        ACCENT_LAVENDER
+                    },
+                );
+                let action = if self.show_startup {
+                    self.t("Скрыть", "Hide").to_string()
+                } else {
+                    format!("{} ({})", self.t("Показать", "Show"), r.total)
+                };
+                if ui.link(action).clicked() {
+                    self.show_startup = !self.show_startup;
+                }
             });
-            if failed {for err in &r.errors {ui.colored_label(ACCENT_AMBER,err);}}
+            if failed {
+                for err in &r.errors {
+                    ui.colored_label(ACCENT_AMBER, err);
+                }
+            }
             if self.show_startup || (!r.baseline_exists && !failed) {
-                ui.label(RichText::new(self.t("Только записи Run пользователя и компьютера. Снимок не включает задачи, службы и статус в диспетчере задач.","User and machine Run entries only. Scheduled tasks, services and Task Manager enablement are not tracked.")).size(13.).color(TEXT_SECONDARY));
+                let note=self.t(
+                            "Только записи Run пользователя и компьютера. Снимок не включает задачи, службы и статус в диспетчере задач.",
+                            "User and machine Run entries only. Scheduled tasks, services and Task Manager enablement are not tracked.",
+                        );
+                ui.label(RichText::new(note).size(13.).color(TEXT_SECONDARY));
             }
             if self.show_startup {
-                for (items,ru,en,c) in [
-                    (&r.added,"Добавлены","Added",ACCENT_CYAN),
-                    (&r.changed,"Изменены","Changed",ACCENT_AMBER),
-                    (&r.removed,"Удалены","Removed",ACCENT_PINK),
-                    (&r.entries,"Сейчас","Current",TEXT_PRIMARY)
+                for (items, ru, en, c) in [
+                    (&r.added, "Добавлены", "Added", ACCENT_CYAN),
+                    (&r.changed, "Изменены", "Changed", ACCENT_AMBER),
+                    (&r.removed, "Удалены", "Removed", ACCENT_PINK),
+                    (&r.entries, "Сейчас", "Current", TEXT_PRIMARY),
                 ] {
-                    if items.is_empty(){continue}
-                    ui.colored_label(c,format!("{}  ·  {}",self.t(ru,en),items.len()));
-                    for item in items {ui.label(egui::RichText::new(item).size(13.).color(TEXT_SECONDARY));}
+                    if items.is_empty() {
+                        continue;
+                    }
+                    ui.colored_label(c, format!("{}  ·  {}", self.t(ru, en), items.len()));
+                    for item in items {
+                        ui.label(egui::RichText::new(item).size(13.).color(TEXT_SECONDARY));
+                    }
                 }
-                if !failed && (!r.baseline_exists || changes>0) && ui.add_enabled(!self.busy && !self.demo,egui::Button::new(self.t("Запомнить этот список","Remember this list"))).clicked(){
+                let remember = egui::Button::new(self.t("Запомнить этот список", "Remember this list"));
+                if !failed
+                    && (!r.baseline_exists || changes > 0)
+                    && ui.add_enabled(!self.busy && !self.demo, remember).clicked()
+                {
                     self.send(WorkerCommand::AcceptStartup(Box::new((*r).clone())));
                 }
             }
@@ -2356,6 +2420,7 @@ impl ExovanceGuiApp {
                         ui.label(
                             RichText::new(title)
                                 .size(if width < 710. { 22. } else { 27. })
+                                .family(semibold())
                                 .strong(),
                         );
                         ui.label(
@@ -2380,6 +2445,7 @@ impl ExovanceGuiApp {
                                     !self.busy,
                                     egui::Button::new(
                                         RichText::new(self.t("Проверить сейчас", "Check now"))
+                                            .family(semibold())
                                             .strong()
                                             .color(Color32::from_rgb(23, 16, 45)),
                                     )
@@ -2425,6 +2491,7 @@ impl ExovanceGuiApp {
         ui.label(
             RichText::new(self.t("Оборудование", "Hardware"))
                 .size(18.)
+                .family(semibold())
                 .strong(),
         );
         let gpu = snap.gpu_adapters.first();
@@ -2592,6 +2659,7 @@ impl ExovanceGuiApp {
         ui.label(
             RichText::new(self.t("Проверка по модулям", "Module audit"))
                 .size(19.)
+                .family(semibold())
                 .strong(),
         );
         ui.horizontal_wrapped(|ui| {
@@ -2606,6 +2674,7 @@ impl ExovanceGuiApp {
                 let mut btn = egui::Button::new(
                     RichText::new(self.t(ru_lbl, en_lbl))
                         .size(12.5)
+                        .family(semibold())
                         .strong()
                         .color(if selected {
                             Color32::WHITE
@@ -2789,7 +2858,7 @@ impl ExovanceGuiApp {
                                     .add_enabled(
                                         !self.busy,
                                         egui::Button::new(
-                                            RichText::new(btn_txt).strong().color(Color32::WHITE),
+                                            RichText::new(btn_txt).family(semibold()).strong().color(Color32::WHITE),
                                         )
                                         .fill(ACCENT_VIOLET),
                                     )
@@ -2962,6 +3031,7 @@ impl ExovanceGuiApp {
                 ui.label(
                     RichText::new(self.t("Драйверы", "Drivers"))
                         .size(14.5)
+                        .family(semibold())
                         .strong()
                         .color(ACCENT_LAVENDER),
                 );
@@ -3172,7 +3242,12 @@ impl ExovanceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 draw_hw_icon(ui, HwIcon::Gpu, 23., ACCENT_GPU);
-                ui.label(RichText::new(&gpu.target.name).size(18.).strong());
+                ui.label(
+                    RichText::new(&gpu.target.name)
+                        .size(18.)
+                        .family(semibold())
+                        .strong(),
+                );
                 if let Some(v) = gpu.vram_bytes {
                     pill_badge(
                         ui,
@@ -3193,7 +3268,7 @@ impl ExovanceGuiApp {
             .on_hover_text(format!("HKLM\\{}", gpu.target.class_subkey));
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("HAGS").strong());
+                ui.label(RichText::new("HAGS").family(semibold()).strong());
                 let state = match snap.hags_mode {
                     Some(2) => self.t("Включено", "On"),
                     Some(1) => self.t("Отключено", "Off"),
@@ -3254,6 +3329,7 @@ impl ExovanceGuiApp {
                 ui.label(
                     RichText::new(self.t("Параметры драйвера", "Driver settings"))
                         .size(17.)
+                        .family(semibold())
                         .strong(),
                 );
                 pill_badge(
@@ -3532,12 +3608,18 @@ impl ExovanceGuiApp {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [24.0, 16.0],
-                        egui::Label::new(RichText::new("#").strong().color(TEXT_MUTED)),
+                        egui::Label::new(
+                            RichText::new("#")
+                                .family(semibold())
+                                .strong()
+                                .color(TEXT_MUTED),
+                        ),
                     );
                     ui.add_sized(
                         [col_key, 16.0],
                         egui::Label::new(
                             RichText::new(self.t("Ключ реестра", "Registry Key"))
+                                .family(semibold())
                                 .strong()
                                 .color(TEXT_MUTED),
                         ),
@@ -3546,6 +3628,7 @@ impl ExovanceGuiApp {
                         [col_val, 16.0],
                         egui::Label::new(
                             RichText::new(self.t("Сейчас", "Current"))
+                                .family(semibold())
                                 .strong()
                                 .color(TEXT_MUTED),
                         ),
@@ -3554,6 +3637,7 @@ impl ExovanceGuiApp {
                         [col_val, 16.0],
                         egui::Label::new(
                             RichText::new(self.t("Цель", "Target"))
+                                .family(semibold())
                                 .strong()
                                 .color(TEXT_MUTED),
                         ),
@@ -3562,12 +3646,14 @@ impl ExovanceGuiApp {
                         [col_status, 16.0],
                         egui::Label::new(
                             RichText::new(self.t("Статус", "Status"))
+                                .family(semibold())
                                 .strong()
                                 .color(TEXT_MUTED),
                         ),
                     );
                     ui.label(
                         RichText::new(self.t("Группа / Описание", "Group / Description"))
+                            .family(semibold())
                             .strong()
                             .color(TEXT_MUTED),
                     );
@@ -3713,6 +3799,7 @@ impl ExovanceGuiApp {
                     ui.label(
                         RichText::new(self.t("Квант процессорного времени", "CPU time quantum"))
                             .size(17.)
+                            .family(semibold())
                             .strong(),
                     );
                     let value = snap
@@ -3844,6 +3931,7 @@ impl ExovanceGuiApp {
                     ui.label(
                         RichText::new(self.t("Прерывания таймера", "Clock interrupts"))
                             .size(17.)
+                            .family(semibold())
                             .strong(),
                     );
                     pill_badge(ui, "Core 0", ACCENT_LAVENDER);
@@ -3884,6 +3972,7 @@ impl ExovanceGuiApp {
             ui.label(
                 RichText::new(self.t("Планировщик мультимедиа", "Multimedia scheduler"))
                     .size(17.)
+                    .family(semibold())
                     .strong(),
             );
             ui.add_space(4.);
@@ -3952,7 +4041,7 @@ impl ExovanceGuiApp {
                     card_alt_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).strong().size(14.5));
+                            ui.label(RichText::new(name).family(semibold()).strong().size(14.5));
                             let count = registry::summarize_audit(rows);
                             pill_badge(
                                 ui,
@@ -4001,7 +4090,7 @@ impl ExovanceGuiApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(name).size(16.).strong());
+                ui.label(RichText::new(name).size(16.).family(semibold()).strong());
                 pill_badge(
                     ui,
                     &format!("{} / {}", cat.summary.applied, cat.summary.total),
@@ -4127,6 +4216,7 @@ impl ExovanceGuiApp {
                         snap.power.active_name
                     ))
                     .size(16.0)
+                    .family(semibold())
                     .strong()
                     .color(ACCENT_LAVENDER),
                 );
@@ -4149,6 +4239,7 @@ impl ExovanceGuiApp {
                         !self.busy && !self.demo,
                         egui::Button::new(
                             RichText::new(self.t("Exovance v2", "Exovance v2"))
+                                .family(semibold())
                                 .strong()
                                 .color(Color32::WHITE),
                         )
@@ -4237,7 +4328,7 @@ impl ExovanceGuiApp {
                 ui.label(
                     RichText::new(self.t("Сравнение с Exovance v2", "Comparison with Exovance v2"))
                         .size(16.)
-                        .strong(),
+                        .family(semibold()).strong(),
                 );
                 pill_badge(
                     ui,
@@ -4274,7 +4365,7 @@ impl ExovanceGuiApp {
                     ui.label(
                         RichText::new(self.t("Простой процессора", "Processor idle"))
                             .size(15.)
-                            .strong(),
+                            .family(semibold()).strong(),
                     );
                     let value = snap.power.idledisable_ac.map_or_else(|| "—".into(), |v| v.to_string());
                     pill_badge(ui, &format!("IDLEDISABLE  ·  AC {value}"), ACCENT_LAVENDER);
@@ -4367,6 +4458,7 @@ impl ExovanceGuiApp {
                         "Compare Active Scheme Against Another (AC/DC Diff):",
                     ))
                     .size(14.5)
+                    .family(semibold())
                     .strong()
                     .color(ACCENT_LAVENDER),
                 );
@@ -4451,6 +4543,7 @@ impl ExovanceGuiApp {
                 ui.label(
                     RichText::new(self.t("СХЕМА ДЛЯ РЕДАКТИРОВАНИЯ:", "TARGET SCHEME:"))
                         .size(11.5)
+                        .family(semibold())
                         .strong()
                         .color(ACCENT_LAVENDER),
                 );
@@ -4491,6 +4584,7 @@ impl ExovanceGuiApp {
                             !self.busy,
                             egui::Button::new(
                                 RichText::new(self.t("Сделать активной", "Activate"))
+                                    .family(semibold())
                                     .strong()
                                     .color(Color32::BLACK),
                             )
@@ -4697,6 +4791,7 @@ impl ExovanceGuiApp {
                 ui.label(
                     RichText::new(self.t("Подгруппа:", "Subgroup:"))
                         .size(12.5)
+                        .family(semibold())
                         .strong()
                         .color(ACCENT_LAVENDER),
                 );
@@ -4833,16 +4928,21 @@ impl ExovanceGuiApp {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(&st.name).size(13.0).strong())
-                                        .on_hover_text(format!(
-                                            "{}\nПодгруппа: {sg_name}\nGUID: {}",
-                                            if st.description.is_empty() {
-                                                "Нет описания"
-                                            } else {
-                                                &st.description
-                                            },
-                                            st.setting
-                                        ));
+                                    ui.label(
+                                        RichText::new(&st.name)
+                                            .size(13.0)
+                                            .family(semibold())
+                                            .strong(),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{}\nПодгруппа: {sg_name}\nGUID: {}",
+                                        if st.description.is_empty() {
+                                            "Нет описания"
+                                        } else {
+                                            &st.description
+                                        },
+                                        st.setting
+                                    ));
                                     pill_badge(ui, sg_name, TEXT_MUTED);
                                     if let Some(is_hidden) = st.hidden {
                                         let vis_lbl = if is_hidden {
@@ -4914,9 +5014,15 @@ impl ExovanceGuiApp {
                                         let apply_lbl =
                                             if ru { "Применить" } else { "Apply" };
                                         let mut apply_btn = egui::Button::new(
-                                            RichText::new(apply_lbl).size(12.0).strong().color(
-                                                if dirty { Color32::WHITE } else { TEXT_PRIMARY },
-                                            ),
+                                            RichText::new(apply_lbl)
+                                                .size(12.0)
+                                                .family(semibold())
+                                                .strong()
+                                                .color(if dirty {
+                                                    Color32::WHITE
+                                                } else {
+                                                    TEXT_PRIMARY
+                                                }),
                                         );
                                         if dirty {
                                             apply_btn = apply_btn.fill(ACCENT_VIOLET);
@@ -5010,7 +5116,12 @@ impl ExovanceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 draw_hw_icon(ui, HwIcon::Network, 22., ACCENT_CYAN);
-                ui.label(RichText::new(&nic.adapter.driver_desc).strong().size(17.));
+                ui.label(
+                    RichText::new(&nic.adapter.driver_desc)
+                        .family(semibold())
+                        .strong()
+                        .size(17.),
+                );
                 pill_badge(
                     ui,
                     stack_hint(nic.adapter.driver_stack, self.ru),
@@ -5054,6 +5165,7 @@ impl ExovanceGuiApp {
         ui.label(
             RichText::new(self.t("Совпадения с профилями", "Preset matches"))
                 .size(15.)
+                .family(semibold())
                 .strong(),
         );
         let metrics = [
@@ -5073,51 +5185,115 @@ impl ExovanceGuiApp {
             net_metric_card(cell, title, summary.applied, summary.total);
         });
         ui.add_space(12.);
-        card_frame().show(ui,|ui|{
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(self.t("Профиль адаптера", "Adapter preset")).size(17.).strong());
+            ui.label(
+                RichText::new(self.t("Профиль адаптера", "Adapter preset"))
+                    .size(17.)
+                    .family(semibold())
+                    .strong(),
+            );
             ui.add_space(6.);
-            ui.horizontal_wrapped(|ui|{
-                for (mode,label) in [
-                    (NetworkMode::OriginalLlc,"LLC CMD"),
-
-                    (NetworkMode::PowersavingOff,self.t("Энергосбережение","Power saving")),
+            ui.horizontal_wrapped(|ui| {
+                for (mode, label) in [
+                    (NetworkMode::OriginalLlc, "LLC CMD"),
+                    (
+                        NetworkMode::PowersavingOff,
+                        self.t("Энергосбережение", "Power saving"),
+                    ),
                 ] {
-                    if ui.selectable_label(self.net_mode==mode,label).clicked() {
-                        self.net_mode=mode;
+                    if ui.selectable_label(self.net_mode == mode, label).clicked() {
+                        self.net_mode = mode;
                         self.net_search.clear();
                     }
                 }
             });
             let (label,desc,rows,summary)=match self.net_mode {
-                NetworkMode::OriginalLlc=>("LLC CMD",self.t("Задаёт буферы 4096, включает RSS, RSC и USO. Меняет общие параметры NDIS и сохраняет настройки питания.","Sets buffers to 4096 and enables RSS, RSC and USO. Includes shared NDIS settings. Keeps existing power options."),&nic.original_llc_rows,nic.original_llc_summary),
-                NetworkMode::PowersavingOff=>(self.t("без энергосбережения","power saving off"),self.t("Отключает энергосбережение и Wake-on-LAN. Сохраняет текущие параметры буферов и разгрузки процессора.","Disables power saving and Wake-on-LAN. Keeps current buffer and offload settings."),&nic.powersaving_rows,nic.powersaving_summary),
-                NetworkMode::Revert=>return,
-            };
+                        NetworkMode::OriginalLlc=>(
+                            "LLC CMD",
+                            self.t(
+                                "Задаёт буферы 4096, включает RSS, RSC и USO. Меняет общие параметры NDIS и сохраняет настройки питания.",
+                                "Sets buffers to 4096 and enables RSS, RSC and USO. Includes shared NDIS settings. Keeps existing power options.",
+                            ),
+                            &nic.original_llc_rows,nic.original_llc_summary,
+                        ),
+                        NetworkMode::PowersavingOff=>(
+                            self.t("без энергосбережения","power saving off"),
+                            self.t(
+                                "Отключает энергосбережение и Wake-on-LAN. Сохраняет текущие параметры буферов и разгрузки процессора.",
+                                "Disables power saving and Wake-on-LAN. Keeps current buffer and offload settings.",
+                            ),
+                            &nic.powersaving_rows,nic.powersaving_summary,
+                        ),
+                        NetworkMode::Revert=>return,
+                    };
             ui.add_space(6.);
             ui.label(RichText::new(desc).size(13.5).color(TEXT_SECONDARY));
             ui.add_space(8.);
-            ui.horizontal_wrapped(|ui|{
-                if ui.add_enabled(!self.busy && !self.demo && summary.total>0 && summary.access_denied==0,
-                    egui::Button::new(format!("{} · {label}",self.t("Применить","Apply"))).fill(ACCENT_VIOLET)).clicked(){
-                    self.send(WorkerCommand::ApplyNetwork{expected_adapter:nic.adapter.clone(),mode:self.net_mode});
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.busy && !self.demo && summary.total > 0 && summary.access_denied == 0,
+                        egui::Button::new(format!("{} · {label}", self.t("Применить", "Apply")))
+                            .fill(ACCENT_VIOLET),
+                    )
+                    .clicked()
+                {
+                    self.send(WorkerCommand::ApplyNetwork {
+                        expected_adapter: nic.adapter.clone(),
+                        mode: self.net_mode,
+                    });
                 }
-                ui.label(RichText::new(format!("{}  {} / {}",self.t("Совпало","Matched"),summary.applied,summary.total)).color(ACCENT_LAVENDER));
-                if ui.link(if self.net_show_keys { self.t("Скрыть значения","Hide values") }else{ self.t("Значения","Values") }).clicked(){
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {} / {}",
+                        self.t("Совпало", "Matched"),
+                        summary.applied,
+                        summary.total
+                    ))
+                    .color(ACCENT_LAVENDER),
+                );
+                if ui
+                    .link(if self.net_show_keys {
+                        self.t("Скрыть значения", "Hide values")
+                    } else {
+                        self.t("Значения", "Values")
+                    })
+                    .clicked()
+                {
                     self.net_show_keys = !self.net_show_keys;
                 }
             });
-            if summary.access_denied>0{
-                ui.colored_label(ACCENT_AMBER,format!("{}  {}",self.t("Не удалось прочитать","Unreadable"),summary.access_denied));
+            if summary.access_denied > 0 {
+                ui.colored_label(
+                    ACCENT_AMBER,
+                    format!(
+                        "{}  {}",
+                        self.t("Не удалось прочитать", "Unreadable"),
+                        summary.access_denied
+                    ),
+                );
             }
-            if self.net_show_keys{
+            if self.net_show_keys {
                 ui.add_space(6.);
-                let hint=self.t("Поиск по имени параметра","Search settings");
-                ui.add(egui::TextEdit::singleline(&mut self.net_search).hint_text(hint).desired_width(310.));
-                let q=self.net_search.trim().to_lowercase();
-                let filtered:Vec<_>=rows.iter().filter(|row| row.name.to_lowercase().contains(&q)).cloned().collect();
-                if filtered.is_empty() {ui.label(self.t("Ничего не найдено","No matches"));}else{
-                    ui.push_id((label,&nic.adapter.class_subkey,&q),|ui|render_audit_mini_table(ui,&filtered,self.ru));
+                let hint = self.t("Поиск по имени параметра", "Search settings");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.net_search)
+                        .hint_text(hint)
+                        .desired_width(310.),
+                );
+                let q = self.net_search.trim().to_lowercase();
+                let filtered: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.name.to_lowercase().contains(&q))
+                    .cloned()
+                    .collect();
+                if filtered.is_empty() {
+                    ui.label(self.t("Ничего не найдено", "No matches"));
+                } else {
+                    ui.push_id((label, &nic.adapter.class_subkey, &q), |ui| {
+                        render_audit_mini_table(ui, &filtered, self.ru)
+                    });
                 }
             }
         });
@@ -5173,6 +5349,7 @@ impl ExovanceGuiApp {
             ui.label(
                 RichText::new(self.t("Наборы служб", "Service presets"))
                     .size(16.)
+                    .family(semibold())
                     .strong(),
             );
             ui.label(
@@ -5364,7 +5541,7 @@ impl ExovanceGuiApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     draw_nav_icon(ui, icon, 19., color);
-                    ui.label(RichText::new(title).size(15.).strong());
+                    ui.label(RichText::new(title).size(15.).family(semibold()).strong());
                 });
                 ui.add_space(4.);
                 ui.add_sized(
@@ -5396,6 +5573,7 @@ impl ExovanceGuiApp {
             ui.label(
                 RichText::new(self.t("Классическое меню", "Classic menu"))
                     .size(17.)
+                    .family(semibold())
                     .strong(),
             );
             ui.label(
@@ -5506,6 +5684,7 @@ impl ExovanceGuiApp {
                             self.t("Сохранённые снимки", "Saved Snapshots"),
                             snap.backups.len()
                         ))
+                        .family(semibold())
                         .strong()
                         .color(ACCENT_LAVENDER),
                     );
@@ -5526,7 +5705,12 @@ impl ExovanceGuiApp {
                                     .inner_margin(Margin::same(8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(RichText::new(&b.title).strong().size(13.0));
+                                        ui.label(
+                                            RichText::new(&b.title)
+                                                .family(semibold())
+                                                .strong()
+                                                .size(13.0),
+                                        );
                                         ui.label(
                                             RichText::new(format!(
                                                 "{} · {} ключей",
@@ -5564,14 +5748,14 @@ impl ExovanceGuiApp {
                             );
                         }
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&preview.title).size(15.0).strong());
+                            ui.label(RichText::new(&preview.title).size(15.0).family(semibold()).strong());
                             ui.horizontal_wrapped(|ui| {
                                 if ui
                                     .add_enabled(
                                         !self.busy,
                                         egui::Button::new(
                                             RichText::new(self.t("Восстановить снимок", "Restore Snapshot"))
-                                                .strong()
+                                                .family(semibold()).strong()
                                                 .color(Color32::WHITE),
                                         )
                                         .fill(ACCENT_VIOLET),
@@ -5879,7 +6063,7 @@ fn draw_progress_ring(ui: &mut egui::Ui, size: f32, ratio: f32, color: Color32, 
         c,
         egui::Align2::CENTER_CENTER,
         center_txt,
-        FontId::new(size * 0.24, FontFamily::Proportional),
+        FontId::new(size * 0.24, semibold()),
         TEXT_PRIMARY,
     );
 }
@@ -5892,13 +6076,27 @@ fn render_driver_column(
 ) {
     card_alt_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(header).size(11.0).strong().color(accent));
+        ui.label(
+            RichText::new(header)
+                .size(11.0)
+                .family(semibold())
+                .strong()
+                .color(accent),
+        );
         ui.add_space(4.0);
         if drivers.is_empty() {
             ui.label(RichText::new("—").size(12.0).color(TEXT_MUTED));
         } else {
             for d in drivers {
-                ui.add(egui::Label::new(RichText::new(&d.name).size(12.5).strong()).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&d.name)
+                            .size(12.5)
+                            .family(semibold())
+                            .strong(),
+                    )
+                    .wrap(),
+                );
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
@@ -5977,6 +6175,7 @@ fn overview_tile(ui: &mut egui::Ui, tile: &OverviewTile<'_>) -> bool {
             draw_hw_icon(ui, tile.icon, 18., tile.color);
             ui.label(
                 RichText::new(tile.title)
+                    .family(semibold())
                     .strong()
                     .color(tile.color)
                     .size(13.),
@@ -6134,9 +6333,9 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
                 draw_nav_icon(ui, tab, 32., tint);
                 ui.add_space(4.);
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() * 0.70).max(295.));
+                    ui.set_max_width((ui.available_width() * 0.61).max(295.));
                     ui.spacing_mut().item_spacing.y = 4.;
-                    ui.label(RichText::new(title).size(23.).strong());
+                    ui.label(RichText::new(title).size(23.).family(semibold()).strong());
                     ui.label(
                         RichText::new(subtitle)
                             .size(13.5)
@@ -6164,7 +6363,16 @@ fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).size(11.0).strong().color(color)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .size(11.0)
+                        .family(semibold())
+                        .strong()
+                        .color(color),
+                )
+                .wrap(),
+            );
         });
 }
 
@@ -6191,6 +6399,7 @@ fn net_metric_card(ui: &mut egui::Ui, title: &str, applied: usize, total: usize)
         ui.label(
             RichText::new(format!("{applied} / {total}"))
                 .size(16.0)
+                .family(semibold())
                 .strong()
                 .color(col),
         );
@@ -6253,13 +6462,19 @@ fn render_audit_mini_table(ui: &mut egui::Ui, rows: &[RegEntryAudit], ru: bool) 
                                 || row.name.clone(),
                                 |t| format!("{t} / {}", row.name),
                             );
-                            ui.label(RichText::new(name).monospace().size(12.5).strong())
-                                .on_hover_text(format!(
-                                    "{}\\{}\\{}",
-                                    row.hive.as_prefix(),
-                                    row.subkey,
-                                    row.name
-                                ));
+                            ui.label(
+                                RichText::new(name)
+                                    .monospace()
+                                    .size(12.5)
+                                    .family(semibold())
+                                    .strong(),
+                            )
+                            .on_hover_text(format!(
+                                "{}\\{}\\{}",
+                                row.hive.as_prefix(),
+                                row.subkey,
+                                row.name
+                            ));
                             let target = row.target.as_ref().map_or_else(
                                 || {
                                     if ru {
