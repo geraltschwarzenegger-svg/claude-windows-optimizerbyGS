@@ -1,12 +1,20 @@
-//! Read-only NVIDIA DRS inspection of the Base Profile. The desktop V5
-//! reference is a selected set of DWORDs, not an installer or a game profile.
+//! NVIDIA DRS inspection and guarded V5 changes to the Base Profile.
+//! Only public DWORDs, only after confirmation, using a fresh DRS session.
 //! ABI, interface IDs and public enums: NVIDIA/nvapi (nvapi.h,
 //! nvapi_interface.h, NvApiDriverSettings.h). The two ULL flags are
 //! Inspector conventions documented in the bundled CustomSettingNames.xml.
 use serde::Serialize;
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod ids;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod plan;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use plan::{apply_v5, restore_plan, restore_v5};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct NvidiaAudit {
+    pub driver: u32,
     pub power: Option<String>,
     pub shader_cache: Option<String>,
     pub low_latency: Option<String>,
@@ -20,6 +28,8 @@ pub struct NvidiaAudit {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Setting {
+    pub predefined: bool,
+    pub restore_default: bool,
     pub name: &'static str,
     pub id: u32,
     pub expected: u32,
@@ -29,6 +39,7 @@ pub struct Setting {
 
 // Laptop installers can override the power mode. These values only describe
 // the desktop file. A mismatch does not imply a bad driver or a missing tweak.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 const TARGETS: [(&str, u32, u32); 7] = [
     ("Power management", 0x1057_eb71, 1),
     ("Shader cache", 0x0019_8fff, 1),
@@ -52,6 +63,8 @@ fn inspect(mut get: impl FnMut(u32) -> Result<u32, String>) -> NvidiaAudit {
     let settings = TARGETS.map(|(name, id, expected)| {
         let result = get(id);
         Setting {
+            predefined: false,
+            restore_default: false,
             name,
             id,
             expected,
@@ -61,6 +74,7 @@ fn inspect(mut get: impl FnMut(u32) -> Result<u32, String>) -> NvidiaAudit {
     });
     let [power, cache, limit, panel, flag, mode, app] = settings.each_ref().map(|s| s.current);
     NvidiaAudit {
+        driver: 0,
         power: power.map(|v| {
             value(
                 v,
@@ -111,7 +125,7 @@ fn inspect(mut get: impl FnMut(u32) -> Result<u32, String>) -> NvidiaAudit {
 
 pub fn scan() -> NvidiaAudit {
     #[cfg(all(windows, target_arch = "x86_64"))]
-    let error = match win::read() {
+    let error = match win::session(|audit, _| Ok(audit)) {
         Ok(audit) => return audit,
         Err(message) => message,
     };
@@ -119,8 +133,8 @@ pub fn scan() -> NvidiaAudit {
     let error = "NVAPI requires Windows x64".to_owned();
     NvidiaAudit {
         error: Some(error),
-        total: TARGETS.len(),
-        unavailable: TARGETS.len(),
+        total: 78,
+        unavailable: 78,
         ..Default::default()
     }
 }
@@ -196,12 +210,20 @@ mod win {
     fn check(call: &str, code: i32) -> Result<(), String> {
         if code == 0 {
             Ok(())
+        } else if matches!(code, -137 | -175) {
+            Err(format!("NVAPI {call} ({code}) • доступ запрещён. Для этой операции могут понадобиться права администратора."))
         } else {
             Err(format!("NVAPI {call} ({code})"))
         }
     }
 
-    pub(super) fn read() -> Result<NvidiaAudit, String> {
+    type Set = unsafe extern "C" fn(Handle, Handle, *mut DrsSetting) -> i32;
+    type Delete = unsafe extern "C" fn(Handle, Handle, u32) -> i32;
+    type Version = unsafe extern "C" fn(*mut u32, *mut u8) -> i32;
+    type Write<'a> = &'a dyn Fn(&NvidiaAudit, &mut bool) -> Result<(), String>;
+    pub(super) fn session<T>(
+        run: impl FnOnce(NvidiaAudit, Write<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let path = crate::host::system_program("nvapi64.dll").map_err(|e| e.to_string())?;
         let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
@@ -256,7 +278,26 @@ mod win {
         if profile.is_null() {
             return Err("NVAPI null base profile".into());
         }
-        Ok(inspect(|id| {
+        let version = function!(0x2926_aaad, Version);
+        let mut driver = 0;
+        let mut branch = [0u8; 64];
+        // SAFETY: NvAPI_ShortString contains exactly 64 chars.
+        check("DriverVersion", unsafe {
+            version(&mut driver, branch.as_mut_ptr())
+        })?;
+        let mut status = windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS {
+            ACLineStatus: 0,
+            BatteryFlag: 255,
+            BatteryLifePercent: 255,
+            SystemStatusFlag: 0,
+            BatteryLifeTime: 0,
+            BatteryFullLifeTime: 0,
+        };
+        // SAFETY: caller provides writable SYSTEM_POWER_STATUS.
+        let desktop =
+            unsafe { windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut status) } != 0
+                && status.BatteryFlag == 128;
+        let audit = plan::profile(driver, desktop, |id| {
             // SAFETY: DrsSetting consists exclusively of integer fields.
             let mut s: DrsSetting = unsafe { mem::zeroed() };
             s.version = (1 << 16) | mem::size_of::<DrsSetting>() as u32;
@@ -265,8 +306,41 @@ mod win {
             if s.id != id || s.kind != 0 {
                 return Err(format!("Unexpected NVDRS DWORD 0x{id:08X}"));
             }
-            Ok(s.current[0])
-        }))
+            if !matches!(s.location, 0 | 2 | 3) || (s.location == 3 && s.is_default == 0) {
+                return Err("Неизвестный источник параметра".to_owned());
+            }
+            Ok((s.current[0], s.is_default != 0))
+        });
+        run(audit, &|plan, saving| {
+            let set = function!(0x577d_d202, Set);
+            let delete = function!(0xe4a2_6362, Delete);
+            let save = function!(0xfcbc_7e14, SessionFn);
+            for item in &plan.settings {
+                if item.error.is_some()
+                    || item.current.is_none()
+                    || item.current == Some(item.expected)
+                {
+                    continue;
+                }
+                let status = if item.restore_default {
+                    // SAFETY: deletes only a confirmed override, restoring the
+                    // original driver-provided value, never a fabricated zero.
+                    unsafe { delete(session.0, profile, item.id) }
+                } else {
+                    // SAFETY: integer-only buffer with correct DRS ABI and type.
+                    let mut row: DrsSetting = unsafe { mem::zeroed() };
+                    row.version = (1 << 16) | mem::size_of::<DrsSetting>() as u32;
+                    row.id = item.id;
+                    row.current[0] = item.expected;
+                    unsafe { set(session.0, profile, &mut row) }
+                };
+                // A failed operation drops the entire unsaved staging session.
+                check(&format!("DRS 0x{:08X}", item.id), status)?;
+            }
+            *saving = true;
+            // SAFETY: the session guard lives through this call.
+            check("SaveSettings", unsafe { save(session.0) })
+        })
     }
 }
 

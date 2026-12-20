@@ -33,7 +33,6 @@ fn block(title: &str) -> Block<'_> {
 enum BodyMode {
     Text,
     Input,
-    Busy,
 }
 
 fn screen_areas(area: Rect) -> std::rc::Rc<[Rect]> {
@@ -103,7 +102,6 @@ fn frame(
         None => "/ поиск · ↑↓ выбор · Enter открыть · F1 справка · Esc назад",
         Some(BodyMode::Text) => "↑↓ прокрутка · PgUp/PgDn страница · Enter/Esc закрыть",
         Some(BodyMode::Input) => "Enter отправить · Esc отменить · PgUp/PgDn контекст",
-        Some(BodyMode::Busy) => "Ctrl+C прерывает процесс. Возможны частичные изменения.",
     };
     f.render_widget(
         Paragraph::new(vec![
@@ -116,7 +114,6 @@ fn frame(
         let title = match mode {
             BodyMode::Text => " Подробности · Enter/Esc закрыть ",
             BodyMode::Input => " Ввод ответа ",
-            BodyMode::Busy => " Выполняется · вывод движка ",
         };
         f.render_widget(
             Paragraph::new(model::clean(body))
@@ -421,28 +418,6 @@ impl Ui {
                 _ => (),
             }
         }
-    }
-    pub fn busy(&mut self, title: &str, lines: &[String], status: &str) -> Result<()> {
-        let height = self.terminal.size()?.height.saturating_sub(13) as usize;
-        let start = lines.len().saturating_sub(height.max(1));
-        self.terminal.draw(|f| {
-            frame(
-                f,
-                title,
-                MenuView::default(),
-                status,
-                Some((&lines[start..].join("\n"), BodyMode::Busy)),
-                0,
-            )
-        })?;
-        if event::poll(std::time::Duration::from_millis(40))? {
-            if let Event::Key(key) = event::read()? {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                    bail!("Прервано пользователем; возможны частичные изменения. Проверь журнал.");
-                }
-            }
-        }
-        Ok(())
     }
 }
 pub fn snapshot(width: u16, height: u16) -> Result<String> {

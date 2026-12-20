@@ -220,14 +220,6 @@ pub fn collect_with_store(
             power::ARSENZA.name,
             &["Resources/POWER-PLAN/arsenza.pow", "POWER-PLAN/arsenza.pow"][..],
         ),
-        (
-            "Device Tweaker v2",
-            &["DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"][..],
-        ),
-        (
-            "NVIDIA Profile Inspector",
-            &["Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe"][..],
-        ),
     ]
     .into_iter()
     .map(|(name, paths)| {

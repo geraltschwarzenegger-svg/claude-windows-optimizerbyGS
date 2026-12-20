@@ -314,6 +314,34 @@ fn unique_backup_path(dir: &Path, title: &str) -> PathBuf {
     ))
 }
 
+/// Shared by the GUI, saved profiles and legacy backups.
+fn guard_target(subkey: &str) -> Result<()> {
+    let path = subkey.replace('/', "\\").to_ascii_lowercase();
+    if [
+        r"policies\system",
+        "windows defender",
+        "securityhealth",
+        "windows security",
+        "deviceguard",
+        "codeintegrity",
+        "mitigationoptions",
+        "exploit protection",
+        "firewallpolicy",
+        r"services\luafv",
+        r"services\windefend",
+        r"services\wscsvc",
+        r"services\mpssvc",
+        r"services\bfe",
+        r"services\wuauserv",
+    ]
+    .iter()
+    .any(|k| path.contains(k))
+    {
+        bail!("Изменение параметров защиты в Studio заблокировано: {subkey}");
+    }
+    Ok(())
+}
+
 pub fn apply_with_backup<S: RegStore>(
     store: &mut S,
     title: &str,
@@ -329,6 +357,11 @@ pub fn apply_with_backup<S: RegStore>(
     // Only tests using an in-memory store may opt out of persistent backups.
     if S::PERSISTENT && !ops.is_empty() && backup_dir.is_none() {
         bail!("Нет папки резервных копий. Запись в реестр отменена.");
+    }
+    if S::PERSISTENT {
+        for op in ops {
+            guard_target(&op.subkey)?;
+        }
     }
     let mut priors = Vec::with_capacity(ops.len());
     for op in ops {
@@ -505,6 +538,9 @@ pub fn restore_snapshot(
         || (snapshot.version == 2 && snapshot.entries.iter().any(|e| e.operation.is_none()))
     {
         bail!("Неизвестный или неполный формат резервной копии");
+    }
+    for entry in &snapshot.entries {
+        guard_target(&entry.subkey)?;
     }
     for entry in &snapshot.entries {
         // Legacy v1 snapshots lack a postcondition. New backups must never
@@ -1033,21 +1069,21 @@ impl RegStore for WindowsRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[derive(Debug, Default, Clone)]
 struct MockKey {
     original_subkey: String,
     values: std::collections::BTreeMap<String, RegValue>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[derive(Debug, Default, Clone)]
 pub struct MockRegistry {
     denied_read: Option<String>,
     keys: std::collections::BTreeMap<(Hive, String), MockKey>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl MockRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -1077,7 +1113,7 @@ impl MockRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl RegStore for MockRegistry {
     const PERSISTENT: bool = false;
     fn key_exists(&self, hive: Hive, subkey: &str) -> Result<bool> {

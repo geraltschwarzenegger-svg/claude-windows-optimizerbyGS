@@ -1,8 +1,11 @@
 use super::*;
+#[path = "extra_pages.rs"]
+mod extra_pages;
 use egui::emath::GuiRounding;
 
 #[derive(Clone, Copy)]
 enum Mark {
+    Shuffle,
     Chip,
     Pad,
     Monitor,
@@ -39,6 +42,19 @@ fn symbol(ui: &mut egui::Ui, icon: Mark, size: f32, ink: Color32) {
         p.circle_filled(at(x, y), size / 14., ink);
     };
     match icon {
+        Mark::Shuffle => {
+            line(2., 6., 7., 6.);
+            line(7., 6., 17., 18.);
+            line(17., 18., 22., 18.);
+            line(19., 15., 22., 18.);
+            line(19., 21., 22., 18.);
+            line(2., 18., 7., 18.);
+            line(7., 18., 10., 14.);
+            line(14., 10., 17., 6.);
+            line(17., 6., 22., 6.);
+            line(19., 3., 22., 6.);
+            line(19., 9., 22., 6.);
+        }
         Mark::Chip => {
             frame(5., 5., 19., 19., 1.5);
             for i in [7., 12., 17.] {
@@ -157,6 +173,8 @@ pub(super) fn nav_symbol(ui: &mut egui::Ui, tab: NavTab, size: f32, color: Color
         NavTab::Hardware => Mark::Chip,
         NavTab::Games => Mark::Pad,
         NavTab::Look => Mark::Palette,
+        NavTab::Experiments => Mark::Shuffle,
+        NavTab::System => Mark::Monitor,
         _ => Mark::Gear,
     };
     symbol(ui, mark, size, color);
@@ -164,7 +182,7 @@ pub(super) fn nav_symbol(ui: &mut egui::Ui, tab: NavTab, size: f32, color: Color
 
 fn group(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(25, 25, 34, 236))
+        .fill(Color32::from_rgba_unmultiplied(23, 24, 31, 241))
         .corner_radius(16.)
         .inner_margin(Margin::symmetric(16, 3))
         .show(ui, |ui| {
@@ -196,12 +214,12 @@ fn row(
     let area = ui
         .horizontal(|ui| {
             ui.set_width(full);
-            ui.set_min_height(65.);
+            ui.set_min_height(62.);
             ui.spacing_mut().item_spacing.x = 12.;
             symbol(ui, mark, 19., TEXT_PRIMARY);
             ui.vertical(|ui| {
                 ui.set_width((full - action_space - 43.).max(164.));
-                ui.add_space(12.);
+                ui.add_space(11.);
                 ui.label(
                     RichText::new(title)
                         .size(14.5)
@@ -214,7 +232,7 @@ fn row(
                         .size(13.)
                         .color(Color32::from_rgb(188, 188, 204)),
                 );
-                ui.add_space(12.);
+                ui.add_space(11.);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), action);
         })
@@ -367,7 +385,10 @@ impl ExovanceGuiApp {
                     .iter()
                     .position(|g| g.target.name.eq_ignore_ascii_case(&gpu.name));
                 row(ui, Mark::Chip, &gpu.name, &desc, |ui| {
-                    if action(ui, self.t("Параметры", "Settings"), found.is_some()) {
+                    if found.is_none() && gpu.name.to_lowercase().contains("nvidia") {
+                        self.quick_tool(ui, "Драйверы", "drivers");
+                    } else if action(ui, self.t("Параметры", "Settings"), found.is_some())
+                    {
                         if let Some(i) = found {
                             self.select_gpu(&s, i);
                             self.tab = NavTab::GpuStudio;
@@ -399,31 +420,51 @@ impl ExovanceGuiApp {
                     );
                 }
             }
-            if n.total > 0 || n.error.is_some() {
-                let info = n.error.clone().unwrap_or_else(|| {
-                    if n.unavailable == 0 {
-                        return format!(
-                            "{}  {} / {}",
-                            self.t("Сверка с V5 для ПК", "V5 desktop sample"),
-                            n.matched,
-                            n.total
-                        );
+            if n.total > 0
+                || n.error.is_some()
+                || e.gpus
+                    .iter()
+                    .any(|g| g.name.to_lowercase().contains("nvidia"))
+            {
+                let changes = n
+                    .settings
+                    .iter()
+                    .filter(|v| {
+                        v.error.is_none() && v.current.is_some() && v.current != Some(v.expected)
+                    })
+                    .count();
+                let info=n.error.clone().unwrap_or_else(||if n.total==0{"Драйвер не подтвердил доступ к профилю.".to_string()}else{format!("NVIDIA V5 · совпало {} из {} · изменений {changes} · пропущено {}. Глобальный профиль.",n.matched,n.total,n.unavailable)});
+                row(ui, Mark::Palette, "Профиль LLC", &info, |ui| {
+                    if action(
+                        ui,
+                        "Применить",
+                        !self.busy && changes > 0 && self.v5_undo.is_none() && n.error.is_none(),
+                    ) {
+                        self.send(WorkerCommand::V5(Box::new(n.clone()), false));
                     }
-                    format!(
-                        "{}  {} / {}   ·   {} {}",
-                        self.t("Сверка с V5 для ПК", "V5 desktop sample"),
-                        n.matched,
-                        n.total,
-                        self.t("нет данных", "unavailable"),
-                        n.unavailable
-                    )
                 });
+                if let Some(undo) = self.v5_undo.clone() {
+                    match undo {
+                        Ok(plan) => row(
+                            ui,
+                            Mark::Timer,
+                            "Копия NVIDIA",
+                            "Вернуть значения до применения V5.",
+                            |ui| {
+                                if action(ui, "Откатить", !self.busy) {
+                                    self.send(WorkerCommand::V5(plan, true));
+                                }
+                            },
+                        ),
+                        Err(e) => row(ui, Mark::Timer, "Откат NVIDIA недоступен", &e, |_| {}),
+                    }
+                }
                 row(
                     ui,
-                    Mark::Driver,
-                    self.t("Базовый профиль NVIDIA", "NVIDIA Base Profile"),
-                    &info,
-                    |ui| self.quick_tool(ui, "Inspector", "nvpi"),
+                    Mark::Pad,
+                    "NVIDIA App (опционально)",
+                    "Оверлей, запись и настройки графики. Сайт NVIDIA откроется в браузере.",
+                    |ui| self.quick_tool(ui, "Сайт NVIDIA", "nvapp"),
                 );
             }
         });
@@ -475,12 +516,12 @@ impl ExovanceGuiApp {
                             "Profile only. Check display support separately."
                         )
                     ),
-                    |ui| self.quick_tool(ui, "Inspector", "nvpi"),
+                    |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
                 );
                 row(
                     ui,
                     Mark::Palette,
-                    self.t("Насыщенность и масштабирование", "Vibrance and scaling"),
+                    self.t("Насыщенность", "Vibrance"),
                     self.t(
                         "Настройте цвет и режим вывода в панели NVIDIA.",
                         "Adjust colour and scaling in the NVIDIA panel.",
@@ -491,6 +532,17 @@ impl ExovanceGuiApp {
                 );
             }
         });
+        if n.total > 0 {
+            group(ui, |ui| {
+                row(
+                    ui,
+                    Mark::Monitor,
+                    "Масштабирование",
+                    "Режим вывода выбирается в панели NVIDIA.",
+                    |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
+                )
+            });
+        }
         heading(ui, self.t("Звук и устройства", "Sound and devices"));
         group(ui, |ui| {
             for (title, items) in [
@@ -532,12 +584,51 @@ impl ExovanceGuiApp {
             row(
                 ui,
                 Mark::Gear,
-                self.t("Устройства и прерывания", "Devices and interrupts"),
-                self.t(
-                    "Контроллеры USB и привязка IRQ к ядрам процессора.",
-                    "USB controllers and processor affinity.",
-                ),
-                |ui| self.quick_tool(ui, "Device Tweaker", "device_tweaker"),
+                "Энергосбережение устройств",
+                "Групповая запись USB недоступна. Можно проверить параметры питания Windows.",
+                |ui| self.quick_tool(ui, "Питание", "power_cpl"),
+            );
+        });
+        heading(ui, "Планы питания");
+        group(ui, |ui| {
+            for (name, choice) in [
+                ("LLC Balanced", PowerProfileChoice::FileBalanced),
+                ("LLC Ultimate", PowerProfileChoice::FileUltimate),
+            ] {
+                row(
+                    ui,
+                    Mark::Bolt,
+                    name,
+                    &format!("Сейчас · {}", s.power.active_name),
+                    |ui| {
+                        if action(ui, "Применить", !self.busy && s.power.active_guid.is_some())
+                        {
+                            self.send(WorkerCommand::ActivatePowerProfile(choice));
+                        }
+                    },
+                );
+            }
+            if let Some((id, before)) = self.power_undo {
+                row(
+                    ui,
+                    Mark::Timer,
+                    "Вернуть предыдущую схему",
+                    &before.to_string(),
+                    |ui| {
+                        if action(ui, "Вернуть", !self.busy && s.power.active_guid == Some(id))
+                        {
+                            self.send(WorkerCommand::PowerBack(id, before));
+                        }
+                    },
+                );
+            }
+            self.link_row(
+                ui,
+                Mark::Gear,
+                "Управление схемами",
+                "Сравнение AC и DC, экспорт и импорт .pow.",
+                "Открыть",
+                NavTab::Power,
             );
         });
         for err in &e.errors {
@@ -549,7 +640,7 @@ impl ExovanceGuiApp {
         let Some(s) = self.snapshot.clone() else {
             return;
         };
-        let editable = !self.demo && !self.busy;
+        let editable = !self.busy;
         section_header(
             ui,
             self.tab,
@@ -560,38 +651,16 @@ impl ExovanceGuiApp {
             ),
         );
         group(ui, |ui| {
-            for (id, title, desc, enable, disable) in [
-                (
-                    "game_bar",
-                    "Game Bar / DVR",
-                    self.t(
-                        "Оверлей и фоновая запись игр.",
-                        "Overlay and background capture.",
-                    ),
-                    tweaks::game_bar_enable_ops(),
-                    tweaks::game_bar_disable_ops(),
+            for (id, title, desc, enable, disable) in [(
+                "game_bar",
+                "Game Bar / DVR",
+                self.t(
+                    "Оверлей и фоновая запись игр.",
+                    "Overlay and background capture.",
                 ),
-                (
-                    "game_mode",
-                    self.t("Игровой режим", "Game Mode"),
-                    self.t(
-                        "Планирование ресурсов Windows для игр.",
-                        "Windows resource management for games.",
-                    ),
-                    tweaks::game_mode_enable_ops(),
-                    tweaks::game_mode_disable_ops(),
-                ),
-                (
-                    "fso",
-                    self.t("Полноэкранная оптимизация", "Fullscreen optimizations"),
-                    self.t(
-                        "Режим вывода полноэкранных игр.",
-                        "Presentation mode for fullscreen games.",
-                    ),
-                    tweaks::fso_enable_ops(),
-                    tweaks::fso_disable_ops(),
-                ),
-            ] {
+                tweaks::game_bar_enable_ops(),
+                tweaks::game_bar_disable_ops(),
+            )] {
                 let Some(cat) = s.category(id) else { continue };
                 let off = cat.summary.total > 0 && cat.summary.applied == cat.summary.total;
                 let on = matches_live(&cat.rows, &enable);
@@ -610,6 +679,20 @@ impl ExovanceGuiApp {
                     }
                 });
             }
+            row(
+                ui,
+                Mark::Driver,
+                "Приложение Xbox",
+                "Установка через Microsoft Store. Для некоторых игр требуется Game Pass.",
+                |ui| self.quick_tool(ui, "Поставить", "xbox"),
+            );
+            row(
+                ui,
+                Mark::Timer,
+                "Сбросить кэш шейдеров",
+                "В хранилище Windows выберите временные файлы и кэш шейдеров DirectX.",
+                |ui| self.quick_tool(ui, "Хранилище", "storage"),
+            );
             let disabled =
                 s.mpo.len() == 2 && s.mpo.iter().all(|r| r.status == RegDiffStatus::Applied);
             let stock = s.mpo.len() == 2
@@ -651,9 +734,14 @@ impl ExovanceGuiApp {
             let n = &s.nvidia;
             if n.total > 0 {
                 for (title, val) in [
-                    (self.t("Питание видеокарты", "GPU power mode"), &n.power),
-                    (self.t("Кэш шейдеров", "Shader cache"), &n.shader_cache),
-                    (self.t("Низкая задержка", "Low latency"), &n.low_latency),
+                    (
+                        self.t("Режим питания видеокарты", "GPU power mode"),
+                        &n.power,
+                    ),
+                    (
+                        self.t("Кэш шейдеров без лимита", "Shader cache limit"),
+                        &n.shader_cache,
+                    ),
                 ] {
                     row(
                         ui,
@@ -661,7 +749,7 @@ impl ExovanceGuiApp {
                         title,
                         val.as_deref()
                             .unwrap_or(self.t("Нет данных", "Unavailable")),
-                        |ui| self.quick_tool(ui, "Inspector", "nvpi"),
+                        |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
                     );
                 }
             }
@@ -676,6 +764,20 @@ impl ExovanceGuiApp {
                 ),
                 self.t("Параметры", "Settings"),
                 NavTab::WindowsKernel,
+            );
+            row(
+                ui,
+                Mark::Gear,
+                "Сжатие памяти",
+                "Состояние не подтверждено. Изменение недоступно.",
+                |_| {},
+            );
+            row(
+                ui,
+                Mark::Audio,
+                "Малый буфер звука",
+                "Размер буфера драйвера не определён.",
+                |ui| self.quick_tool(ui, "Звук", "sound_settings"),
             );
             for nic in s
                 .network_adapters
@@ -723,9 +825,6 @@ impl ExovanceGuiApp {
     }
 
     pub(super) fn look(&mut self, ui: &mut egui::Ui) {
-        let Some(s) = self.snapshot.clone() else {
-            return;
-        };
         section_header(
             ui,
             self.tab,
@@ -736,37 +835,77 @@ impl ExovanceGuiApp {
             ),
         );
         group(ui, |ui| {
-            for (m, title, desc, tool) in [
-                (
-                    Mark::Palette,
-                    self.t("Цвет и фон", "Colour and background"),
-                    self.t(
-                        "Системная тема и обои рабочего стола.",
-                        "System theme and desktop wallpaper.",
-                    ),
-                    "personalization",
-                ),
-                (
-                    Mark::Monitor,
-                    self.t("Масштаб", "Scale"),
-                    &format!("Studio  ·  {:.0}%", 100. * ui.painter().pixels_per_point()),
-                    "display_settings",
-                ),
-                (
-                    Mark::Timer,
-                    self.t("Дата и время", "Date and time"),
-                    self.t(
-                        "Часовой пояс и синхронизация часов.",
-                        "Time zone and clock synchronisation.",
-                    ),
-                    "datetime",
-                ),
-            ] {
-                row(ui, m, title, desc, |ui| {
-                    self.quick_tool(ui, "Windows", tool)
-                });
-            }
+            ui.add_space(12.);
+            ui.label(RichText::new("Оформление").family(semibold()));
+            ui.add_space(10.);
+            ui.columns(3, |cols| {
+                for (i, ui) in cols.iter_mut().enumerate() {
+                    let (r, res) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 100.),
+                        Sense::click(),
+                    );
+                    if res.clicked() {
+                        self.theme = i;
+                    }
+                    let slot = ui.painter().add(egui::Shape::Noop);
+                    draw_ribbon(
+                        ui,
+                        slot,
+                        r,
+                        [
+                            Color32::from_rgb(0, 83, 255),
+                            Color32::GRAY,
+                            Color32::LIGHT_BLUE,
+                        ][i],
+                    );
+                    let mut icon = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(egui::Rect::from_center_size(r.center(), Vec2::splat(44.))),
+                    );
+                    draw_exovance_emblem(&mut icon, 44.);
+                    if i == self.theme || res.has_focus() {
+                        ui.painter().rect_stroke(
+                            r,
+                            18.,
+                            Stroke::new(2.0_f32, Color32::WHITE),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(6.);
+                        ui.label(["Синее", "Графит", "Лёд"][i]);
+                    });
+                }
+            });
+            ui.add_space(8.);
+            row(ui,Mark::Palette,"Оформление Windows","Выше меняется подсветка Studio до закрытия окна. Обои и панель задач настраиваются отдельно.",|ui|self.quick_tool(ui,"Темы","themes"));
+            row(
+                ui,
+                Mark::Monitor,
+                "Прозрачность панели задач",
+                "Прозрачность и цвета выбираются в Windows.",
+                |ui| self.quick_tool(ui, "Оформление", "personalization"),
+            );
+            row(
+                ui,
+                Mark::Driver,
+                "StartAllBack",
+                "Управление установленными приложениями.",
+                |ui| self.quick_tool(ui, "Приложения", "apps"),
+            );
+            row(
+                ui,
+                Mark::Timer,
+                "Часовой пояс",
+                "Выберите регион и синхронизируйте часы в Windows.",
+                |ui| self.quick_tool(ui, "Часы", "datetime"),
+            );
         });
+    }
+    fn health_rows(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.snapshot.clone() else {
+            return;
+        };
         heading(ui, self.t("Проверка Windows", "Windows checks"));
         group(ui, |ui| {
             let h = &s.health;

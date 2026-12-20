@@ -315,6 +315,104 @@ pub fn activate_llc_balanced(runner: &mut impl PowerCommand, log: &mut Journal) 
     )
 }
 
+/// A failed activation must never overwrite a plan chosen concurrently, or
+/// remove a scheme that predated this invocation. Recovery deliberately
+/// bypasses Journal: a full log volume can itself have caused the failure.
+fn recover(runner: &mut impl PowerCommand, before: Uuid, id: Uuid, imported: bool) -> Result<()> {
+    let now = active(runner)?;
+    if now == id && now != before {
+        runner.command(&args(&["/setactive", &before.to_string()]))?;
+    } else if now != before {
+        bail!("Извне выбрана схема {now}. Её не меняли.");
+    }
+    if active(runner)? != before {
+        bail!("Windows не подтвердила возврат схемы {before}");
+    }
+    if imported && before != id && list(runner)?.iter().any(|s| s.id == id) {
+        runner.command(&args(&["/delete", &id.to_string()]))?;
+        if list(runner)?.iter().any(|s| s.id == id) {
+            bail!("Схема {before} активна, но временный импорт {id} остался");
+        }
+    }
+    Ok(())
+}
+
+fn checked_change(
+    runner: &mut impl PowerCommand,
+    before: Uuid,
+    target: Uuid,
+    name: &str,
+    commands: Vec<Vec<String>>,
+    log: &mut Journal,
+) -> Result<()> {
+    let backup = backup_active_scheme(runner, before, log)?;
+    let mut imported = false;
+    let mut attempted = false;
+    let result = (|| -> Result<()> {
+        for command in commands {
+            if active(runner)? != before {
+                bail!("Активная схема изменилась. Обновите план.");
+            }
+            if command[0] == "/import" {
+                log.event(
+                    "info",
+                    "power_import",
+                    "Импорт новой схемы питания",
+                    json!({"guid":target}),
+                )?;
+                let output = runner.command(&command)?;
+                imported = true;
+                log.output(&output)?;
+            } else {
+                attempted |= command[0] == "/setactive";
+                run_logged_power_command(runner, &command, log)?;
+            }
+        }
+        verify_activation(runner, name, target, before, &backup, log)
+    })();
+    if let Err(e) = result {
+        if !attempted && !imported {
+            return Err(e);
+        }
+        match recover(runner, before, target, imported) {
+            Ok(()) => bail!("{e:#}. Исходная схема {before} подтверждена."),
+            Err(reason) => bail!(
+                "{e:#}. Откат не подтверждён ({reason:#}). Копия схемы {before} сохранена в журнале."
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Restore by GUID, without rewriting the saved Windows or custom scheme.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn switch_back(
+    runner: &mut impl PowerCommand,
+    expected_current: Uuid,
+    before: Uuid,
+    log: &mut Journal,
+) -> Result<()> {
+    let schemes = list(runner)?;
+    let target = schemes
+        .iter()
+        .find(|s| s.id == before)
+        .context("Исходная схема недоступна. Автоматический импорт не выполнялся.")?;
+    if active(runner)? != expected_current {
+        bail!("Активная схема изменилась. Обновите план.");
+    }
+    if expected_current == before {
+        return Ok(());
+    }
+    checked_change(
+        runner,
+        expected_current,
+        before,
+        &target.name,
+        vec![args(&["/setactive", &before.to_string()])],
+        log,
+    )
+}
+
 pub fn activate(
     runner: &mut impl PowerCommand,
     source: &Path,
@@ -324,11 +422,36 @@ pub fn activate(
     let id = profile.id;
     let schemes = list(runner)?;
     let before = active(runner)?;
-    let backup = backup_active_scheme(runner, before, log)?;
-    for command in activation_plan(schemes.iter().any(|s| s.id == id), source, profile) {
-        run_logged_power_command(runner, &command, log)?;
+    let existing = schemes.iter().find(|s| s.id == id);
+    let embedded: Option<&[u8]> = if id == IMPORT_BALANCED.id {
+        Some(include_bytes!("../../POWER-PLAN/LLC_Balanced.pow"))
+    } else if id == IMPORT_ULTIMATE.id {
+        Some(include_bytes!("../../POWER-PLAN/LLC_Ultimate.pow"))
+    } else {
+        None
+    };
+    let mut commands = activation_plan(existing.is_some(), source, profile);
+    if let Some(bytes) = embedded {
+        if let Some(installed) = existing {
+            if installed.name != profile.name {
+                bail!("GUID {id} занят другой схемой. Существующую схему не меняли.");
+            }
+            if before == id {
+                return Ok(());
+            }
+            // Reuse a previous installation including the user's edits.
+            commands.retain(|c| c[0] == "/setactive");
+        } else if before == id
+            || std::fs::metadata(source)?.len() != bytes.len() as u64
+            || std::fs::read(source)? != bytes
+        {
+            bail!(
+                "Нельзя подтвердить источник {} или состояние схемы. Импорт отменён.",
+                profile.filename
+            );
+        }
     }
-    verify_activation(runner, profile.name, id, before, &backup, log)
+    checked_change(runner, before, id, profile.name, commands, log)
 }
 
 pub fn source_file(root: &Path, filename: &str) -> Result<PathBuf> {
@@ -711,6 +834,93 @@ mod tests {
         }
         assert!(activate_llc_balanced(&mut runner, &mut log).is_err());
         assert_eq!(runner.writes, 0);
+        drop(log);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    struct StagedPower {
+        profile: Profile,
+        current: Uuid,
+        installed: Option<String>,
+        fail_after_switch: bool,
+        writes: Vec<String>,
+    }
+    impl PowerCommand for StagedPower {
+        fn active_scheme(&mut self) -> Result<Uuid> {
+            Ok(self.current)
+        }
+        fn command(&mut self, c: &[String]) -> Result<String> {
+            if c[0] == "/list" {
+                let mut out = format!("GUID: {} (Previous)", EXOVANCE.id);
+                if let Some(name) = &self.installed {
+                    out.push_str(&format!("\nGUID: {} ({name})", self.profile.id));
+                }
+                return Ok(out);
+            }
+            self.writes.push(c[0].clone());
+            match c[0].as_str() {
+                "/export" => std::fs::write(&c[1], b"fixture")?,
+                "/import" => self.installed = Some("imported".into()),
+                "/changename" => self.installed = Some(c[2].clone()),
+                "/delete" => self.installed = None,
+                "/setactive" => {
+                    self.current = c[1].parse()?;
+                    if self.fail_after_switch && self.current == self.profile.id {
+                        bail!("simulated post-switch failure");
+                    }
+                }
+                _ => bail!("unexpected operation"),
+            }
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn v5_balanced_ultimate_recover_and_preserve_existing_plans() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut log = Journal::create(&root).unwrap();
+        for profile in [IMPORT_BALANCED, IMPORT_ULTIMATE] {
+            let src = source_file(
+                Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+                profile.filename,
+            )
+            .unwrap();
+            let mut runner = StagedPower {
+                profile,
+                current: EXOVANCE.id,
+                installed: None,
+                fail_after_switch: true,
+                writes: vec![],
+            };
+            assert!(activate(&mut runner, &src, profile, &mut log).is_err());
+            assert_eq!(runner.current, EXOVANCE.id);
+            assert!(runner.installed.is_none());
+            assert_eq!(
+                runner.writes,
+                [
+                    "/export",
+                    "/import",
+                    "/changename",
+                    "/setactive",
+                    "/setactive",
+                    "/delete"
+                ]
+            );
+            runner.writes.clear();
+            runner.installed = Some("Foreign".into());
+            assert!(activate(&mut runner, &src, profile, &mut log).is_err());
+            assert!(runner.writes.is_empty());
+            runner.installed = Some(profile.name.into());
+            assert!(activate(&mut runner, &src, profile, &mut log).is_err());
+            assert_eq!(runner.writes, ["/export", "/setactive", "/setactive"]);
+            runner.fail_after_switch = false;
+            activate(&mut runner, &src, profile, &mut log).unwrap();
+            assert_eq!(runner.current, profile.id);
+            assert!(switch_back(&mut runner, ARSENZA.id, EXOVANCE.id, &mut log).is_err());
+            switch_back(&mut runner, profile.id, EXOVANCE.id, &mut log).unwrap();
+            assert_eq!(runner.current, EXOVANCE.id);
+            assert_eq!(runner.installed.as_deref(), Some(profile.name));
+        }
         drop(log);
         std::fs::remove_dir_all(root).unwrap();
     }

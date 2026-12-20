@@ -635,11 +635,11 @@ fn ops_for_category(cat_id: &str) -> Option<Vec<RegEntrySpec>> {
         "game_bar" => Some(tweaks::game_bar_disable_ops()),
         "game_mode" => Some(tweaks::game_mode_disable_ops()),
         "mouse_accel" => Some(tweaks::mouse_acceleration_disable_ops()),
-        "notifications" => Some(tweaks::notifications_disable_ops()),
+
         "kernel" => Some(tweaks::clock_interrupts_core0_ops()),
         "mmcss" => Some(tweaks::mmcss_optimize_ops()),
         "mmcss_audio" => Some(tweaks::mmcss_fix_audio_stutters_ops()),
-        "uac" => Some(tweaks::uac_disable_ops()),
+
         "services_safe" => Some(tweaks::services_safe_disable_ops()),
         _ => None,
     }
