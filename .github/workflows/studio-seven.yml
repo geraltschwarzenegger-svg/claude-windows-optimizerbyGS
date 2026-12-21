@@ -2,6 +2,7 @@ name: Studio seven screens on Windows x64
 on:
   push:
     branches: ['feat/studio-native-seven']
+    paths-ignore: ['graphify-out/**','Exovance-Studio/graphify-out/**','docs/graphify/**','GRAPHIFY.md']
 
 permissions:
   contents: read
@@ -116,7 +117,7 @@ jobs:
             if ($hashes.Count -lt 8) { throw 'Expected distinct screens and preview' }
           }
           # Share only synthetic demo UI images, never diagnostics or live machine data.
-          foreach ($page in @('hardware', 'games', 'plan')) {
+          foreach ($page in @('hardware', 'games', 'plan', 'home', 'windows', 'maintenance', 'style', 'experiments')) {
             $bytes = [IO.File]::ReadAllBytes("$review\100\$page.png")
             $encoded = [Convert]::ToBase64String($bytes)
             for ($offset = 0; $offset -lt $encoded.Length; $offset += 4096) {

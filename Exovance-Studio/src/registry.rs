@@ -242,6 +242,7 @@ pub struct ApplyReport {
     pub backup_path: Option<PathBuf>,
     pub errors: Vec<String>,
     pub verify_mismatches: Vec<String>,
+    pub recovery: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -503,6 +504,18 @@ pub fn apply_with_backup<S: RegStore>(
     }
 
     report.failed += report.verify_mismatches.len();
+    if report.failed > 0 && report.created + report.updated + report.deleted > 0 {
+        if let Some(path) = report.backup_path.as_ref() {
+            let text = match restore_backup_file(store, path) {
+                Ok(r) => {
+                    report.errors.extend(r.errors);
+                    format!("Откат · восстановлено {}, удалено новых {}, без изменений {}, не подтверждено {}",r.restored,r.deleted,r.skipped,r.failed)
+                }
+                Err(e) => format!("Откат не подтверждён · {e:#}"),
+            };
+            report.recovery = Some(text);
+        }
+    }
     Ok(report)
 }
 
@@ -652,6 +665,9 @@ pub fn format_apply_summary(report: &ApplyReport) -> String {
         report.unchanged,
         report.failed
     );
+    if let Some(note) = &report.recovery {
+        out.push_str(&format!("\n{note}"));
+    }
     if let Some(path) = &report.backup_path {
         out.push_str(&format!("\n\nРезервная копия: {}", path.display()));
     }
@@ -1215,6 +1231,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn protected_settings_cannot_be_restored_by_a_backup() {
+        for key in [
+            r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+            r"SYSTEM\CurrentControlSet\Services\luafv",
+            r"Software\Policies\Microsoft\Windows Defender",
+        ] {
+            assert!(guard_target(key).is_err());
+        }
+    }
+    #[test]
+    fn partial_failure_restores_a_zero_and_removes_new_value() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut reg = MockRegistry::new();
+        reg.seed(Hive::Hkcu, "ready", "zero", RegValue::Dword(0));
+        let ops = [
+            RegEntrySpec::dword(Hive::Hkcu, "ready", "zero", 3, false),
+            RegEntrySpec::dword(Hive::Hkcu, "ready", "missing", 0, false),
+            RegEntrySpec::dword(Hive::Hkcu, "missing", "test", 9, false),
+        ];
+        let r = apply_with_backup(&mut reg, "partial", &ops, Some(&dir)).unwrap();
+        assert_eq!(r.failed, 1);
+        assert!(r.recovery.is_some());
+        assert_eq!(
+            reg.read_value(Hive::Hkcu, "ready", "zero").unwrap(),
+            Some(RegValue::Dword(0))
+        );
+        assert_eq!(
+            reg.read_value(Hive::Hkcu, "ready", "missing").unwrap(),
+            None
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn persistent_store_refuses_missing_backup_directory_before_any_io() {
         let ops = [RegEntrySpec::dword(Hive::Hkcu, "Test", "Value", 1, true)];

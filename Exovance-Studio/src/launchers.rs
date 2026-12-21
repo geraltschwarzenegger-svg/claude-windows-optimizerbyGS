@@ -198,33 +198,11 @@ mod display_native {
         attached
     }
 
-    pub fn apply_all() -> Result<Vec<String>> {
-        let displays = attached_displays();
-        if displays.is_empty() {
-            bail!("Активные мониторы для настройки герцовки не найдены.");
+    pub fn apply_display(expected: &super::DisplaySnapshot) -> Result<String> {
+        if !list_displays().contains(expected) {
+            bail!("Экран или список режимов изменился. Обновите данные и выберите экран ещё раз.");
         }
-
-        let mut lines = Vec::new();
-        let mut failed = false;
-        for (name, desc) in displays {
-            let wide = to_wide_null(&name);
-            let result = set_maximum(&wide);
-            let message = match result {
-                Ok(summary) => summary,
-                Err(err) => {
-                    failed = true;
-                    format!("{err:#}")
-                }
-            };
-            lines.push(format!("{name} ({desc}): {message}"));
-        }
-        if failed {
-            bail!("Не все мониторы подтверждены.\n{}", lines.join("\n"));
-        }
-        Ok(lines)
-    }
-
-    fn set_maximum(wide: &[u16]) -> Result<String> {
+        let wide = &to_wide_null(&expected.device_name);
         let Some(current) = read_current_mode(wide) else {
             bail!("Текущий режим неизвестен. Изменения пропущены.");
         };
@@ -232,6 +210,16 @@ mod display_native {
         let Some(best) = best_at_current_settings(Some(current), &candidates) else {
             bail!("Нет совместимых режимов для текущего разрешения и глубины цвета.");
         };
+        if (current.width, current.height, current.refresh, best.refresh)
+            != (
+                expected.current_width,
+                expected.current_height,
+                expected.current_hz,
+                expected.best_hz,
+            )
+        {
+            bail!("Режим изменился после подтверждения");
+        }
         if current == best {
             return Ok(format!(
                 "Уже активен максимум {}×{} при {} Гц",
@@ -277,7 +265,29 @@ mod display_native {
         if rc != DISP_CHANGE_SUCCESSFUL {
             bail!("Ошибка применения ({}: {rc})", format_disp_change_code(rc));
         }
-        verify_display_mode(best, read_current_mode(wide))?;
+        let after = read_current_mode(wide);
+        if let Err(e) = verify_display_mode(best, after) {
+            if after == Some(current) {
+                bail!("{e}. Сохранён исходный режим.");
+            }
+            if after.is_none() || read_current_mode(wide) != after {
+                bail!("{e}. Состояние нестабильно, откат не подтверждён.");
+            }
+            let previous = build_target_devmode(current);
+            let rc = unsafe {
+                ChangeDisplaySettingsExW(
+                    wide.as_ptr(),
+                    &previous,
+                    std::ptr::null_mut(),
+                    CDS_UPDATEREGISTRY,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc == DISP_CHANGE_SUCCESSFUL && read_current_mode(wide) == Some(current) {
+                bail!("{e}. Исходный режим восстановлен.");
+            }
+            bail!("{e}. Восстановление не подтверждено ({rc}).");
+        }
         Ok(format!(
             "Подтверждено {}×{} при {} Гц",
             best.width, best.height, best.refresh
@@ -306,7 +316,7 @@ mod display_native {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DisplaySnapshot {
     pub device_name: String,
     pub description: String,
@@ -396,13 +406,14 @@ pub fn launch_tool_by_id(
     }
 }
 
-/// Applies the highest supported refresh rate on each active display using native Win32 GDI.
+/// Applies the highest supported refresh rate on a confirmed display output using native Win32 GDI.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn apply_highest_refresh_rate(log: &mut Journal) -> Result<String> {
+pub fn apply_highest_refresh_rate(log: &mut Journal, display: &DisplaySnapshot) -> Result<String> {
     host::require_windows()?;
     #[cfg(windows)]
     {
-        let lines = display_native::apply_all().inspect_err(|err| {
+        log.event("info","display_before","Исходный режим",json!({"display":display.device_name,"width":display.current_width,"height":display.current_height,"hz":display.current_hz,"target":display.best_hz}))?;
+        let summary = display_native::apply_display(display).inspect_err(|err| {
             let _ = log.event(
                 "error",
                 "display_refresh_unconfirmed",
@@ -410,19 +421,18 @@ pub fn apply_highest_refresh_rate(log: &mut Journal) -> Result<String> {
                 json!({}),
             );
         })?;
-        let summary = lines.join("\n");
         log.output(&summary)?;
         log.event(
             "info",
             "display_refresh_applied",
             "Выполнена настройка максимальной частоты обновления экрана",
-            json!({"results": lines}),
+            json!({"result":summary}),
         )?;
         Ok(summary)
     }
     #[cfg(not(windows))]
     {
-        let _ = log;
+        let _ = (log, display);
         bail!("Требуется Windows x64")
     }
 }
@@ -596,7 +606,7 @@ mod tests {
     fn highest_refresh_rate_requires_windows_on_non_windows() {
         let root = std::env::temp_dir().join(format!("exovance-hz-{}", Uuid::new_v4()));
         let mut log = Journal::create(&root).unwrap();
-        assert!(apply_highest_refresh_rate(&mut log).is_err());
+        assert!(apply_highest_refresh_rate(&mut log, &DisplaySnapshot::default()).is_err());
         drop(log);
         fs::remove_dir_all(root).unwrap();
     }

@@ -26,11 +26,12 @@ pub(super) fn snapshot() -> FullPcSnapshot {
         hz: 420,
         max_hz: 420,
         primary: true,
+        output: "DISPLAY1".into(),
         adapter: String::new(),
     });
     s.equipment.outputs.push("Динамики (USB Audio)".into());
     s.equipment.inputs.push("Микрофон (USB Audio)".into());
-    s.nvidia.power = Some("Prefer maximum performance".into());
+
     s.nvidia.shader_cache = Some("Unlimited".into());
     s.nvidia.gsync = Some("Off".into());
     s.nvidia.settings.push(nvidia::Setting {
@@ -44,6 +45,7 @@ pub(super) fn snapshot() -> FullPcSnapshot {
     });
     s.nvidia.total = 1;
     s.nvidia.power = Some("Adaptive".into());
+    s.mmcss_start = Some(2);
     s.health.media_sessions = Some(1);
     s.health.reserved_storage = Some(true);
     for svc in &mut s.services {

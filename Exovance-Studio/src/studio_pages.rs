@@ -210,7 +210,7 @@ fn row(
     action: impl FnOnce(&mut egui::Ui),
 ) {
     let full = ui.available_width();
-    let action_space = if full < 580. { 134. } else { 170. };
+    let action_space = if full < 580. { 150. } else { 183. };
     let area = ui
         .horizontal(|ui| {
             ui.set_width(full);
@@ -219,7 +219,7 @@ fn row(
             symbol(ui, mark, 19., TEXT_PRIMARY);
             ui.vertical(|ui| {
                 ui.set_width((full - action_space - 43.).max(164.));
-                ui.add_space(11.);
+                ui.add_space(10.);
                 ui.label(
                     RichText::new(title)
                         .size(14.5)
@@ -232,7 +232,7 @@ fn row(
                         .size(13.)
                         .color(Color32::from_rgb(188, 188, 204)),
                 );
-                ui.add_space(11.);
+                ui.add_space(10.);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), action);
         })
@@ -246,7 +246,7 @@ fn row(
         y,
         Stroke::new(
             1. / ui.painter().pixels_per_point(),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            Color32::from_rgb(34, 35, 43),
         ),
     );
 }
@@ -329,11 +329,7 @@ impl ExovanceGuiApp {
 
     fn quick_tool(&mut self, ui: &mut egui::Ui, caption: &str, tool: &str) {
         if action(ui, caption, !self.busy && !self.demo) {
-            self.send(if tool == "hz" {
-                WorkerCommand::ApplyMaxRefreshRate
-            } else {
-                WorkerCommand::LaunchTool(tool.into())
-            });
+            self.send(WorkerCommand::LaunchTool(tool.into()));
         }
     }
 
@@ -433,7 +429,16 @@ impl ExovanceGuiApp {
                         v.error.is_none() && v.current.is_some() && v.current != Some(v.expected)
                     })
                     .count();
-                let info=n.error.clone().unwrap_or_else(||if n.total==0{"Драйвер не подтвердил доступ к профилю.".to_string()}else{format!("NVIDIA V5 · совпало {} из {} · изменений {changes} · пропущено {}. Глобальный профиль.",n.matched,n.total,n.unavailable)});
+                let info = n.error.clone().unwrap_or_else(|| {
+                    if n.total == 0 {
+                        "Драйвер не подтвердил доступ к профилю.".to_string()
+                    } else {
+                        format!(
+                            "V5 · совпало {} из {} · изменений {changes} · пропущено {}",
+                            n.matched, n.total, n.unavailable
+                        )
+                    }
+                });
                 row(ui, Mark::Palette, "Профиль LLC", &info, |ui| {
                     if action(
                         ui,
@@ -470,7 +475,7 @@ impl ExovanceGuiApp {
         });
         heading(ui, self.t("Экран", "Display"));
         group(ui, |ui| {
-            for (i, d) in e.monitors.iter().enumerate() {
+            for d in &e.monitors {
                 let hz = |x: u32| {
                     if x > 1 {
                         format!("{} {}", x, self.t("Гц", "Hz"))
@@ -487,8 +492,16 @@ impl ExovanceGuiApp {
                     hz(d.max_hz)
                 );
                 row(ui, Mark::Monitor, &d.name, &detail, |ui| {
-                    if i == 0 && e.monitors.iter().any(|d| d.max_hz > d.hz && d.hz > 1) {
-                        self.quick_tool(ui, self.t("Макс. на всех", "Max on all"), "hz");
+                    if let Some(live) = s.displays.iter().find(|x| {
+                        x.device_name == d.output
+                            && x.current_hz == d.hz
+                            && x.best_hz == d.max_hz
+                            && x.current_hz > 1
+                            && x.best_hz > x.current_hz
+                    }) {
+                        if action(ui, "Выставить максимум", !self.busy) {
+                            self.send(WorkerCommand::ApplyMaxRefreshRate(live.clone()));
+                        }
                     } else {
                         self.quick_tool(ui, self.t("Экран", "Display"), "display_settings");
                     }

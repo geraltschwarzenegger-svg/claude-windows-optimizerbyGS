@@ -321,7 +321,7 @@ pub fn capture_profile_from_snapshot(snap: &FullPcSnapshot) -> PcProfile {
     }
 
     for cat in &snap.categories {
-        if cat.id == "services_full" {
+        if matches!(cat.id, "services_full" | "uac" | "notifications") {
             continue;
         }
         if cat.summary.total > 0 && cat.summary.applied == cat.summary.total {

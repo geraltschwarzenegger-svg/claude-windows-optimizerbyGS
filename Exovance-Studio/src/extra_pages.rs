@@ -89,10 +89,8 @@ impl ExovanceGuiApp {
                     }
                 });
             }
-            WorkerCommand::ApplyMaxRefreshRate => {
-                for m in &s.equipment.monitors {
-                    ui.label(format!("{} · {} → {} Гц", m.name, m.hz, m.max_hz));
-                }
+            WorkerCommand::ApplyMaxRefreshRate(d) => {
+                ui.label(format!("{} × {}. Затронут только выбранный выход, в том числе клоны. Если режим не подтвердится, Studio попробует вернуть исходную частоту. При запросе Windows потребуется перезагрузка.",d.current_width,d.current_height));
             }
             _ => {}
         }
@@ -408,7 +406,8 @@ impl ExovanceGuiApp {
                             });
                         }
                     }
-                    if action(ui, "Звук заикается", !self.busy) {
+                    if action(ui, "Звук заикается", !self.busy && s.mmcss_start.is_some())
+                    {
                         self.send(WorkerCommand::ApplyOps {
                             title: "Профиль звука MMCSS".into(),
                             ops: tweaks::mmcss_fix_audio_stutters_ops(),

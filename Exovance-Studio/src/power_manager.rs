@@ -993,7 +993,7 @@ pub fn export_scheme_pow(scheme: Uuid, out_path: &std::path::Path) -> Result<std
         std::fs::create_dir_all(parent)?;
     }
     if out_path.exists() {
-        let _ = std::fs::remove_file(out_path);
+        bail!("Файл экспорта уже существует.");
     }
     let _ = crate::host::run(
         "powercfg.exe",
@@ -1003,6 +1003,9 @@ pub fn export_scheme_pow(scheme: Uuid, out_path: &std::path::Path) -> Result<std
             scheme.to_string(),
         ],
     )?;
+    if std::fs::metadata(out_path)?.len() == 0 {
+        bail!("Windows создала пустой файл схемы.");
+    }
     Ok(out_path.to_path_buf())
 }
 

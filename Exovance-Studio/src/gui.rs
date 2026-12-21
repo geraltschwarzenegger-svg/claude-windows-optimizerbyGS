@@ -200,10 +200,11 @@ enum WorkerCommand {
         visible: bool,
     },
     RestoreBackup(BackupSnapshot),
-    ApplyMaxRefreshRate,
+    ApplyMaxRefreshRate(launchers::DisplaySnapshot),
     LaunchTool(String),
     V5(Box<nvidia::NvidiaAudit>, bool),
     PowerBack(Uuid, Uuid),
+    ConfirmedPower(PowerProfileChoice, Uuid),
     ExportDiagnostics,
     SaveProfile,
     DeleteProfile,
@@ -439,6 +440,7 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn setup_midnight_violet_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_CARD;
@@ -638,12 +640,15 @@ impl ExovanceGuiApp {
             WorkerCommand::ApplyGpu { ops,.. } if ops.iter().any(|op| matches!(op.action,registry::RegAction::DeleteValue)) => self.t(
                 "Параметры будут удалены, включая ранее заданные драйвером. Для возврата прежних значений используйте копию.",
                 "This removes settings including existing driver values. Restore a backup to recover previous values."),
-            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileBalanced | PowerProfileChoice::FileUltimate)=>self.t("Studio экспортирует активную схему и включит выбранную. Если она уже установлена через Studio, её параметры сохранятся. Ultimate может повысить нагрев и расход батареи.","Studio exports the current plan and activates the selection. Existing Studio imports are reused. Ultimate may increase heat and battery drain."),
+            WorkerCommand::V5(..)=>self.t("Проверьте значения до записи. Настройки действуют на все игры.","Review changes for all games."),
+            WorkerCommand::PowerBack(..)|WorkerCommand::SwitchPowerScheme(_)=>self.t("Windows переключит активную схему.","Windows will switch power plans."),
+            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileBalanced)=>self.t("Studio экспортирует активную схему и включит Balanced. Ранее импортированная схема сохраняет ваши правки.","The current plan is exported before switching to Balanced."),
+            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileUltimate)=>self.t("Studio экспортирует активную схему и включит выбранную. Если она уже установлена через Studio, её параметры сохранятся. Ultimate может повысить нагрев и расход батареи.","Studio exports the current plan and activates the selection. Existing Studio imports are reused. Ultimate may increase heat and battery drain."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::ModerationOff|NetworkMode::ModerationOn,..}=>self.t("Изменится модерация прерываний одного адаптера. Возможен рост нагрузки на ЦП. После перезагрузки нажмите F5.","Changes interrupt moderation on one adapter. CPU usage may increase. Press F5 after restarting."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::Revert,..}=>self.t("Удаляются все параметры из сетевого набора, включая общие настройки NDIS. Для возврата прежних значений используйте копию.","Deletes the full adapter preset and shared NDIS settings. Use a backup to restore previous values."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::PowersavingOff,..}=>self.t("Может прерваться подключение. Пробуждение через сеть будет отключено.","Connectivity may be interrupted. Wake-on-LAN will be disabled."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::OriginalLlc,..}=>self.t("Может прерваться подключение. Параметры NDIS влияют на всю систему.","Connectivity may be interrupted. NDIS settings affect the whole system."),
-            WorkerCommand::SetPowerIdleDisable{..}|WorkerCommand::ApplyPowerBaseline(_)=>self.t("Изменения затронут текущую схему питания от сети и батареи. Возможен рост температуры и энергопотребления. Сначала экспортируйте схему, если хотите сохранить исходные настройки.","Changes affect the active plan on AC and battery. Heat and power use may increase. Export the plan first to preserve current values."),
+            WorkerCommand::SetPowerIdleDisable{..}|WorkerCommand::ApplyPowerBaseline(_)=>self.t("Изменения затронут текущую схему питания от сети и батареи. Возможен рост температуры и энергопотребления. Перед изменением Studio экспортирует схему в .pow.","Changes affect the active plan on AC and battery. Heat and power use may increase. Studio exports a .pow backup first."),
             WorkerCommand::ApplyGpu { .. } => self.t(
                 "Параметры LLC могут влиять на энергопотребление, нагрев и стабильность драйвера.",
                 "LLC settings may affect power, heat and stability.",
@@ -652,7 +657,8 @@ impl ExovanceGuiApp {
                 "Старая копия. Откат может перезаписать более новые значения реестра.",
                 "Legacy backup. Restoring may overwrite newer registry values.",
             ),
-            WorkerCommand::DeletePowerScheme(_) | WorkerCommand::DeleteProfile => self.t(
+            WorkerCommand::DeletePowerScheme(_) | WorkerCommand::WritePowerSetting{..} | WorkerCommand::RenamePowerScheme{..}=>self.t("Studio сначала экспортирует схему в файл .pow в папку журнала. Перезагрузка обычно не нужна.","Studio exports a .pow backup first. Normally no restart is required."),
+            WorkerCommand::DeleteProfile => self.t(
                 "Удаление нельзя отменить.","Deletion cannot be undone.",
             ),
             WorkerCommand::AcceptStartup(_) => self.t("Сохранится только список Run для сравнения. Программы останутся как есть.","This saves the Run inventory for comparison. No programs will be switched on or off."),
@@ -727,13 +733,10 @@ impl ExovanceGuiApp {
             WorkerCommand::SetPowerIdleDisable { value, .. } => {
                 Some(format!("IDLEDISABLE = {value}  ·  AC / DC"))
             }
-            WorkerCommand::ApplyMaxRefreshRate => Some(
-                self.t(
-                    "Максимальная частота на всех активных экранах без смены разрешения",
-                    "Highest refresh on all active displays at current resolution",
-                )
-                .into(),
-            ),
+            WorkerCommand::ApplyMaxRefreshRate(d) => Some(format!(
+                "{} · {} · {} → {} Гц",
+                d.device_name, d.description, d.current_hz, d.best_hz
+            )),
             WorkerCommand::ActivatePowerProfile(choice) => Some(format!(
                 "{} · {}",
                 self.t("Активировать схему", "Activate plan"),
@@ -806,6 +809,18 @@ impl ExovanceGuiApp {
             self.toast = Some((LogLevel::Warn, text.into()));
             return;
         }
+        let cmd = if let WorkerCommand::ActivatePowerProfile(choice) = cmd {
+            let Some(before) = self.snapshot.as_ref().and_then(|s| s.power.active_guid) else {
+                self.toast = Some((
+                    LogLevel::Warn,
+                    "Текущая схема неизвестна. Обновите снимок.".into(),
+                ));
+                return;
+            };
+            WorkerCommand::ConfirmedPower(choice, before)
+        } else {
+            cmd
+        };
         if let WorkerCommand::LoadPowerTree(id) = &cmd {
             self.power_mgr_requested = Some(*id);
             self.power_mgr_loaded_for = None;
@@ -1040,6 +1055,38 @@ fn worker_loop(
                 }
             }
         }
+        let export_first = match &cmd {
+            WorkerCommand::SetPowerIdleDisable { scheme, .. }
+            | WorkerCommand::WritePowerSetting { scheme, .. }
+            | WorkerCommand::ApplyPowerBaseline(scheme)
+            | WorkerCommand::DeletePowerScheme(scheme)
+            | WorkerCommand::RenamePowerScheme { scheme, .. } => Some(*scheme),
+            _ => None,
+        };
+        if let Some(scheme) = export_first {
+            let path = journal
+                .as_ref()
+                .expect("journal required for writes")
+                .directory
+                .join(format!("before-{scheme}-{}.pow", Uuid::new_v4()));
+            if let Err(e) = power_manager::export_scheme_pow(scheme, &path) {
+                worker_toast(
+                    &evt_tx,
+                    &ctx,
+                    LogLevel::Error,
+                    format!("Экспорт .pow не подтверждён. Изменения отменены. {e:#}"),
+                );
+                let _ = evt_tx.send(WorkerEvent::Busy(false));
+                ctx.request_repaint();
+                continue;
+            }
+            worker_log(
+                &evt_tx,
+                &ctx,
+                LogLevel::Info,
+                format!("Копия схемы · {}", path.display()),
+            );
+        }
         let cmd = if let WorkerCommand::ApplyGpu {
             expected,
             title,
@@ -1115,7 +1162,7 @@ fn worker_loop(
                                     }),
                                 );
                             }
-                            let summary = format!(
+                            let mut summary = format!(
                                 "{title}: создано {}, обновлено {}, удалено {}, без изм. {}, подтверждено {}/{}, ошибок {}",
                                 report.created,
                                 report.updated,
@@ -1125,6 +1172,11 @@ fn worker_loop(
                                 report.total,
                                 report.failed
                             );
+                            if let Some(ref undo) = report.recovery {
+                                summary.push_str(&format!(" · {undo}"));
+                            } else if report.created + report.updated + report.deleted > 0 {
+                                summary.push_str(" · Для проверки перезагрузите ПК вручную.");
+                            }
                             let level = if report.failed > 0 || !report.verify_mismatches.is_empty()
                             {
                                 LogLevel::Warn
@@ -1193,6 +1245,11 @@ fn worker_loop(
                                 report.total,
                                 report.failed
                             );
+                            let msg = if let Some(ref r) = report.recovery {
+                                format!("{msg} · {r}")
+                            } else {
+                                format!("{msg} · Перезагрузите ПК вручную и нажмите F5.")
+                            };
                             let lvl = if report.failed > 0 {
                                 LogLevel::Warn
                             } else {
@@ -1213,8 +1270,17 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::ActivatePowerProfile(choice) => {
-                if !can_write {
+            WorkerCommand::ActivatePowerProfile(_) => unreachable!("confirmation required"),
+            WorkerCommand::ConfirmedPower(choice, expected) => {
+                if power::active(&mut power::WindowsPower).ok() != Some(expected) {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Активная схема изменилась. План отменён, выберите заново.",
+                    );
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                } else if !can_write {
                     worker_toast(
                         &evt_tx,
                         &ctx,
@@ -1284,28 +1350,30 @@ fn worker_loop(
                 }
             }
             WorkerCommand::SwitchPowerScheme(guid) => {
-                if !can_write {
-                    worker_toast(
-                        &evt_tx,
-                        &ctx,
-                        LogLevel::Warn,
-                        "Нужны права Администратора для смены схемы питания.",
-                    );
-                } else {
-                    let mut pb = WinPowerBackend;
-                    match pb.set_active_scheme(guid) {
-                        Ok(()) => {
-                            let msg = format!("Активная схема переключена на {guid}");
-                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
-                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                if let Some(log) = journal.as_mut() {
+                    let mut runner = power::WindowsPower;
+                    let result = power::active(&mut runner).and_then(|before| {
+                        power::switch_back(&mut runner, before, guid, log)?;
+                        if before != guid {
+                            let _ = evt_tx.send(WorkerEvent::PowerUndo(Some((guid, before))));
                         }
-                        Err(err) => {
-                            let msg = format!("Ошибка переключения схемы: {err:#}");
-                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
-                        }
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Success,
+                            format!("Подтверждена активная схема {guid}"),
+                        ),
+                        Err(e) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Error,
+                            format!("Переключение схемы · {e:#}"),
+                        ),
                     }
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                 }
             }
             WorkerCommand::ApplyPowerBaseline(guid) => {
@@ -1631,6 +1699,12 @@ fn worker_loop(
                     let mut store = WindowsRegistry::new();
                     let backup_dir = log.directory.clone();
                     match power_manager::unhide_all_power_settings(&mut store, &backup_dir, log) {
+                        Ok(report) if report.failed > 0 => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            registry::format_apply_summary(&report),
+                        ),
                         Ok(report) => {
                             let msg = format!(
                                 "Раскрыты скрытые параметры питания Windows: обновлено {}, без изменений {}, ошибок {} (JSON-бэкап создан).",
@@ -1681,6 +1755,12 @@ fn worker_loop(
                         visible,
                         Some(&log.directory),
                     ) {
+                        Ok(report) if report.failed > 0 => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            registry::format_apply_summary(&report),
+                        ),
                         Ok(_) => {
                             let msg = if visible {
                                 format!(
@@ -1746,9 +1826,9 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::ApplyMaxRefreshRate => {
+            WorkerCommand::ApplyMaxRefreshRate(d) => {
                 let res = match journal.as_mut() {
-                    Some(log) => launchers::apply_highest_refresh_rate(log),
+                    Some(log) => launchers::apply_highest_refresh_rate(log, &d),
                     None => bail_read_only(),
                 };
                 match res {
@@ -2217,22 +2297,35 @@ impl eframe::App for ExovanceGuiApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin {
                 left: 10,
-                right: 30,
+                right: 24,
                 top: 8,
                 bottom: 13,
             }))
             .show(ctx, |ui| {
                 ambience(ui, ui.max_rect(), false);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("studio_tint"),
+                        [
+                            Color32::from_rgb(0, 83, 255),
+                            Color32::GRAY,
+                            Color32::LIGHT_BLUE,
+                        ][self.theme],
+                    )
+                });
                 self.title_bar(ui);
                 ui.spacing_mut().item_spacing.y = 6.;
-                ui.add_space(11.);
+                ui.add_space(6.);
+                if let Some((lvl, ref msg)) = self.toast.clone() {
+                    ScrollArea::vertical()
+                        .id_salt("studio_status")
+                        .max_height(105.)
+                        .show(ui, |ui| self.render_toast(ui, lvl, msg));
+                }
                 ScrollArea::vertical()
                     .id_salt(("main_scroll", self.tab as usize))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some((lvl, ref msg)) = self.toast.clone() {
-                            self.render_toast(ui, lvl, msg);
-                        }
                         if self.snapshot.is_none() {
                             card_frame().show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -2337,7 +2430,7 @@ impl ExovanceGuiApp {
             ui.add_space(7.);
             draw_exovance_emblem(ui, 42.);
         });
-        ui.add_space(17.);
+        ui.add_space(12.);
         for (tab, ru, en) in [
             (NavTab::Dashboard, "Главная", "Home"),
             (NavTab::Hardware, "Железо", "Hardware"),
@@ -2363,7 +2456,8 @@ impl ExovanceGuiApp {
                     rect,
                     8.0,
                     if fade > 0. {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, (25. * fade) as u8)
+                        Color32::from_rgb(31, 32, 42)
+                            .lerp_to_gamma(Color32::from_rgb(39, 40, 52), fade)
                     } else {
                         BG_CARD_ALT
                     },
@@ -2406,10 +2500,12 @@ impl ExovanceGuiApp {
         }
         ui.add_space((height - (ui.cursor().top() - top) - 73.).max(10.));
         ui.horizontal(|ui| {
-            if ui.small_button(self.t("Подробнее", "More")).clicked() {
+            ui.spacing_mut().button_padding.x = 4.;
+            ui.spacing_mut().item_spacing.x = 5.;
+            if ui.small_button(self.t("Ещё", "More")).clicked() {
                 self.tab = NavTab::Details;
             }
-            if ui.small_button(self.t("Журнал", "Log")).clicked() {
+            if ui.small_button(self.t("Лог", "Log")).clicked() {
                 self.console_open = !self.console_open;
             }
             if ui.small_button(self.t("EN", "RU")).clicked() {
@@ -6363,8 +6459,8 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
         (-0.26, rgb(120, 117, 131)),
         (-0.259, rgb(5, 5, 11)),
         (-0.19, rgb(3, 3, 14)),
-        (-0.10, rgb(10, 8, 66)),
-        (-0.058, rgb(38, 20, 161)),
+        (-0.10, rgb(1, 8, 58)),
+        (-0.058, rgb(3, 37, 166)),
         (-0.032, tint),
         (-0.012, rgb(101, 199, 255)),
         (0., rgb(254, 248, 255)),
@@ -6385,7 +6481,7 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
         let edge = (radius - y.min(h - y)).max(0.);
         let inset = radius - (radius * radius - edge * edge).max(0.).sqrt();
         let crest =
-            0.82 + 0.082 * (v * std::f32::consts::PI - 1.6).sin() + 0.035 * (v * 5.2 + 0.5).cos();
+            0.811 + 0.151 * (v * 2.52 - 0.8).sin() + 0.005 * (v * std::f32::consts::TAU).cos();
         for (i, (dx, color)) in stops.iter().enumerate() {
             let t = if *dx <= -0.259 {
                 *dx + 0.11 * (0.5 - v) + 0.76 - crest
@@ -6398,7 +6494,18 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
             } else {
                 1.
             };
-            mesh.colored_vertex(rect.min + egui::vec2(x, y), color.gamma_multiply(shade));
+            let mut ink = color.gamma_multiply(shade);
+            if tint == Color32::GRAY {
+                let v = ((u16::from(ink.r()) + u16::from(ink.g()) + u16::from(ink.b())) / 3) as u8;
+                ink = Color32::from_gray(v);
+            } else if tint == Color32::LIGHT_BLUE {
+                ink = Color32::from_rgb(
+                    ink.b().saturating_add(12),
+                    ink.g().saturating_add(16),
+                    ink.r().saturating_add(45),
+                );
+            }
+            mesh.colored_vertex(rect.min + egui::vec2(x, y), ink);
             if j > 0 && i > 0 {
                 let k = j * n + i as u32;
                 mesh.add_triangle(k - n - 1, k - 1, k);
@@ -6459,7 +6566,7 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
                 ui.painter().circle(
                     r.center(),
                     radius,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                    Color32::from_rgb(29, 30, 36),
                     Stroke::new(1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 54)),
                 );
                 let size = radius * 0.78;
@@ -6471,7 +6578,10 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
                 draw_nav_icon(&mut icon, tab, size, Color32::WHITE);
                 ui.add_space(if large { 5. } else { 2. });
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.71 - radius * 2. - 48.).max(230.));
+                    if large {
+                        ui.add_space(31.);
+                    }
+                    ui.set_width((width * 0.73 - radius * 2. - 48.).max(225.));
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.label(
                         RichText::new(title)
@@ -6491,9 +6601,11 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
         ui,
         slot,
         banner.response.rect,
-        Color32::from_rgb(0, 83, 255),
+        ui.ctx()
+            .data(|d| d.get_temp::<Color32>(egui::Id::new("studio_tint")))
+            .unwrap_or(ACCENT_GPU),
     );
-    ui.add_space(3.);
+    ui.add_space(5.);
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
