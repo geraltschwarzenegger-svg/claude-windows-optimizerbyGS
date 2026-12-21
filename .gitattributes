@@ -22,3 +22,4 @@ POWER-PLAN/Install-Balanced-LLC.bat -text whitespace=cr-at-eol
 Exovance-Studio/src/** linguist-vendored=false linguist-generated=false
 EXOVANCE-RUST/src/** linguist-vendored=false linguist-generated=false
 Exovance-DeviceTweaker/src/** linguist-vendored=false linguist-generated=false
+# End of Linguist rules
