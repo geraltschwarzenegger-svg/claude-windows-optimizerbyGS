@@ -105,3 +105,6 @@ cargo build --release --locked
 .\target\release\Exovance-Studio.exe --diagnose --diagnose-output "$env:TEMP\exovance-diag.json"
 .\target\release\Exovance-Studio.exe --demo
 ```
+
+## 4. Актуальный релиз
+- [Exovance Studio 0.0.1](https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/releases/tag/exovance-studio-v0.0.1) (Windows x64, SHA-256: `BD187CB2588BA10EE42227D78BC8E8FAB9E982A10997DDDB99D2E4A790FD802E`)
