@@ -1,5 +1,5 @@
 # Keep the original CMD byte-for-byte and preserve the v2 Windows CRLF payload.
-Low-Latency-Corp-Menu_SPI_24H2_VisualizationFix.cmd -text
+Low-Latency-Corp-Menu_SPI_24H2_VisualizationFix.cmd -text linguist-vendored
 Low-Latency-Corp-Menu_v2.cmd -text whitespace=cr-at-eol
 
 # Preserve the standalone Windows launcher CRLF bytes.
@@ -10,11 +10,15 @@ DEVICE-TWEAKER/DEVICE-TWEAKER-UPDATE-2026-LLG-X-LLC-UPDATED.ps1 -text
 DEVICE-TWEAKER-V2/** -text
 Resources/NVIDIA-PROFILE-INSPECTOR/** -text whitespace=cr-at-eol
 
-# Original third-party Device Tweaker bundled alongside the maintained v2 fork.
+# Original third-party Device Tweaker and legacy embedded-payload PS1 bundle
+# superseded by native C# Exovance-DeviceTweaker and Rust Exovance-Studio.
 DEVICE-TWEAKER/** linguist-vendored
+DEVICE-TWEAKER-V2/Exovance-DeviceTweaker-v2.ps1 linguist-vendored
 
 # Keep the standalone Balanced installer in CMD-compatible CRLF.
 POWER-PLAN/Install-Balanced-LLC.bat -text whitespace=cr-at-eol
 
-# Exovance Device Tweaker 3.0 (.NET 10 C# native)
+# Active native projects counted by GitHub Linguist
+Exovance-Studio/src/** linguist-vendored=false linguist-generated=false
+EXOVANCE-RUST/src/** linguist-vendored=false linguist-generated=false
 Exovance-DeviceTweaker/src/** linguist-vendored=false linguist-generated=false
