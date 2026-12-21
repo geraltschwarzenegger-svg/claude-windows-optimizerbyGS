@@ -1,0 +1,3426 @@
+{
+  "code_revision": "84f19c02a5beb3df6c161e61fbf339a4dfba1a20",
+  "semantics": "Контрольные точки для чтения, не добавленные вызовы AST. Тесты раздела не гарантируют проверку каждого клика.",
+  "routes": [
+    {
+      "id": "LLC-17",
+      "page": "Окно",
+      "label": "Слева 1–7 · Главная → Железо → Игры → Windows → Обслуживание → Вид и время → Эксперименты",
+      "status": "Навигация",
+      "studio": "Семь разделов в порядке референса. Ctrl+1…7. Дополнительные инструменты через «Ещё».",
+      "reference_line": 17,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2414,
+          "ids": [
+            "src_gui_exovanceguiapp_render_sidebar"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2679,
+          "ids": [
+            "src_gui_exovanceguiapp_render_dashboard"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Выбор одноимённого раздела, смена заголовка и видимых групп в окне",
+      "reference_confirmation": "Сразу, подсветка пункта и прокрутка к началу. Внутренний переход к карточке дополнительно прокручивает её в поле зрения",
+      "reference_evidence": "T857–863, 1681–1686, 1745–1815"
+    },
+    {
+      "id": "LLC-18",
+      "page": "Окно",
+      "label": "Верх справа · свернуть, закрыть",
+      "status": "Частично",
+      "studio": "Свернуть, закрыть, перетащить окно, двойной щелчок по строке заголовка. Возврат к одному экземпляру не проверен.",
+      "reference_line": 18,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2368,
+          "ids": [
+            "src_gui_exovanceguiapp_title_bar"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Окно. Повторный запуск возвращает существующее окно на передний план",
+      "reference_confirmation": "При установке драйвера вопрос о прерывании, для ряда фоновых задач закрытие блокируется с пояснением. При закрытии возможна отложенная запись ползунков",
+      "reference_evidence": "T325–334, 836–837, 1678–1679, 2998, 3011, 3109–3122"
+    },
+    {
+      "id": "LLC-19",
+      "page": "Окно",
+      "label": "Диалог над страницей · основное действие, «Отмена», «Понятно»",
+      "status": "Реализовано",
+      "studio": "План перед записью. Escape и «Отмена» снимают запрос. Подтверждение в демо недоступно.",
+      "reference_line": 19,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 677,
+          "ids": [
+            "src_gui_exovanceguiapp_send"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 4,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_plan_details"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 798,
+          "ids": [
+            "src_gui_exovanceguiapp_dispatch"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Возвращает ответ инициатору или закрывает пояснение",
+      "reference_confirmation": "Только положительный ответ продолжает подтверждаемую ветку",
+      "reference_evidence": "T1556–1569, 1600–1635, 1661–1674"
+    },
+    {
+      "id": "LLC-20",
+      "page": "Окно",
+      "label": "Статус под названием, прогресс в карточке",
+      "status": "Частично",
+      "studio": "Фоновый канал команд, индикатор занятости, уведомления и журнал. Нет процента для каждой отдельной команды.",
+      "reference_line": 20,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 988,
+          "ids": [
+            "src_gui_worker_loop"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 843,
+          "ids": [
+            "src_gui_exovanceguiapp_drain_events"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2580,
+          "ids": [
+            "src_gui_exovanceguiapp_render_toast"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2531,
+          "ids": [
+            "src_gui_exovanceguiapp_render_bottom_console"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Фоновая работа и отдельное чтение фактов. Для операций по ID диспетчер выбирает применение или обратную ветку",
+      "reference_confirmation": "Блокировка конфликтующих кнопок, этап, результат или ошибка, затем обновление фактов. Не все операции референса выполняются в фоне",
+      "reference_evidence": "T171–180, 243–257, 1971–2000, 2057–2167, 2236–2241, 3039–3049, A808–845"
+    },
+    {
+      "id": "LLC-21",
+      "page": "Окно",
+      "label": "Нижний баннер «Перезагрузить»",
+      "status": "Исключено",
+      "studio": "Только сообщение о необходимости перезагрузки. Автоматического перезапуска нет.",
+      "reference_line": 21,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 611,
+          "ids": [
+            "src_gui_exovanceguiapp_confirmation_warning"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Действия, ожидающие перезапуска Windows",
+      "reference_confirmation": "Вопрос с отменой. Подтверждение у LLC запускает перезагрузку. Для Studio только уведомление без самостоятельного перезапуска",
+      "reference_evidence": "T379–390, 872, 2618, 3032–3037"
+    },
+    {
+      "id": "LLC-22",
+      "page": "Окно",
+      "label": "Верх справа «Вышла …», «Обновить» в уведомлении",
+      "status": "Нет реализации",
+      "studio": "Встроенный загрузчик обновлений LLC исключён.",
+      "reference_line": 22,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Запуск отдельного обновления продукта LLC",
+      "reference_confirmation": "Сразу. Если установщик недоступен, сообщение. Успешный запуск закрывает окно. Чужой механизм исключён",
+      "reference_evidence": "T833–834, 974, 2590–2595, 2822–2828"
+    },
+    {
+      "id": "ST-81",
+      "page": "Окно",
+      "label": "Демо и снимки",
+      "status": "Studio",
+      "studio": "Данные примера отделены от реального сканирования. Tab, Ctrl+1…7, Ctrl+P и Escape.",
+      "reference_line": null,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2166,
+          "ids": [
+            "src_gui_exovanceguiapp_update"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 513,
+          "ids": [
+            "src_gui_exovanceguiapp_new"
+          ]
+        },
+        {
+          "file": "src/review_data.rs",
+          "line": 3,
+          "ids": [
+            "src_review_data_snapshot"
+          ]
+        },
+        {
+          "file": "src/demo_review.rs",
+          "line": 176,
+          "ids": [
+            "src_demo_review_exovanceguiapp_review_input"
+          ]
+        },
+        {
+          "file": "src/demo_review.rs",
+          "line": 222,
+          "ids": [
+            "src_demo_review_exovanceguiapp_review_frame"
+          ]
+        },
+        {
+          "file": "src/demo_review.rs",
+          "line": 237,
+          "ids": [
+            "src_demo_review_exovanceguiapp_review_end"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md."
+    },
+    {
+      "id": "LLC-28",
+      "page": "Главная",
+      "label": "Верх · кольцо, заголовок, «Проверить сейчас»",
+      "status": "Частично",
+      "studio": "Обновить снимок. Кольцо считает совпадения уникальных значений реестра, включая альтернативные наборы. Не является оценкой здоровья ПК или FPS.",
+      "reference_line": 28,
+      "topic": "audit",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 125,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1135,
+          "ids": []
+        },
+        {
+          "file": "src/inspector.rs",
+          "line": 565,
+          "ids": [
+            "src_inspector_collect_live_snapshot"
+          ]
+        },
+        {
+          "file": "src/inspector.rs",
+          "line": 253,
+          "ids": [
+            "src_inspector_fullpcsnapshot_registry_overview"
+          ]
+        }
+      ],
+      "test_modules": [
+        "diagnostics",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Check → построение списка контролируемых пунктов, сравнение состояния Windows и выбранных действий → обновление сводки и времени. М",
+      "reference_confirmation": "Сразу. Числитель равен числу отслеживаемых ID за вычетом уникальных ID расхождений и вернувшихся приложений. Две строки E04 могут уменьшить его на единицу",
+      "reference_evidence": "T937, 1818–1826, 2520–2537, 2710, 306–311, A845–862, 905–930"
+    },
+    {
+      "id": "LLC-29",
+      "page": "Главная",
+      "label": "Расхождения · «Вернуть настройки»",
+      "status": "Частично",
+      "studio": "«Профиль ПК» → подробности → пересчёт отличий перед повторным применением сохранённой конфигурации.",
+      "reference_line": 29,
+      "topic": "profiles",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3110,
+          "ids": [
+            "src_gui_exovanceguiapp_render_profile_watchdog_banner"
+          ]
+        },
+        {
+          "file": "src/profile.rs",
+          "line": 377,
+          "ids": [
+            "src_profile_build_resync_plan"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2020,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "profile"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Fix → повторное сравнение, повторное применение отличающихся правил без удаления приложений, проверка. М",
+      "reference_confirmation": "Сразу. Учитываются скрытые цели, отказ доступа, остаточные отличия и занятость резерва. Возврат к выбранной конфигурации LLC, не откат Windows к состоянию до установки",
+      "reference_evidence": "T948–949, 2711, 306–311, 2140–2141, A872–930"
+    },
+    {
+      "id": "LLC-30",
+      "page": "Главная",
+      "label": "Расхождения · «Скрыть»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 30,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Исключение из показа и ремонта. М",
+      "reference_confirmation": "Сразу. Изменяется учёт расхождений",
+      "reference_evidence": "T948, 2712, A873–874"
+    },
+    {
+      "id": "LLC-31",
+      "page": "Главная",
+      "label": "Вернувшиеся приложения · «Удалить», «Скрыть»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 31,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Отдельная ветка Appx → удаление пакетов из списка → повторная проверка либо скрытие перечня. М",
+      "reference_confirmation": "Для удаления вопрос с перечнем и отменой. Скрытие сразу, без удаления",
+      "reference_evidence": "T954–955, 2713–2714, A863–871, 919–925"
+    },
+    {
+      "id": "LLC-32",
+      "page": "Главная",
+      "label": "Скрытые · «Показать / Свернуть», «Снова проверять»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 32,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Раскрыть детали в окне либо вернуть контроль скрытых расхождений и запустить Check. М",
+      "reference_confirmation": "Сразу, изменяется список или сводка",
+      "reference_evidence": "T963–964, 1865–1875, 2568, 2715–2717"
+    },
+    {
+      "id": "LLC-33",
+      "page": "Главная",
+      "label": "Новости · «Скрыть»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 33,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Запоминает скрытую версию в состоянии продукта",
+      "reference_confirmation": "Сразу. Верхняя кнопка версии проверяется отдельно",
+      "reference_evidence": "T975, 2590–2595, 2829"
+    },
+    {
+      "id": "LLC-34",
+      "page": "Главная",
+      "label": "«Нужно исправить» · «Показать», «Починить», «Скрыть»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 34,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Переход к проблемной карточке, восстановление служб обновлений Windows при соответствующем коде либо запись списка игнорируемых предупреждений. М",
+      "reference_confirmation": "Сразу. При необходимости отдельное сообщение о перезапуске. Исключения по безопасности не переносятся",
+      "reference_evidence": "T985–987, 2572–2588, 2716, 2718–2723"
+    },
+    {
+      "id": "LLC-35",
+      "page": "Главная",
+      "label": "Ошибки установки · «Повторить»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 35,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Повтор доступной части списка ID. М",
+      "reference_confirmation": "Сразу. Остальные перечислены отдельно, без кнопки повтора для них",
+      "reference_evidence": "T997, 2596–2606, 2821"
+    },
+    {
+      "id": "LLC-36",
+      "page": "Главная",
+      "label": "Новое в автозагрузке · «Показать», «Оставить»",
+      "status": "Частично",
+      "studio": "Локальный снимок Run и сравнение. Запоминание только после подтверждения. Список задач и служб сюда не входит.",
+      "reference_line": 36,
+      "topic": "startup",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2599,
+          "ids": [
+            "src_gui_exovanceguiapp_startup_card"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1116,
+          "ids": []
+        },
+        {
+          "file": "src/startup.rs",
+          "line": 147,
+          "ids": [
+            "src_startup_accept"
+          ]
+        },
+        {
+          "file": "src/startup.rs",
+          "line": 151,
+          "ids": [
+            "src_startup_save_checked"
+          ]
+        }
+      ],
+      "test_modules": [
+        "startup"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Запрос списка и переход в «Обслуживание» либо подтверждение текущих записей как известных. М",
+      "reference_confirmation": "Сразу. «Оставить» не является командой запуска программ",
+      "reference_evidence": "T1007–1008, 2607–2610, 2724–2725"
+    },
+    {
+      "id": "LLC-37",
+      "page": "Главная",
+      "label": "Мало места · «Освободить место»",
+      "status": "Переход",
+      "studio": "Доступно через «Обслуживание» → «Хранилище». Удаление выполняет пользователь в Windows.",
+      "reference_line": 37,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "При свободном месте ниже 20 ГиБ вызывает Clean и прокручивает к нему",
+      "reference_confirmation": "Сразу запускает очистку, см. раздел 5",
+      "reference_evidence": "T1018, 2611–2614, 2726"
+    },
+    {
+      "id": "LLC-38",
+      "page": "Главная",
+      "label": "«Под твой ПК» · «Оставить Bluetooth», «Применить»",
+      "status": "Нет реализации",
+      "studio": "Нет соответствующего действия, автоматическое исправление и удаление программ не запускаются.",
+      "reference_line": 38,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Вариант мастера с автоматическим подбором набора и исключениями. М",
+      "reference_confirmation": "Выбор флажка, затем применение набора. Массовое применение и изменение защит в Studio исключены",
+      "reference_evidence": "T1027–1040, 1924–1947, 2820, A933–953"
+    },
+    {
+      "id": "LLC-39",
+      "page": "Главная",
+      "label": "«Следит за ПК» · LLC Optimizer",
+      "status": "Нет реализации",
+      "studio": "Постоянного агента и автоматической регистрации задачи нет.",
+      "reference_line": 39,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Дублирует тумблер задания входа в Windows из раздела 5",
+      "reference_confirmation": "Подтверждение при выключении, общее состояние в двух местах",
+      "reference_evidence": "T1876–1886, 2706–2709"
+    },
+    {
+      "id": "ST-73",
+      "page": "Главная",
+      "label": "Отчёт JSON",
+      "status": "Studio",
+      "studio": "Явный экспорт локальной диагностики, новый файл. Проверьте конфиденциальность перед отправкой.",
+      "reference_line": null,
+      "topic": "audit",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 184,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1918,
+          "ids": []
+        },
+        {
+          "file": "src/diagnostics.rs",
+          "line": 103,
+          "ids": [
+            "src_diagnostics_collect"
+          ]
+        },
+        {
+          "file": "src/diagnostics.rs",
+          "line": 296,
+          "ids": [
+            "src_diagnostics_save_new"
+          ]
+        }
+      ],
+      "test_modules": [
+        "diagnostics",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-74",
+      "page": "Главная",
+      "label": "Сохранить профиль ПК",
+      "status": "Studio",
+      "studio": "Выбор совпавших целей, формат схемы 2. Сохранение заменяет предыдущий профиль.",
+      "reference_line": null,
+      "topic": "profiles",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3110,
+          "ids": [
+            "src_gui_exovanceguiapp_render_profile_watchdog_banner"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1945,
+          "ids": []
+        },
+        {
+          "file": "src/profile.rs",
+          "line": 250,
+          "ids": [
+            "src_profile_capture_profile_from_snapshot"
+          ]
+        },
+        {
+          "file": "src/profile.rs",
+          "line": 158,
+          "ids": [
+            "src_profile_save_profile"
+          ]
+        }
+      ],
+      "test_modules": [
+        "profile"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-75",
+      "page": "Главная",
+      "label": "Восстановление JSON",
+      "status": "Studio",
+      "studio": "Проверить копию, открыть план и подтвердить. Для v2 защита от затирания более поздних правок.",
+      "reference_line": null,
+      "topic": "registry",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 99,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_home"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 5791,
+          "ids": [
+            "src_gui_exovanceguiapp_render_recovery"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 5908,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1789,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 541,
+          "ids": [
+            "src_registry_restore_snapshot"
+          ]
+        }
+      ],
+      "test_modules": [
+        "registry",
+        "win_sandbox",
+        "tweaks"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "LLC-47",
+      "page": "Железо",
+      "label": "Первым для AMD · драйвер чипсета, «Установить / Открыть amd.com»",
+      "status": "Нет реализации",
+      "studio": "Нет автоматической установки чипсета AMD.",
+      "reference_line": 47,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "SW08 → проверка CPU и запрос установки драйвера чипсета. М",
+      "reference_confirmation": "Сразу. После ошибки ссылка производителя, после установки ожидается перезапуск",
+      "reference_evidence": "T1060, 2250, 2628, 2154, A163–168"
+    },
+    {
+      "id": "LLC-48",
+      "page": "Железо",
+      "label": "Модель NVIDIA · «Переустановить / Обновить драйвер / Собрать и поставить»",
+      "status": "Частично",
+      "studio": "Название и версия драйвера, переход к выбранному GPU или странице NVIDIA. Сравнение с последней версией и переустановка отсутствуют.",
+      "reference_line": 48,
+      "topic": "gpu",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/equipment.rs",
+          "line": 211,
+          "ids": [
+            "src_equipment_displays"
+          ]
+        },
+        {
+          "file": "src/gpu.rs",
+          "line": 428,
+          "ids": [
+            "src_gpu_discover_gpu_targets"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3487,
+          "ids": [
+            "src_gui_exovanceguiapp_select_gpu"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3501,
+          "ids": [
+            "src_gui_exovanceguiapp_render_gpu_studio"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gpu",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Сопоставление версии первого найденного GPU NVIDIA с доступной → загрузка, установка драйвера, настройка G01 и G02, E04, восстановление питания и экрана через М",
+      "reference_confirmation": "Вопрос о скачивании. Прогресс, ошибка или запрос перезапуска. Изменение установщика исключено",
+      "reference_evidence": "T33–124, 181–188, 2116, 2258–2266, 2623–2626, F61–145"
+    },
+    {
+      "id": "LLC-49",
+      "page": "Железо",
+      "label": "«Профиль LLC» · «Применить»",
+      "status": "Частично",
+      "studio": "Применить → план доступных параметров V5 → подтверждение → глобальный NVIDIA Base Profile → проверка. Обратная операция через «Копия NVIDIA».",
+      "reference_line": 49,
+      "topic": "v5",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 448,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 677,
+          "ids": [
+            "src_gui_exovanceguiapp_send"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 4,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_plan_details"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 798,
+          "ids": [
+            "src_gui_exovanceguiapp_dispatch"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1882,
+          "ids": []
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 239,
+          "ids": [
+            "src_nvidia_plan_apply_v5"
+          ]
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 246,
+          "ids": [
+            "src_nvidia_plan_execute"
+          ]
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 321,
+          "ids": [
+            "src_nvidia_plan_persist"
+          ]
+        },
+        {
+          "file": "src/nvidia.rs",
+          "line": 224,
+          "ids": [
+            "src_nvidia_session_fcbdc4"
+          ]
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 213,
+          "ids": [
+            "src_nvidia_plan_verify"
+          ]
+        }
+      ],
+      "test_modules": [
+        "nvidia",
+        "nvidia/plan",
+        "nvidia/ids"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Profile → разбор NIP → сеанс NVIDIA DRS → поиск или создание профиля, проверка привязки игр, чтение, изменение и сохранение → попытка вернуть выбранный режим GPU",
+      "reference_confirmation": "Сразу. Число принятых и пропусков, ошибка при полном отказе, совет перезапустить открытую игру. Далее обновление фактов. Подробности ниже",
+      "reference_evidence": "T130–168, 181, 229, 2275–2285, 2627, N52–122"
+    },
+    {
+      "id": "LLC-50",
+      "page": "Железо",
+      "label": "NVIDIA App · «Поставить / Открыть nvidia.com»",
+      "status": "Переход",
+      "studio": "Открыть сайт NVIDIA App в браузере. Установщик не изменяется.",
+      "reference_line": 50,
+      "topic": "gpu",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gpu",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "SW09 → установка отдельного ПО, затем дополнительные действия NVIDIA. М",
+      "reference_confirmation": "Вопрос при установке. Если уже установлено, кнопка скрыта. При ошибке ссылка на сайт",
+      "reference_evidence": "T2307–2313, 2811–2814, 255, A169–174"
+    },
+    {
+      "id": "LLC-51",
+      "page": "Железо",
+      "label": "Драйвер Radeon · «Установить / Открыть amd.com»",
+      "status": "Частично",
+      "studio": "AMD видна при совместном использовании с NVIDIA. Настройки найденного GPU доступны через Studio. Автоустановки нет.",
+      "reference_line": 51,
+      "topic": "gpu",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/equipment.rs",
+          "line": 211,
+          "ids": [
+            "src_equipment_displays"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3487,
+          "ids": [
+            "src_gui_exovanceguiapp_select_gpu"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3501,
+          "ids": [
+            "src_gui_exovanceguiapp_render_gpu_studio"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gpu",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G06 и G07 → драйвер и настройка Adrenalin. М",
+      "reference_confirmation": "Вопрос о загрузке. Для ноутбука рекомендация производителя. Ошибка ведёт на сайт. После успешной установки нужен перезапуск",
+      "reference_evidence": "T2315–2327, 2815–2818, 2155, A560–596"
+    },
+    {
+      "id": "LLC-52",
+      "page": "Железо",
+      "label": "Adrenalin без лишнего · «Применить»",
+      "status": "Нет реализации",
+      "studio": "Модификация пакета Radeon не переносилась.",
+      "reference_line": 52,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G07 → параметры фоновых функций и компонентов AMD. М",
+      "reference_confirmation": "Сразу, повторное чтение состояния. Полнота отката не установлена",
+      "reference_evidence": "T1120–1122, 2328, 2819, A577–596"
+    },
+    {
+      "id": "LLC-53",
+      "page": "Железо",
+      "label": "Экран · монитор и текущий режим, «Выставить максимум»",
+      "status": "Реализовано",
+      "studio": "Выбрать выход с доступным повышением частоты, подтвердить, повторно проверить устройство и режим. CDS_TEST, запись, перечитывание и попытка вернуть режим при расхождении. Клоны делят выход.",
+      "reference_line": 53,
+      "topic": "display",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 503,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1829,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 411,
+          "ids": [
+            "src_launchers_apply_highest_refresh_rate"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 201,
+          "ids": [
+            "src_launchers_apply_display"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 64,
+          "ids": [
+            "src_launchers_verify_display_mode"
+          ]
+        }
+      ],
+      "test_modules": [
+        "launchers",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Перечисление активных дисплеев, выбор 32-битного режима по площади, затем по частоте. ChangeDisplaySettingsEx для **всех** активных дисплеев",
+      "reference_confirmation": "Сразу. Обрабатывает код необходимости перезапуска и ошибки отдельно по дисплеям. Автоотката по таймеру не найдено",
+      "reference_evidence": "T1131, 2630–2635, D40–73"
+    },
+    {
+      "id": "LLC-54",
+      "page": "Железо",
+      "label": "G-SYNC · тумблер",
+      "status": "Переход",
+      "studio": "G-SYNC в профиле не доказывает аппаратную поддержку. Открывается панель NVIDIA.",
+      "reference_line": 54,
+      "topic": "display",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "launchers",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Оценка поддержки VRR и чтение глобального профиля NVIDIA. G13 → группа параметров синхронизации, запись через М",
+      "reference_confirmation": "Сразу, при отсутствии поддержки выводится предупреждение. Глобальный профиль не доказывает активность VRR конкретной игры",
+      "reference_evidence": "T164–166, 2296–2302, 2799, A548–552, N158–178"
+    },
+    {
+      "id": "LLC-55",
+      "page": "Железо",
+      "label": "Насыщенность · ползунок и процент",
+      "status": "Переход",
+      "studio": "Панель NVIDIA. Ползунка насыщенности внутри Studio нет.",
+      "reference_line": 55,
+      "topic": "display",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "launchers",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Цифровая интенсивность NVIDIA. М, в N есть перечисление экранов и чтение или установка интенсивности",
+      "reference_confirmation": "Сразу по таймеру во время движения, сохранение после отпускания или закрытия, при отказе пояснение",
+      "reference_evidence": "T2999–3011, A553, N141–157"
+    },
+    {
+      "id": "LLC-56",
+      "page": "Железо",
+      "label": "Масштабирование · список и «Применить»",
+      "status": "Переход",
+      "studio": "Панель NVIDIA. Собственный выбор масштаба отсутствует.",
+      "reference_line": 56,
+      "topic": "display",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "launchers",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "На весь экран, чёрные полосы, без масштабирования. G15 → конфигурация путей NVIDIA. М",
+      "reference_confirmation": "Список сам не применяет. Кнопка при изменении запускает запись. Конкретный выход пользователь не выбирает",
+      "reference_evidence": "T1956, 2302, 2800–2804, A554, N179–210"
+    },
+    {
+      "id": "LLC-57",
+      "page": "Железо",
+      "label": "Звук и устройства · флажки выходов и микрофонов, «Применить»",
+      "status": "Переход",
+      "studio": "Раздельно перечислены выходы и микрофоны. Управление в настройках звука Windows.",
+      "reference_line": 57,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Список присутствующих AudioEndpoint → включить или отключить выбранные PnP-устройства → перечитать список",
+      "reference_confirmation": "Флажки откладывают запись до кнопки, второго вопроса нет. Атомарность группы не доказана",
+      "reference_evidence": "T2375–2388, 2652–2666"
+    },
+    {
+      "id": "LLC-58",
+      "page": "Железо",
+      "label": "В строках звука · «Без улучшений»",
+      "status": "Переход",
+      "studio": "Windows → Звук. Состояние эффектов APO здесь не подтверждается.",
+      "reference_line": 58,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Для подходящих выходов A03 меняет системные эффекты и пытается перезапустить аудиослужбы. М",
+      "reference_confirmation": "Общая кнопка звука. При отказе перезапуска служб изменения ожидают перезагрузки",
+      "reference_evidence": "T346–356, 2381, 2659–2669, A615–635"
+    },
+    {
+      "id": "LLC-59",
+      "page": "Железо",
+      "label": "Энергосбережение устройств · «Выключить»",
+      "status": "Переход",
+      "studio": "Панель питания Windows. Нет пакетной записи USB и запрета пробуждения.",
+      "reference_line": 59,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "E04 → управление энергосбережением устройств. М, точный отбор неизвестен",
+      "reference_confirmation": "Сразу. T230 отбрасывает вывод вызова, отдельные устройства не подтверждаются. Нужна проверка по каждому устройству",
+      "reference_evidence": "T1187, 230, 2648, A35–37"
+    },
+    {
+      "id": "ST-70",
+      "page": "Железо",
+      "label": "Копия NVIDIA",
+      "status": "Studio",
+      "studio": "Откат изменений V5 при той же версии драйвера и согласованном состоянии.",
+      "reference_line": null,
+      "topic": "v5",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 460,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1882,
+          "ids": []
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 202,
+          "ids": [
+            "src_nvidia_plan_restore_plan"
+          ]
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 242,
+          "ids": [
+            "src_nvidia_plan_restore_v5"
+          ]
+        },
+        {
+          "file": "src/nvidia/plan.rs",
+          "line": 246,
+          "ids": [
+            "src_nvidia_plan_execute"
+          ]
+        }
+      ],
+      "test_modules": [
+        "nvidia",
+        "nvidia/plan",
+        "nvidia/ids"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-71",
+      "page": "Железо",
+      "label": "LLC Balanced / Ultimate",
+      "status": "Studio",
+      "studio": "Активация .pow после подтверждения и сверки GUID. Ctrl+P в «Железе» открывает план Balanced.",
+      "reference_line": null,
+      "topic": "power",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 619,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 798,
+          "ids": [
+            "src_gui_exovanceguiapp_dispatch"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1274,
+          "ids": []
+        },
+        {
+          "file": "src/power.rs",
+          "line": 416,
+          "ids": [
+            "src_power_activate"
+          ]
+        },
+        {
+          "file": "src/power.rs",
+          "line": 340,
+          "ids": [
+            "src_power_checked_change"
+          ]
+        },
+        {
+          "file": "src/power.rs",
+          "line": 174,
+          "ids": [
+            "src_power_backup_active_scheme"
+          ]
+        },
+        {
+          "file": "src/power.rs",
+          "line": 321,
+          "ids": [
+            "src_power_recover"
+          ]
+        }
+      ],
+      "test_modules": [
+        "power",
+        "power_manager"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-72",
+      "page": "Железо",
+      "label": "Вернуть предыдущую схему",
+      "status": "Studio",
+      "studio": "Сеансовая кнопка, только если текущая схема совпадает с ожидаемой.",
+      "reference_line": null,
+      "topic": "power",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 633,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1901,
+          "ids": []
+        },
+        {
+          "file": "src/power.rs",
+          "line": 389,
+          "ids": [
+            "src_power_switch_back"
+          ]
+        }
+      ],
+      "test_modules": [
+        "power",
+        "power_manager"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-76",
+      "page": "Железо",
+      "label": "GPU Studio",
+      "status": "Studio",
+      "studio": "Выбор адаптера и ключей, повторная идентификация и проверка значений.",
+      "reference_line": null,
+      "topic": "gpu",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3501,
+          "ids": [
+            "src_gui_exovanceguiapp_render_gpu_studio"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 3820,
+          "ids": []
+        },
+        {
+          "file": "src/gpu.rs",
+          "line": 744,
+          "ids": [
+            "src_gpu_build_gpu_ops_selected"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gpu",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-77",
+      "page": "Железо",
+      "label": "Сеть",
+      "status": "Studio",
+      "studio": "Вкладка проводного интерфейса и драйвера. Общие параметры NDIS могут затронуть другие адаптеры.",
+      "reference_line": null,
+      "topic": "network",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 5353,
+          "ids": [
+            "src_gui_exovanceguiapp_render_network"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1199,
+          "ids": []
+        },
+        {
+          "file": "src/network.rs",
+          "line": 532,
+          "ids": [
+            "src_network_build_network_ops"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "network"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "ST-78",
+      "page": "Железо",
+      "label": "Сравнение и редактор AC/DC",
+      "status": "Studio",
+      "studio": "Отдельный менеджер. Перед записью параметра экспортируется .pow.",
+      "reference_line": null,
+      "topic": "power",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 336,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_hardware"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 4429,
+          "ids": [
+            "src_gui_exovanceguiapp_render_power"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 4735,
+          "ids": [
+            "src_gui_exovanceguiapp_render_power_diff_tab"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 4803,
+          "ids": [
+            "src_gui_exovanceguiapp_render_rust_power_scheme_manager"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1479,
+          "ids": []
+        },
+        {
+          "file": "src/power_manager.rs",
+          "line": 991,
+          "ids": [
+            "src_power_manager_export_scheme_pow"
+          ]
+        }
+      ],
+      "test_modules": [
+        "power",
+        "power_manager"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "LLC-74",
+      "page": "Игры",
+      "label": "Game Bar · тумблер",
+      "status": "Частично",
+      "studio": "Сверка Game Bar / DVR. Для известного состояния план записи реестра, для смешанного — просмотр ключей. Переустановка пакета не выполняется.",
+      "reference_line": 74,
+      "topic": "registry",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 688,
+          "ids": []
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 200,
+          "ids": [
+            "src_tweaks_game_bar_disable_ops"
+          ]
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 204,
+          "ids": [
+            "src_tweaks_game_bar_enable_ops"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "registry",
+        "win_sandbox",
+        "tweaks"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "P15 → параметры записи, наличие и установка или удаление пакета оверлея. М",
+      "reference_confirmation": "Вопрос при удалении. На Ryzen с двумя CCD операция пропускается",
+      "reference_evidence": "T2476–2479, 2830–2835, A637–649"
+    },
+    {
+      "id": "LLC-75",
+      "page": "Игры",
+      "label": "Приложение Xbox · «Поставить / Удалить»",
+      "status": "Переход",
+      "studio": "Страница Xbox в Store. Установка подтверждается отдельно.",
+      "reference_line": 75,
+      "topic": "games",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "gpu"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "R15 → пакет приложения Xbox через Store. М",
+      "reference_confirmation": "Вопрос в обе стороны. После проверки наличия меняется кнопка",
+      "reference_evidence": "T2482, 2836–2839, A650–654"
+    },
+    {
+      "id": "LLC-76",
+      "page": "Игры",
+      "label": "Сбросить кэш шейдеров · «Сбросить»",
+      "status": "Переход",
+      "studio": "Открыть «Хранилище», вручную выбрать кэш DirectX. Studio не удаляет кэш всех производителей.",
+      "reference_line": 76,
+      "topic": "games",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "gpu"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G12 → очистка кэша. М, состав каталогов неизвестен",
+      "reference_confirmation": "Вопрос с предупреждением о повторной компиляции. Пусто, объём освобождения, занятые файлы или ошибка разбора. При нуле удалённых файлов ветка пустого кэша опережает проверку занятости",
+      "reference_evidence": "T2650, 284–292"
+    },
+    {
+      "id": "LLC-77",
+      "page": "Игры",
+      "label": "Выключить MPO · тумблер",
+      "status": "Частично",
+      "studio": "Отключение MPO для двух известных ключей. Возврат из JSON через «Восстановление». Нужна перезагрузка для оценки.",
+      "reference_line": 77,
+      "topic": "registry",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 725,
+          "ids": []
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 107,
+          "ids": [
+            "src_tweaks_mpo_disable_ops"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 5791,
+          "ids": [
+            "src_gui_exovanceguiapp_render_recovery"
+          ]
+        }
+      ],
+      "test_modules": [
+        "registry",
+        "win_sandbox",
+        "tweaks"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G05 → системная настройка композитора Windows. М",
+      "reference_confirmation": "Вопрос при отключении MPO, отметка ожидания перезагрузки. К индикатору MPO в NVIDIA Inspector не относится",
+      "reference_evidence": "T342, 2864–2869, A555–559"
+    },
+    {
+      "id": "LLC-78",
+      "page": "Игры",
+      "label": "Настройки под игры · режим питания видеокарты, список и «Применить»",
+      "status": "Переход",
+      "studio": "Чтение NVIDIA DRS и переход в панель NVIDIA. Индивидуальной прямой записи из строки нет.",
+      "reference_line": 78,
+      "topic": "v5",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "nvidia",
+        "nvidia/plan",
+        "nvidia/ids"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G04 → режим NVIDIA и динамические состояния GPU. «Стандарт», «Максимум в играх», «Всегда максимум». М",
+      "reference_confirmation": "Без изменения выход. Вопрос для постоянного максимума, на ноутбуках он исключён. Вход в этот режим и выход из него отмечаются до перезапуска",
+      "reference_evidence": "T1954, 2274, 2792–2798, A522–532"
+    },
+    {
+      "id": "LLC-79",
+      "page": "Игры",
+      "label": "Кэш шейдеров без лимита · тумблер",
+      "status": "Переход",
+      "studio": "Чтение NVIDIA DRS и переход в панель NVIDIA. Индивидуальной прямой записи из строки нет.",
+      "reference_line": 79,
+      "topic": "v5",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "nvidia",
+        "nvidia/plan",
+        "nvidia/ids"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "G09 → ограничение размера кэша в профиле NVIDIA. М",
+      "reference_confirmation": "Вопрос о расходе диска при снятии лимита. Обратная ветка задаёт фиксированный предел. Состояние читается через DRS",
+      "reference_evidence": "T164–166, 2840–2845, A545–547"
+    },
+    {
+      "id": "LLC-80",
+      "page": "Игры",
+      "label": "Приоритет активного окна · тумблер",
+      "status": "Переход",
+      "studio": "Показать Win32PrioritySeparation и перейти в расширенную панель Windows.",
+      "reference_line": 80,
+      "topic": "games",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 769,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 4058,
+          "ids": [
+            "src_gui_exovanceguiapp_render_windows_kernel"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "gpu"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "P10 → системная политика планирования Windows. М",
+      "reference_confirmation": "Вопрос при отключении, возврат сразу, повторное чтение политики",
+      "reference_evidence": "T341, 2492–2494, 2767–2770, A509–511"
+    },
+    {
+      "id": "LLC-81",
+      "page": "Игры",
+      "label": "Сжатие памяти · тумблер",
+      "status": "Нет реализации",
+      "studio": "Нет подтверждённого управления сжатием памяти.",
+      "reference_line": 81,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "P06 → управление сжатием памяти и условно службой SysMain. М",
+      "reference_confirmation": "Вопрос при выключении, перезапуск. Индикатор построен из сохранённого выбора, фактическое состояние требует отдельного запроса",
+      "reference_evidence": "T2456–2459, 2735–2740, A512–520"
+    },
+    {
+      "id": "LLC-82",
+      "page": "Игры",
+      "label": "Малый буфер звука · тумблер",
+      "status": "Переход",
+      "studio": "Открыть настройки звука. Размер буфера не определён и автоматически не меняется.",
+      "reference_line": 82,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "A01 → задача аудиопроцесса. М. В З показаны чтение периодов IAudioClient3 и удержание потока общего режима на минимальном периоде для устройства по умолчанию",
+      "reference_confirmation": "При отключённой MMCSS недоступен. Если уменьшение невозможно, пояснение. При включении вопрос о фоновой работе, треске и сне",
+      "reference_evidence": "T394, 2063, 2396–2401, 2851–2855, A612–614, З64–117"
+    },
+    {
+      "id": "LLC-83",
+      "page": "Игры",
+      "label": "Выключить модерацию прерываний · тумблер",
+      "status": "Реализовано",
+      "studio": "Только выбранный проводной адаптер с подтверждённой поддержкой. Повторная идентификация устройства перед записью. Перезагрузка вручную и F5 для проверки сохранения.",
+      "reference_line": 83,
+      "topic": "network",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 822,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1199,
+          "ids": []
+        },
+        {
+          "file": "src/network.rs",
+          "line": 491,
+          "ids": [
+            "src_network_moderation_change_is_valid"
+          ]
+        },
+        {
+          "file": "src/network.rs",
+          "line": 532,
+          "ids": [
+            "src_network_build_network_ops"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "network"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "N03 → свойство проводных сетевых адаптеров, не только Realtek. М",
+      "reference_confirmation": "При отключении вопрос о нагрузке и разрыве связи. Без адаптера пропуск. Индикатор из выбранного ID не подтверждает сохранность после перезапуска",
+      "reference_evidence": "T2402–2403, 2856–2859, A597–601"
+    },
+    {
+      "id": "LLC-84",
+      "page": "Игры",
+      "label": "Wi-Fi Intel · искать сети реже",
+      "status": "Нет реализации",
+      "studio": "Специальное правило не реализовано. Схемы .pow не эквивалентны AC overlay.",
+      "reference_line": 84,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "N04 → фоновое сканирование и агрессивность роуминга адаптеров Intel. М",
+      "reference_confirmation": "Вопрос о кратком разрыве связи при включении, без подходящей карты скрыто",
+      "reference_evidence": "T1305–1308, 2860–2863, 2897, A602–611"
+    },
+    {
+      "id": "LLC-85",
+      "page": "Игры",
+      "label": "Ноутбук от сети · максимальная производительность",
+      "status": "Нет реализации",
+      "studio": "Специальное правило не реализовано. Схемы .pow не эквивалентны AC overlay.",
+      "reference_line": 85,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 652,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_games"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "E07 → наложение режима питания Windows при питании от сети. Обратное действие выбирает сбалансированный режим",
+      "reference_confirmation": "Сразу. На батарее просьба подключить питание. Проверяются код возврата и прочитанный режим",
+      "reference_evidence": "T1315–1318, 2846–2850, 2903, A655–665"
+    },
+    {
+      "id": "LLC-93",
+      "page": "Windows",
+      "label": "Печать",
+      "status": "Частично",
+      "studio": "Spooler · меняется только Start существующей службы. Тип запуска отличается от текущего состояния процесса. При неизвестном статусе переход в Windows.",
+      "reference_line": 93,
+      "topic": "registry",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 220,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "registry",
+        "win_sandbox",
+        "tweaks"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "S02 → подсистема печати, службы, дополнительные компоненты, PDF и действия оболочки. М",
+      "reference_confirmation": "Вопрос при отключении. В обе стороны пометка перезапуска. Проверка только Spooler не покрывает все компоненты",
+      "reference_evidence": "T2453–2455, 2731–2734, A329–358"
+    },
+    {
+      "id": "LLC-94",
+      "page": "Windows",
+      "label": "Поиск по файлам",
+      "status": "Частично",
+      "studio": "WSearch · меняется только Start существующей службы. Тип запуска отличается от текущего состояния процесса. При неизвестном статусе переход в Windows.",
+      "reference_line": 94,
+      "topic": "registry",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 220,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "registry",
+        "win_sandbox",
+        "tweaks"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "S03 → служба индексации Windows Search. М",
+      "reference_confirmation": "Вопрос при выключении. Проверяется режим запуска службы",
+      "reference_evidence": "T374, 2471–2473, 2759–2762, A359–361"
+    },
+    {
+      "id": "LLC-95",
+      "page": "Windows",
+      "label": "Microsoft Store",
+      "status": "Переход",
+      "studio": "Открыть Microsoft Store. Системная политика не изменяется.",
+      "reference_line": 95,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "R11 → удаление пакета либо восстановление магазина Windows. М",
+      "reference_confirmation": "Вопрос при удалении. Сверка наличия пакета у пользователя",
+      "reference_evidence": "T376, 2474–2475, 2763–2766, A724–757"
+    },
+    {
+      "id": "LLC-96",
+      "page": "Windows",
+      "label": "Bluetooth",
+      "status": "Переход",
+      "studio": "Открыть Bluetooth. Системная политика не изменяется.",
+      "reference_line": 96,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "S07 → группа связанных служб Bluetooth. М",
+      "reference_confirmation": "Вопрос при выключении, при возврате попытка запуска основной службы. Исправность подключений отдельно не проверяется",
+      "reference_evidence": "T254, 374, 2727–2730, A362–364"
+    },
+    {
+      "id": "LLC-97",
+      "page": "Windows",
+      "label": "Microsoft Defender и * дополнительная карточка «Открыть»",
+      "status": "Только просмотр",
+      "studio": "Переход в «Безопасность Windows». Отключение защит и автоматическая оценка не предусмотрены.",
+      "reference_line": 97,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 319,
+          "ids": [
+            "src_registry_guard_target"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Защита Windows",
+      "reference_confirmation": "Изменение защит исключено",
+      "reference_evidence": "T1390–1406, 2673–2686"
+    },
+    {
+      "id": "LLC-98",
+      "page": "Windows",
+      "label": "Целостность памяти (VBS)",
+      "status": "Только просмотр",
+      "studio": "Переход в «Безопасность Windows». Отключение защит и автоматическая оценка не предусмотрены.",
+      "reference_line": 98,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 319,
+          "ids": [
+            "src_registry_guard_target"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Защита Windows",
+      "reference_confirmation": "Изменение защит исключено",
+      "reference_evidence": "T1410, 2687–2692"
+    },
+    {
+      "id": "LLC-99",
+      "page": "Windows",
+      "label": "Автообновление Windows",
+      "status": "Переход",
+      "studio": "Открыть Windows Update. Системная политика не изменяется.",
+      "reference_line": 99,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Обновления Windows",
+      "reference_confirmation": "Ограничение защитных обновлений исключено. В референсе предусмотрен переход в Центр обновления, в Home карточка скрыта",
+      "reference_evidence": "T1420, 2693–2701, 2895"
+    },
+    {
+      "id": "LLC-100",
+      "page": "Windows",
+      "label": "Драйверы через Windows Update",
+      "status": "Переход",
+      "studio": "Открыть Windows Update. Системная политика не изменяется.",
+      "reference_line": 100,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "U03 → политика получения драйверов через Windows Update. М",
+      "reference_confirmation": "При исключении драйверов вопрос, при возврате сразу. Не устанавливает драйвер вручную",
+      "reference_evidence": "T373, 2702–2705, A365–368"
+    },
+    {
+      "id": "LLC-101",
+      "page": "Windows",
+      "label": "Брандмауэр Windows",
+      "status": "Только просмотр",
+      "studio": "Переход в «Безопасность Windows». Отключение защит и автоматическая оценка не предусмотрены.",
+      "reference_line": 101,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 319,
+          "ids": [
+            "src_registry_guard_target"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Защита Windows",
+      "reference_confirmation": "Изменение защит исключено",
+      "reference_evidence": "T1440, 2741–2744"
+    },
+    {
+      "id": "LLC-102",
+      "page": "Windows",
+      "label": "Проверка CFG в программах",
+      "status": "Только просмотр",
+      "studio": "Переход в «Безопасность Windows». Отключение защит и автоматическая оценка не предусмотрены.",
+      "reference_line": 102,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 319,
+          "ids": [
+            "src_registry_guard_target"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Защита Windows",
+      "reference_confirmation": "Изменение защит исключено",
+      "reference_evidence": "T1450, 2745–2751"
+    },
+    {
+      "id": "LLC-103",
+      "page": "Windows",
+      "label": "Защиты процессов",
+      "status": "Только просмотр",
+      "studio": "Переход в «Безопасность Windows». Отключение защит и автоматическая оценка не предусмотрены.",
+      "reference_line": 103,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 319,
+          "ids": [
+            "src_registry_guard_target"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Защита Windows",
+      "reference_confirmation": "Изменение защит исключено",
+      "reference_evidence": "T1460, 2752–2758"
+    },
+    {
+      "id": "ST-79",
+      "page": "Windows",
+      "label": "Дополнительно",
+      "status": "Studio",
+      "studio": "Переходы к планировщику, игровым настройкам и списку служб.",
+      "reference_line": null,
+      "topic": "windows",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 191,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_system_page"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 4058,
+          "ids": [
+            "src_gui_exovanceguiapp_render_windows_kernel"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 5627,
+          "ids": [
+            "src_gui_exovanceguiapp_render_services"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "registry"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "LLC-109",
+      "page": "Обслуживание",
+      "label": "Системный диск · свободно из общего, «Освободить место»",
+      "status": "Переход",
+      "studio": "Страница хранилища. Без удаления файлов и принудительного снятия резерва. Статус резерва читается отдельно.",
+      "reference_line": 109,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 318,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_maintenance"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Clean → временные файлы, отчёты и дампы, кэш обновлений, старые установщики NVIDIA, резерв обновлений, хранилище компонентов. М",
+      "reference_confirmation": "Сразу. Шесть этапов, сумма освобождения из отчётов, пропуски при занятости и перечень ошибок. Удаление необратимо",
+      "reference_evidence": "T1479, 2490–2491, 2649, 258–283"
+    },
+    {
+      "id": "LLC-110",
+      "page": "Обслуживание",
+      "label": "Что запускается вместе с Windows · «Показать / Обновить»",
+      "status": "Частично",
+      "studio": "Список записей Run и доступ к параметрам автозагрузки. Повторное чтение через F5.",
+      "reference_line": 110,
+      "topic": "startup",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 318,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_maintenance"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 2599,
+          "ids": [
+            "src_gui_exovanceguiapp_startup_card"
+          ]
+        },
+        {
+          "file": "src/startup.rs",
+          "line": 141,
+          "ids": [
+            "src_startup_scan"
+          ]
+        }
+      ],
+      "test_modules": [
+        "startup"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Startup → перечисление программ, задач и служб, сопоставление нового с известным. М",
+      "reference_confirmation": "Сразу, список в той же странице. Новые первыми, счётчик включённых, подпись, тип, источник и причины блокировки",
+      "reference_evidence": "T2651, 293–305, 2188–2221"
+    },
+    {
+      "id": "LLC-111",
+      "page": "Обслуживание",
+      "label": "Строка автозагрузки · тумблер",
+      "status": "Переход",
+      "studio": "Изменения автозагрузки выполняются вручную в Windows.",
+      "reference_line": 111,
+      "topic": "startup",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 318,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_maintenance"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "startup"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "O03 → смена состояния одного элемента по ID и повторное перечисление. М",
+      "reference_confirmation": "Зафиксированные позиции недоступны. Предупреждение для обновления браузера. Изменение касается следующего входа",
+      "reference_evidence": "T2075, 2222–2228, 295–303"
+    },
+    {
+      "id": "LLC-112",
+      "page": "Обслуживание",
+      "label": "LLC Optimizer · проверка при входе",
+      "status": "Частично",
+      "studio": "Ручная проверка без установки фонового агента.",
+      "reference_line": 112,
+      "topic": "audit",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 318,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_maintenance"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 361,
+          "ids": []
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1135,
+          "ids": []
+        },
+        {
+          "file": "src/inspector.rs",
+          "line": 565,
+          "ids": [
+            "src_inspector_collect_live_snapshot"
+          ]
+        }
+      ],
+      "test_modules": [
+        "diagnostics",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "O01 → системная задача. Фактическое расписание задаётся в М, интерфейс сообщает о двух минутах",
+      "reference_confirmation": "При выключении вопрос. Чтение существования задачи, её состояния и отметки последней проверки",
+      "reference_evidence": "T361, 1499, 2520–2523, 2706–2709, A674–676"
+    },
+    {
+      "id": "ST-80",
+      "page": "Обслуживание",
+      "label": "Резерв Windows и медиасеансы",
+      "status": "Studio",
+      "studio": "Запрос DISM только на чтение и количество доступных сеансов через WinRT.",
+      "reference_line": null,
+      "topic": "maintenance",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 318,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_maintenance"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 918,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_health_rows"
+          ]
+        },
+        {
+          "file": "src/health.rs",
+          "line": 96,
+          "ids": [
+            "src_health_read_reserve"
+          ]
+        },
+        {
+          "file": "src/health.rs",
+          "line": 130,
+          "ids": [
+            "src_health_media_count"
+          ]
+        }
+      ],
+      "test_modules": [
+        "health",
+        "equipment"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо."
+    },
+    {
+      "id": "LLC-118",
+      "page": "Вид и время",
+      "label": "Оформление · три миниатюры слева направо «Синее», «Черное», «Светлое»",
+      "status": "Частично",
+      "studio": "Синее, графит и лёд меняют подсветку Studio в текущем сеансе. Обои и оформление Windows выбираются отдельно.",
+      "reference_line": 118,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 840,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_look"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 6444,
+          "ids": [
+            "src_gui_draw_ribbon"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 6531,
+          "ids": [
+            "src_gui_section_header"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Look → B01 → обои, экран блокировки и связанное оформление пользователя Windows. М",
+      "reference_confirmation": "Выбор другой миниатюры сразу запускает применение. Проверяется код завершения. Чужие изображения не переносятся",
+      "reference_evidence": "T233–237, 2870, A15–34, 382–429"
+    },
+    {
+      "id": "LLC-119",
+      "page": "Вид и время",
+      "label": "Прозрачность панели задач · ползунок с процентом",
+      "status": "Переход",
+      "studio": "Персонализация Windows, без отдельной шкалы прозрачности.",
+      "reference_line": 119,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 840,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_look"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Изменение параметра оформления, с обратным пересчётом процента и уведомлением оболочки. М",
+      "reference_confirmation": "Предварительная запись по таймеру, завершение после отпускания или закрытия. Возможна ошибка",
+      "reference_evidence": "T2979–2998"
+    },
+    {
+      "id": "LLC-120",
+      "page": "Вид и время",
+      "label": "StartAllBack · «Поставить / Удалить»",
+      "status": "Переход",
+      "studio": "Установленные приложения Windows. Автоустановка и изменение StartAllBack исключены.",
+      "reference_line": 120,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 840,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_look"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "SW07 и I16 → установка и закрепления меню, SW10 → удаление и очистка связанных настроек и закреплений. М",
+      "reference_confirmation": "Вопрос в обе стороны. При ошибке состояние установки требует перепроверки",
+      "reference_evidence": "T2157, 2414, 2805–2810, A175–258"
+    },
+    {
+      "id": "LLC-121",
+      "page": "Вид и время",
+      "label": "Часовой пояс · список и «Применить»",
+      "status": "Переход",
+      "studio": "Дата и время Windows. Часовой пояс выбирает пользователь.",
+      "reference_line": 121,
+      "topic": "ui",
+      "anchors": [
+        {
+          "file": "src/studio_pages.rs",
+          "line": 840,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_look"
+          ]
+        },
+        {
+          "file": "src/studio_pages.rs",
+          "line": 330,
+          "ids": [
+            "src_studio_pages_exovanceguiapp_quick_tool"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1848,
+          "ids": []
+        },
+        {
+          "file": "src/launchers.rs",
+          "line": 343,
+          "ids": [
+            "src_launchers_launch_tool_by_id"
+          ]
+        }
+      ],
+      "test_modules": [
+        "gui",
+        "demo_review",
+        "review_data",
+        "studio_pages",
+        "extra_pages"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Выбор из системных зон Windows, установка зоны, запуск службы времени и запрос синхронизации",
+      "reference_confirmation": "Список сам не записывает. Кнопка сразу меняет пояс. Успех синхронизации проверяется отдельно по коду процесса. Причина ошибки сети по одному коду не подтверждена",
+      "reference_evidence": "T1952, 2636–2647"
+    },
+    {
+      "id": "LLC-127",
+      "page": "Эксперименты",
+      "label": "Прерывания по ядрам · тумблер",
+      "status": "Нет реализации",
+      "studio": "Автопривязка IRQ недоступна. Планировщик C# в Device Tweaker существует отдельно и не вызывается из Studio.",
+      "reference_line": 127,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 368,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_experiments"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "P17 → расчёт и применение либо восстановление назначений GPU, ввода и сети. М. Номера CPU со снимка не являются алгоритмом",
+      "reference_confirmation": "Вопрос при включении, ожидание перезагрузки. Скрыто на ноутбуках. При ошибке применения попытка обратного действия",
+      "reference_evidence": "T189–192, 2495–2506, 2771–2776, 2904, 243–253, A667–669"
+    },
+    {
+      "id": "LLC-128",
+      "page": "Эксперименты",
+      "label": "MMCSS · приоритеты звука и сети, тумблер",
+      "status": "Частично",
+      "studio": "Для известного режима запуска MMCSS меняется только тип запуска службы. Режимы приоритетов в расширенных настройках.",
+      "reference_line": 128,
+      "topic": "mmcss",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 368,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_experiments"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 399,
+          "ids": []
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 296,
+          "ids": [
+            "src_tweaks_mmcss_enable_ops"
+          ]
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 306,
+          "ids": [
+            "src_tweaks_mmcss_disable_ops"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "P18 → подбор и применение либо возврат варианта MMCSS. М",
+      "reference_confirmation": "Вопрос о риске заиканий. Блокировка при конфликте малого буфера и варианта без MMCSS. Пометка перезапуска, при сбое попытка возврата",
+      "reference_evidence": "T198–201, 2507–2518, 2777–2785, 243–253, A670–672"
+    },
+    {
+      "id": "LLC-129",
+      "page": "Эксперименты",
+      "label": "«Звук заикается» перед тумблером",
+      "status": "Частично",
+      "studio": "План аудионабора MMCSS через реестр, проверка и возможность отката. Результат воспроизведения требует отдельной проверки.",
+      "reference_line": 129,
+      "topic": "mmcss",
+      "anchors": [
+        {
+          "file": "src/extra_pages.rs",
+          "line": 368,
+          "ids": [
+            "src_extra_pages_exovanceguiapp_experiments"
+          ]
+        },
+        {
+          "file": "src/extra_pages.rs",
+          "line": 411,
+          "ids": []
+        },
+        {
+          "file": "src/tweaks.rs",
+          "line": 381,
+          "ids": [
+            "src_tweaks_mmcss_fix_audio_stutters_ops"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1138,
+          "ids": []
+        },
+        {
+          "file": "src/registry.rs",
+          "line": 346,
+          "ids": [
+            "src_registry_apply_with_backup"
+          ]
+        }
+      ],
+      "test_modules": [
+        "tweaks",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. Навигация и снимок в демо.",
+      "reference_operation": "Следующий вариант P18. М, состав и порядок вариантов неизвестны",
+      "reference_confirmation": "Показывается при наличии следующего варианта. Вопрос о смене, ожидание перезапуска. Аварийный возврат P18 не доказывает восстановление именно предыдущего варианта",
+      "reference_evidence": "T2511, 2786–2791, 243–253, A670–672"
+    },
+    {
+      "id": "LLC-135",
+      "page": "Дополнительно",
+      "label": "Первый запуск · шаг и подсказка, снизу «Назад», «Далее», «Пропустить»",
+      "status": "Нет реализации",
+      "studio": "Отдельного сценария первого запуска или обновления LLC нет.",
+      "reference_line": 135,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2679,
+          "ids": [
+            "src_gui_exovanceguiapp_render_dashboard"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Те же карточки по шагам часового пояса, драйверов, экрана, устройств, звука, защиты и обновлений. Изменение защит исключено",
+      "reference_confirmation": "Смена шага запоминается. Вариант пропуска при отсутствии поддерживаемого GPU. Возможна блокировка шага драйвера чипсета",
+      "reference_evidence": "T877–878, 2873–2887, 2916–2956, 2959–2974"
+    },
+    {
+      "id": "LLC-136",
+      "page": "Дополнительно",
+      "label": "Последний шаг · «Готово» и окно после перезапуска",
+      "status": "Нет реализации",
+      "studio": "Отдельного сценария первого запуска или обновления LLC нет.",
+      "reference_line": 136,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2679,
+          "ids": [
+            "src_gui_exovanceguiapp_render_dashboard"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Завершение мастера, запоминание исходной автозагрузки, затем сводка. М",
+      "reference_confirmation": "При необходимости отдельный вопрос о перезапуске, позднее «Понятно / Отлично»",
+      "reference_evidence": "T2922, 2960–2968, 3014–3019"
+    },
+    {
+      "id": "LLC-137",
+      "page": "Дополнительно",
+      "label": "Уведомления о новой версии",
+      "status": "Нет реализации",
+      "studio": "Отдельного сценария первого запуска или обновления LLC нет.",
+      "reference_line": 137,
+      "topic": "",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2679,
+          "ids": [
+            "src_gui_exovanceguiapp_render_dashboard"
+          ]
+        }
+      ],
+      "test_modules": [],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Фоновая проверка и информационное окно изменений продукта",
+      "reference_confirmation": "Сведения о выпуске не доказывают работу заявленных исправлений. Внешние обращения LLC исключены",
+      "reference_evidence": "T3020–3030, 3053–3078, 3090–3108"
+    },
+    {
+      "id": "LLC-138",
+      "page": "Дополнительно",
+      "label": "При первом показе и повторной активации",
+      "status": "Частично",
+      "studio": "При запуске обновляется снимок. Повторное чтение через F5.",
+      "reference_line": 138,
+      "topic": "audit",
+      "anchors": [
+        {
+          "file": "src/gui.rs",
+          "line": 2679,
+          "ids": [
+            "src_gui_exovanceguiapp_render_dashboard"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 513,
+          "ids": [
+            "src_gui_exovanceguiapp_new"
+          ]
+        },
+        {
+          "file": "src/gui.rs",
+          "line": 1135,
+          "ids": []
+        },
+        {
+          "file": "src/inspector.rs",
+          "line": 565,
+          "ids": [
+            "src_inspector_collect_live_snapshot"
+          ]
+        }
+      ],
+      "test_modules": [
+        "diagnostics",
+        "inspector"
+      ],
+      "evidence": "Трассировка по коду. См. сценарий проверки в QA.md.",
+      "reference_operation": "Чтение состояния, проверка версии драйвера, условный запуск мастера и контроль после перезагрузки. При возврате после неудачи установки запрашиваются сведения заново",
+      "reference_confirmation": "Автоматически. Сопутствующие действия LLC с установочным файлом и заданиями исключены из старта Studio",
+      "reference_evidence": "T1915–1919, 3052, 3080–3108"
+    }
+  ]
+}
