@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod audio;
 #[cfg(test)]
 mod backend;
 mod bundle;
+mod cleaner;
 mod diagnostics;
 mod equipment;
 mod gpu;
@@ -22,6 +24,8 @@ mod nvidia;
 mod power;
 mod power_manager;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod prefs;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod profile;
 mod registry;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -30,6 +34,8 @@ mod tweaks;
 mod ui;
 #[cfg(all(windows, test))]
 mod win_sandbox;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod wizard;
 use crate::{bundle::Bundle, journal::Journal, model::Entry};
 use anyhow::{bail, Context, Result};
 use clap::Parser;

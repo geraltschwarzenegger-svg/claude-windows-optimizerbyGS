@@ -1,8 +1,10 @@
-use crate::{bundle::Bundle, host, journal::Journal};
+use crate::{host, journal::Journal};
 use anyhow::{bail, Context, Result};
 #[cfg(windows)]
 use serde_json::json;
-use std::{path::Path, process::Command};
+#[cfg(test)]
+use std::path::Path;
+use std::process::Command;
 
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,14 +340,9 @@ pub fn list_active_displays() -> Vec<DisplaySnapshot> {
     }
 }
 
-/// Launches a bundled GUI tool or batch script (NVPI-R, Device Tweaker v2, Power Control Panel).
+/// Launches a Windows Settings page, Control Panel applet, or MMC snap-in (read-only, no Journal required).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn launch_tool_by_id(
-    _bundle: &mut Bundle,
-    _session_dir: &Path,
-    tool_id: &str,
-    _log: &mut Journal,
-) -> Result<String> {
+pub fn launch_tool_by_id(tool_id: &str) -> Result<String> {
     host::require_windows()?;
     match tool_id {
         "storage" | "apps" | "startup" | "bluetooth" | "printers" | "search" | "security"
@@ -401,6 +398,15 @@ pub fn launch_tool_by_id(
                 .spawn()
                 .context("Не удалось открыть Электропитание Windows")?;
             Ok("Открыта панель Электропитание Windows (powercfg.cpl)".into())
+        }
+        "services" => {
+            let mmc = host::system_program("mmc.exe")?;
+            let msc = host::system_program("services.msc")?;
+            Command::new(mmc)
+                .arg(msc)
+                .spawn()
+                .context("Не удалось открыть Службы Windows (services.msc)")?;
+            Ok("Открыта оснастка Службы Windows (services.msc)".into())
         }
         other => bail!("Неизвестная утилита: {other}"),
     }

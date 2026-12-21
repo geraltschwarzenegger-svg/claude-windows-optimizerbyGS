@@ -209,8 +209,33 @@ fn row(
     detail: &str,
     action: impl FnOnce(&mut egui::Ui),
 ) {
+    row_with_space(ui, mark, title, detail, 183., action);
+}
+
+fn row_wide(
+    ui: &mut egui::Ui,
+    mark: Mark,
+    title: &str,
+    detail: &str,
+    action: impl FnOnce(&mut egui::Ui),
+) {
+    row_with_space(ui, mark, title, detail, 290., action);
+}
+
+fn row_with_space(
+    ui: &mut egui::Ui,
+    mark: Mark,
+    title: &str,
+    detail: &str,
+    wide_space: f32,
+    action: impl FnOnce(&mut egui::Ui),
+) {
     let full = ui.available_width();
-    let action_space = if full < 580. { 150. } else { 183. };
+    let action_space = if full < 580. {
+        wide_space.min(180.)
+    } else {
+        wide_space
+    };
     let area = ui
         .horizontal(|ui| {
             ui.set_width(full);
@@ -322,7 +347,7 @@ impl ExovanceGuiApp {
     ) {
         row(ui, icon, title, detail, |ui| {
             if action(ui, cta, true) {
-                self.tab = tab;
+                self.open_subpage(tab);
             }
         });
     }
@@ -387,7 +412,7 @@ impl ExovanceGuiApp {
                     {
                         if let Some(i) = found {
                             self.select_gpu(&s, i);
-                            self.tab = NavTab::GpuStudio;
+                            self.open_subpage(NavTab::GpuStudio);
                         }
                     }
                 });
@@ -461,7 +486,21 @@ impl ExovanceGuiApp {
                                 }
                             },
                         ),
-                        Err(e) => row(ui, Mark::Timer, "Откат NVIDIA недоступен", &e, |_| {}),
+                        Err(e) => row(
+                            ui,
+                            Mark::Timer,
+                            self.t("Откат NVIDIA недоступен", "NVIDIA rollback unavailable"),
+                            &e,
+                            |ui| {
+                                if action(
+                                    ui,
+                                    self.t("Сбросить копию", "Clear backup"),
+                                    !self.busy && !self.demo,
+                                ) {
+                                    self.send(WorkerCommand::ClearStaleNvidiaBackup);
+                                }
+                            },
+                        ),
                     }
                 }
                 row(
@@ -516,64 +555,213 @@ impl ExovanceGuiApp {
                     |ui| self.quick_tool(ui, "Windows", "display_settings"),
                 );
             }
-            if n.total > 0 {
+            if n.total > 0 && n.error.is_none() {
+                let vrr_hw = match n.display.vrr_supported {
+                    Some(true) => self.t("Монитор: VRR поддерживается", "Monitor: VRR supported"),
+                    Some(false) => self.t("Монитор: VRR не обнаружен", "Monitor: VRR not detected"),
+                    None => self.t(
+                        "Монитор: поддержка VRR не подтверждена",
+                        "Monitor: VRR support unconfirmed",
+                    ),
+                };
                 row(
                     ui,
                     Mark::Driver,
-                    "G-SYNC",
-                    &format!(
-                        "{}  ·  {}",
-                        n.gsync.as_deref().unwrap_or(unknown),
-                        self.t(
-                            "Настройка профиля. Поддержку монитора проверьте отдельно.",
-                            "Profile only. Check display support separately."
-                        )
-                    ),
-                    |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
+                    "G-SYNC / VRR",
+                    &format!("{}  ·  {vrr_hw}", n.gsync.as_deref().unwrap_or(unknown)),
+                    |ui| {
+                        if let Some(on) = n.gsync_enabled {
+                            if switch(ui, on, !self.busy, "G-SYNC") {
+                                self.send(WorkerCommand::ApplyNvDrs {
+                                    label: if on {
+                                        self.t("Отключить G-SYNC (Base Profile)", "Disable G-SYNC")
+                                            .into()
+                                    } else {
+                                        self.t("Включить G-SYNC (Base Profile)", "Enable G-SYNC")
+                                            .into()
+                                    },
+                                    updates: nvidia::gsync_profile_updates(!on),
+                                });
+                            }
+                        } else {
+                            self.quick_tool(
+                                ui,
+                                self.t("Панель NVIDIA", "NVIDIA panel"),
+                                "nvidia_panel",
+                            );
+                        }
+                    },
                 );
-                row(
+                let vib_live = n
+                    .display
+                    .vibrance
+                    .map_or_else(|| unknown.into(), |v| format!("{v}%"));
+                let vib_min = if n.display.vibrance_max > n.display.vibrance_min {
+                    n.display.vibrance_min
+                } else {
+                    0
+                };
+                let vib_max = if n.display.vibrance_max > n.display.vibrance_min {
+                    n.display.vibrance_max
+                } else {
+                    100
+                };
+                row_wide(
                     ui,
                     Mark::Palette,
-                    self.t("Насыщенность", "Vibrance"),
-                    self.t(
-                        "Настройте цвет и режим вывода в панели NVIDIA.",
-                        "Adjust colour and scaling in the NVIDIA panel.",
+                    self.t("Насыщенность (Digital Vibrance)", "Digital Vibrance"),
+                    &format!(
+                        "{}: {vib_live} · {}: {}%",
+                        self.t("Сейчас", "Current"),
+                        self.t("выбрано", "selected"),
+                        self.nv_vibrance_draft
                     ),
                     |ui| {
-                        self.quick_tool(ui, self.t("Панель NVIDIA", "NVIDIA panel"), "nvidia_panel")
+                        let changed = n.display.vibrance != Some(self.nv_vibrance_draft);
+                        if action(
+                            ui,
+                            self.t("Применить", "Apply"),
+                            !self.busy && n.display.vibrance.is_some() && changed,
+                        ) {
+                            self.send(WorkerCommand::SetNvVibrance(self.nv_vibrance_draft));
+                        }
+                        if n.display.vibrance.is_some() {
+                            ui.add(
+                                egui::Slider::new(&mut self.nv_vibrance_draft, vib_min..=vib_max)
+                                    .suffix("%")
+                                    .show_value(false),
+                            );
+                        } else {
+                            self.quick_tool(
+                                ui,
+                                self.t("Панель NVIDIA", "NVIDIA panel"),
+                                "nvidia_panel",
+                            );
+                        }
                     },
                 );
             }
         });
-        if n.total > 0 {
+        if n.total > 0 && n.error.is_none() {
             group(ui, |ui| {
-                row(
+                let cur_sc = n.display.scaling.map_or(unknown, |m| m.label(self.ru));
+                row_wide(
                     ui,
                     Mark::Monitor,
-                    "Масштабирование",
-                    "Режим вывода выбирается в панели NVIDIA.",
-                    |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
+                    self.t("Масштабирование NVIDIA", "NVIDIA GPU Scaling"),
+                    &format!("{}: {cur_sc}", self.t("Сейчас", "Current")),
+                    |ui| {
+                        if n.display.scaling.is_some() {
+                            let changed = n.display.scaling != Some(self.nv_scaling_draft);
+                            if action(ui, self.t("Применить", "Apply"), !self.busy && changed)
+                            {
+                                self.send(WorkerCommand::SetNvScaling(self.nv_scaling_draft));
+                            }
+                            egui::ComboBox::from_id_salt("nv_scaling_combo")
+                                .width(150.)
+                                .selected_text(self.nv_scaling_draft.label(self.ru))
+                                .show_ui(ui, |ui| {
+                                    for mode in [
+                                        nvidia::NvScaling::Default,
+                                        nvidia::NvScaling::FullScreen,
+                                        nvidia::NvScaling::AspectRatio,
+                                        nvidia::NvScaling::NoScaling,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.nv_scaling_draft,
+                                            mode,
+                                            mode.label(self.ru),
+                                        );
+                                    }
+                                });
+                        } else {
+                            self.quick_tool(
+                                ui,
+                                self.t("Панель NVIDIA", "NVIDIA panel"),
+                                "nvidia_panel",
+                            );
+                        }
+                    },
                 )
             });
         }
         heading(ui, self.t("Звук и устройства", "Sound and devices"));
         group(ui, |ui| {
-            for (title, items) in [
-                (self.t("Выходы звука", "Outputs"), &e.outputs),
-                (self.t("Микрофоны и входы", "Inputs"), &e.inputs),
-            ] {
+            for ep in &s.audio.endpoints {
+                let fx_desc = match ep.enhancements_disabled {
+                    Some(true) => self.t(
+                        "Улучшения звука Windows (SysFx) отключены.",
+                        "Windows audio enhancements (SysFx) disabled.",
+                    ),
+                    Some(false) => self.t(
+                        "Улучшения звука Windows (SysFx) включены.",
+                        "Windows audio enhancements (SysFx) enabled.",
+                    ),
+                    None => self.t(
+                        "Выход звука (SysFx недоступен для этой записи).",
+                        "Audio output (SysFx unavailable for this endpoint).",
+                    ),
+                };
+                let fx_title = format!(
+                    "{} · {}",
+                    self.t("Улучшения звука (SysFx)", "Audio enhancements (SysFx)"),
+                    ep.name
+                );
+                row(ui, Mark::Audio, &fx_title, fx_desc, |ui| {
+                    if let Some(disabled) = ep.enhancements_disabled {
+                        let fx_enabled = !disabled;
+                        if switch(ui, fx_enabled, !self.busy && ep.has_fx_key, &fx_title) {
+                            let ops = crate::audio::sysfx_toggle_ops(ep, fx_enabled);
+                            if !ops.is_empty() {
+                                self.send(WorkerCommand::ApplyOps {
+                                    title: format!(
+                                        "{} · {}",
+                                        if fx_enabled {
+                                            self.t(
+                                                "Отключить улучшения звука (SysFx)",
+                                                "Disable audio enhancements (SysFx)",
+                                            )
+                                        } else {
+                                            self.t(
+                                                "Включить улучшения звука (SysFx)",
+                                                "Enable audio enhancements (SysFx)",
+                                            )
+                                        },
+                                        ep.name
+                                    ),
+                                    ops,
+                                });
+                            }
+                        }
+                    } else {
+                        self.quick_tool(ui, self.t("Настроить", "Configure"), "sound_settings");
+                    }
+                });
+            }
+            if s.audio.endpoints.is_empty() {
                 row(
                     ui,
                     Mark::Audio,
-                    title,
-                    &if items.is_empty() {
+                    self.t("Выходы звука", "Outputs"),
+                    &if e.outputs.is_empty() {
                         unknown.into()
                     } else {
-                        items.join("  ·  ")
+                        e.outputs.join("  ·  ")
                     },
                     |ui| self.quick_tool(ui, self.t("Настроить", "Configure"), "sound_settings"),
                 );
             }
+            row(
+                ui,
+                Mark::Audio,
+                self.t("Микрофоны и входы", "Inputs"),
+                &if e.inputs.is_empty() {
+                    unknown.into()
+                } else {
+                    e.inputs.join("  ·  ")
+                },
+                |ui| self.quick_tool(ui, self.t("Настроить", "Configure"), "sound_settings"),
+            );
             for (index, nic) in s.network_adapters.iter().enumerate() {
                 row(
                     ui,
@@ -589,7 +777,7 @@ impl ExovanceGuiApp {
                             self.selected_nic_idx = index;
                             self.net_mode = NetworkMode::OriginalLlc;
                             self.net_search.clear();
-                            self.tab = NavTab::Network;
+                            self.open_subpage(NavTab::Network);
                         }
                     },
                 );
@@ -676,13 +864,18 @@ impl ExovanceGuiApp {
             )] {
                 let Some(cat) = s.category(id) else { continue };
                 let off = cat.summary.total > 0 && cat.summary.applied == cat.summary.total;
-                let on = matches_live(&cat.rows, &enable);
+                let explicit_on = matches_live(&cat.rows, &enable);
+                // On stock Windows 11, AllowGameDVR policy is absent and Game Bar is enabled by default.
+                let stock_on = !off
+                    && cat.summary.access_denied == 0
+                    && cat.rows.iter().all(|r| r.error.is_none());
+                let on = explicit_on || stock_on;
                 row(ui, Mark::Pad, title, desc, |ui| {
                     if !off && !on {
                         if action(ui, self.t("Сверить", "Review"), true) {
-                            self.tab = NavTab::WindowsKernel;
                             self.windows_page = WindowsPage::Gaming;
                             self.expanded_categories.insert(id.to_string());
+                            self.open_subpage(NavTab::WindowsKernel);
                         }
                     } else if switch(ui, on, editable, title) {
                         self.send(WorkerCommand::ApplyOps {
@@ -702,9 +895,20 @@ impl ExovanceGuiApp {
             row(
                 ui,
                 Mark::Timer,
-                "Сбросить кэш шейдеров",
-                "В хранилище Windows выберите временные файлы и кэш шейдеров DirectX.",
-                |ui| self.quick_tool(ui, "Хранилище", "storage"),
+                self.t("Сбросить кэш шейдеров", "Clear shader cache"),
+                self.t(
+                    "Сканирует DirectX, NVIDIA, AMD и Intel кэш и показывает точный объём перед удалением.",
+                    "Scans DirectX, NVIDIA, AMD and Intel caches and previews exact size before removal.",
+                ),
+                |ui| {
+                    if action(
+                        ui,
+                        self.t("Проверить и сбросить", "Scan & clear"),
+                        editable && !self.demo,
+                    ) {
+                        self.send(WorkerCommand::ScanClean(cleaner::CleanKind::ShaderCache));
+                    }
+                },
             );
             let disabled =
                 s.mpo.len() == 2 && s.mpo.iter().all(|r| r.status == RegDiffStatus::Applied);
@@ -721,23 +925,26 @@ impl ExovanceGuiApp {
                     "For flickering or display artifacts only. Restart after changing.",
                 ),
                 |ui| {
-                    if stock && switch(ui, false, editable, "MPO") {
+                    if (stock || disabled) && switch(ui, disabled, editable, "MPO") {
                         self.send(WorkerCommand::ApplyOps {
-                            title: self.t("Отключить MPO", "Disable MPO").into(),
-                            ops: tweaks::mpo_disable_ops(),
-                        });
-                    } else if !stock
-                        && action(
-                            ui,
-                            if disabled {
-                                self.t("Откат из копии", "Use backup")
+                            title: if disabled {
+                                self.t(
+                                    "Включить MPO (стандарт Windows)",
+                                    "Enable MPO (Windows default)",
+                                )
                             } else {
-                                self.t("Проверить", "Review")
+                                self.t("Отключить MPO", "Disable MPO")
+                            }
+                            .into(),
+                            ops: if disabled {
+                                tweaks::mpo_enable_ops()
+                            } else {
+                                tweaks::mpo_disable_ops()
                             },
-                            true,
-                        )
+                        });
+                    } else if !stock && !disabled && action(ui, self.t("Проверить", "Review"), true)
                     {
-                        self.tab = NavTab::Recovery;
+                        self.open_subpage(NavTab::Recovery);
                     }
                 },
             );
@@ -745,28 +952,94 @@ impl ExovanceGuiApp {
         heading(ui, self.t("Настройки для игр", "Game settings"));
         group(ui, |ui| {
             let n = &s.nvidia;
-            if n.total > 0 {
-                for (title, val) in [
-                    (
-                        self.t("Режим питания видеокарты", "GPU power mode"),
-                        &n.power,
-                    ),
-                    (
-                        self.t("Кэш шейдеров без лимита", "Shader cache limit"),
-                        &n.shader_cache,
-                    ),
-                ] {
-                    row(
-                        ui,
-                        Mark::Bolt,
-                        title,
-                        val.as_deref()
+            if n.total > 0 && n.error.is_none() {
+                let pwr_max = n.power_raw == Some(1);
+                row(
+                    ui,
+                    Mark::Bolt,
+                    self.t("Режим питания видеокарты", "GPU power mode"),
+                    &format!(
+                        "{}{}",
+                        n.power
+                            .as_deref()
                             .unwrap_or(self.t("Нет данных", "Unavailable")),
-                        |ui| self.quick_tool(ui, "Панель NVIDIA", "nvidia_panel"),
-                    );
-                }
+                        if s.health.is_laptop {
+                            self.t(
+                                " · Ноутбук: режим «Всегда P0» отключён для защиты батареи",
+                                " · Laptop: Always P0 disabled for battery safety",
+                            )
+                        } else {
+                            ""
+                        }
+                    ),
+                    |ui| {
+                        if n.power_raw.is_some() {
+                            if switch(ui, pwr_max, editable, "GPU Power Mode") {
+                                self.send(WorkerCommand::ApplyNvDrs {
+                                    label: if pwr_max {
+                                        self.t(
+                                            "Питание GPU → Стандарт (Optimal)",
+                                            "GPU Power → Normal",
+                                        )
+                                        .into()
+                                    } else {
+                                        self.t(
+                                            "Питание GPU → Максимум в играх",
+                                            "GPU Power → Prefer Max Performance",
+                                        )
+                                        .into()
+                                    },
+                                    updates: nvidia::gpu_power_drs_updates(!pwr_max),
+                                });
+                            }
+                        } else {
+                            self.quick_tool(
+                                ui,
+                                self.t("Панель NVIDIA", "NVIDIA panel"),
+                                "nvidia_panel",
+                            );
+                        }
+                    },
+                );
+                let cache_unlim = n.shader_cache_limit_raw == Some(u32::MAX);
+                row(
+                    ui,
+                    Mark::Disk,
+                    self.t("Кэш шейдеров без лимита", "Unlimited shader cache"),
+                    n.shader_cache
+                        .as_deref()
+                        .unwrap_or(self.t("Нет данных", "Unavailable")),
+                    |ui| {
+                        if n.shader_cache_limit_raw.is_some() {
+                            if switch(ui, cache_unlim, editable, "Shader Cache Unlimited") {
+                                self.send(WorkerCommand::ApplyNvDrs {
+                                    label: if cache_unlim {
+                                        self.t(
+                                            "Лимит кэша шейдеров → 16 ГБ",
+                                            "Shader Cache → 16 GB",
+                                        )
+                                        .into()
+                                    } else {
+                                        self.t(
+                                            "Кэш шейдеров → Без лимита",
+                                            "Shader Cache → Unlimited",
+                                        )
+                                        .into()
+                                    },
+                                    updates: nvidia::shader_cache_updates(!cache_unlim),
+                                });
+                            }
+                        } else {
+                            self.quick_tool(
+                                ui,
+                                self.t("Панель NVIDIA", "NVIDIA panel"),
+                                "nvidia_panel",
+                            );
+                        }
+                    },
+                );
             }
-            self.link_row(
+            row(
                 ui,
                 Mark::Timer,
                 self.t("Приоритет активного окна", "Foreground priority"),
@@ -775,23 +1048,130 @@ impl ExovanceGuiApp {
                     s.win32_priority_separation
                         .map_or_else(|| "—".into(), |v| format!("0x{v:02X}"))
                 ),
-                self.t("Параметры", "Settings"),
-                NavTab::WindowsKernel,
+                |ui| {
+                    if action(ui, self.t("Параметры", "Settings"), true) {
+                        self.windows_page = WindowsPage::Scheduler;
+                        self.open_subpage(NavTab::WindowsKernel);
+                    }
+                },
             );
+            let mc_desc = match s.health.memory_compression {
+                Some(true) => self.t(
+                    "Включено (MMAgent). Отключение освобождает ЦП от сжатия, но требует больше ОЗУ и перезагрузки.",
+                    "Enabled (MMAgent). Disabling saves CPU overhead but uses more RAM and requires restart.",
+                ),
+                Some(false) => self.t(
+                    "Отключено (MMAgent). После изменения требуется ручная перезагрузка.",
+                    "Disabled (MMAgent). Manual restart required after changes.",
+                ),
+                None if !host::is_admin() => self.t(
+                    "Для чтения и изменения MMAgent требуются права администратора.",
+                    "Administrator privileges are required to read and change MMAgent.",
+                ),
+                None => self.t(
+                    "Состояние MMAgent не подтверждено.",
+                    "MMAgent status could not be confirmed.",
+                ),
+            };
             row(
                 ui,
                 Mark::Gear,
-                "Сжатие памяти",
-                "Состояние не подтверждено. Изменение недоступно.",
-                |_| {},
+                self.t("Сжатие памяти", "Memory compression"),
+                mc_desc,
+                |ui| {
+                    if let Some(mc_on) = s.health.memory_compression {
+                        if switch(ui, mc_on, editable, "Memory compression") {
+                            self.send(WorkerCommand::SetMemoryCompression(!mc_on));
+                        }
+                    } else if !host::is_admin() && !self.demo {
+                        if action(ui, self.t("Администратор", "Elevate"), editable) {
+                            let screen = SECTIONS.iter().position(|t| *t == self.tab).unwrap_or(2);
+                            let _ = host::relaunch_as_admin(screen);
+                        }
+                    } else {
+                        ui.label("—");
+                    }
+                },
             );
             row(
                 ui,
                 Mark::Audio,
-                "Малый буфер звука",
-                "Размер буфера драйвера не определён.",
-                |ui| self.quick_tool(ui, "Звук", "sound_settings"),
+                self.t(
+                    "Буфер звука (WASAPI IAudioClient3)",
+                    "Audio buffer (WASAPI IAudioClient3)",
+                ),
+                &s.audio.summary_line(self.ru),
+                |ui| self.quick_tool(ui, self.t("Звук", "Sound"), "sound_settings"),
             );
+            if s.health.is_laptop {
+                let best_ac =
+                    crate::health::is_ac_overlay_best_perf(s.health.ac_power_overlay.as_deref());
+                let on_ac = s.health.on_ac_power == Some(true);
+                let ac_desc = if !on_ac {
+                    self.t(
+                        "Работа от батареи — подключите зарядку, чтобы изменить режим питания от сети (AC Overlay).",
+                        "On battery — plug in AC charger to change the AC power overlay mode.",
+                    )
+                } else if best_ac {
+                    self.t(
+                        "От сети: Максимальная производительность (AC Overlay активен).",
+                        "On AC: Best Performance overlay active.",
+                    )
+                } else {
+                    self.t(
+                        "От сети: Сбалансированный режим (AC Overlay).",
+                        "On AC: Balanced overlay active.",
+                    )
+                };
+                row(
+                    ui,
+                    Mark::Bolt,
+                    self.t(
+                        "Ноутбук от сети · макс. производительность",
+                        "Laptop on AC · Best Performance",
+                    ),
+                    ac_desc,
+                    |ui| {
+                        if switch(ui, best_ac, editable && on_ac, "AC Power Overlay") {
+                            self.send(WorkerCommand::SetAcPowerOverlay(!best_ac));
+                        }
+                    },
+                );
+            }
+            for wifi in &s.intel_wifi_adapters {
+                let reduced = wifi.is_reduced();
+                row(
+                    ui,
+                    Mark::Network,
+                    self.t(
+                        "Wi-Fi Intel · снизить фоновый поиск сетей",
+                        "Intel Wi-Fi · reduce background roaming",
+                    ),
+                    &format!(
+                        "{} · {}",
+                        wifi.driver_desc,
+                        if reduced {
+                            self.t(
+                                "Минимальная агрессивность роуминга",
+                                "Lowest roaming aggressiveness",
+                            )
+                        } else {
+                            self.t("Стандартный поиск сетей", "Default roaming scanning")
+                        }
+                    ),
+                    |ui| {
+                        if switch(ui, reduced, editable, "Intel Wi-Fi Roaming") {
+                            let ops = network::intel_wifi_low_scan_ops(wifi, !reduced);
+                            if !ops.is_empty() {
+                                self.send(WorkerCommand::ApplyOps {
+                                    title: format!("Wi-Fi Intel · {}", wifi.driver_desc),
+                                    ops,
+                                });
+                            }
+                        }
+                    },
+                );
+            }
             for nic in s
                 .network_adapters
                 .iter()
@@ -859,6 +1239,7 @@ impl ExovanceGuiApp {
                     );
                     if res.clicked() {
                         self.theme = i;
+                        self.persist_ui_prefs();
                     }
                     let slot = ui.painter().add(egui::Shape::Noop);
                     draw_ribbon(
@@ -891,7 +1272,16 @@ impl ExovanceGuiApp {
                 }
             });
             ui.add_space(8.);
-            row(ui,Mark::Palette,"Оформление Windows","Выше меняется подсветка Studio до закрытия окна. Обои и панель задач настраиваются отдельно.",|ui|self.quick_tool(ui,"Темы","themes"));
+            row(
+                ui,
+                Mark::Palette,
+                self.t("Оформление Windows", "Windows personalisation"),
+                self.t(
+                    "Выше выбирается акцент Studio (сохраняется между запусками). Обои и панель задач Windows настраиваются отдельно.",
+                    "Studio accent above persists across restarts. Windows wallpaper and taskbar are configured separately.",
+                ),
+                |ui| self.quick_tool(ui, self.t("Темы", "Themes"), "themes"),
+            );
             row(
                 ui,
                 Mark::Monitor,
@@ -906,12 +1296,45 @@ impl ExovanceGuiApp {
                 "Управление установленными приложениями.",
                 |ui| self.quick_tool(ui, "Приложения", "apps"),
             );
-            row(
+            let cur_tz = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.health.timezone_id.clone())
+                .unwrap_or_else(|| self.t("Неизвестно", "Unknown").into());
+            let tz_list = self
+                .snapshot
+                .as_ref()
+                .map(|s| s.health.available_timezones.clone())
+                .unwrap_or_default();
+            row_wide(
                 ui,
                 Mark::Timer,
-                "Часовой пояс",
-                "Выберите регион и синхронизируйте часы в Windows.",
-                |ui| self.quick_tool(ui, "Часы", "datetime"),
+                self.t("Часовой пояс", "Time zone"),
+                &format!("{}: {cur_tz}", self.t("Сейчас", "Current")),
+                |ui| {
+                    if !tz_list.is_empty() {
+                        let changed = !self.selected_tz.is_empty() && self.selected_tz != cur_tz;
+                        if action(ui, self.t("Применить", "Apply"), !self.busy && changed)
+                        {
+                            self.send(WorkerCommand::SetTimezone(self.selected_tz.clone()));
+                        }
+                        let selected_display = tz_list
+                            .iter()
+                            .find(|(id, _)| id == &self.selected_tz)
+                            .map(|(_, disp)| disp.as_str())
+                            .unwrap_or(self.selected_tz.as_str());
+                        egui::ComboBox::from_id_salt("studio_tz_combo")
+                            .width(180.)
+                            .selected_text(selected_display)
+                            .show_ui(ui, |ui| {
+                                for (id, disp) in &tz_list {
+                                    ui.selectable_value(&mut self.selected_tz, id.clone(), disp);
+                                }
+                            });
+                    } else {
+                        self.quick_tool(ui, self.t("Часы", "Clock"), "datetime");
+                    }
+                },
             );
         });
     }
@@ -949,6 +1372,65 @@ impl ExovanceGuiApp {
                 self.t("Медиасеансы Windows", "Windows media sessions"),
                 &format!("{}  {count}", self.t("Видимых сеансов", "Visible sessions")),
                 |ui| self.quick_tool(ui, self.t("Звук", "Audio"), "sound_settings"),
+            );
+            let sb_text = match h.secure_boot {
+                Some(true) => format!(
+                    "{}{}",
+                    self.t("Включён", "Enabled"),
+                    h.uefi_ca_2023
+                        .as_deref()
+                        .map(|c| format!(" · UEFI CA 2023: {c}"))
+                        .unwrap_or_default()
+                ),
+                Some(false) => self.t("Выключен", "Disabled").into(),
+                None => self.t("Не подтверждён", "Unavailable").into(),
+            };
+            row(
+                ui,
+                Mark::Driver,
+                "Secure Boot & UEFI CA 2023",
+                &sb_text,
+                |ui| self.quick_tool(ui, self.t("Безопасность", "Security"), "security"),
+            );
+            let wu_broken = crate::health::broken_wu_repair_ops(h);
+            let wu_desc = if wu_broken.is_empty() {
+                self.t(
+                    "Все ключевые службы Windows Update (wuauserv, UsoSvc, BITS, CryptSvc, BFE) активны.",
+                    "All critical Windows Update services (wuauserv, UsoSvc, BITS, CryptSvc, BFE) are intact.",
+                )
+                .to_owned()
+            } else {
+                let names: Vec<_> = h
+                    .wu_services
+                    .iter()
+                    .filter(|v| v.start == Some(4))
+                    .map(|v| v.name.as_str())
+                    .collect();
+                format!(
+                    "{}: {}",
+                    self.t("Отключены службы WU", "Disabled WU services"),
+                    names.join(", ")
+                )
+            };
+            row(
+                ui,
+                Mark::Gear,
+                self.t("Службы Windows Update", "Windows Update services"),
+                &wu_desc,
+                |ui| {
+                    if !wu_broken.is_empty() {
+                        if action(ui, self.t("Починить", "Repair"), !self.busy) {
+                            self.send(WorkerCommand::ApplyOps {
+                                title: self
+                                    .t("Восстановить службы Windows Update", "Repair WU services")
+                                    .into(),
+                                ops: wu_broken.clone(),
+                            });
+                        }
+                    } else {
+                        self.quick_tool(ui, self.t("Обновления", "Updates"), "updates");
+                    }
+                },
             );
             for svc in &h.media_services {
                 let state = match svc.running {

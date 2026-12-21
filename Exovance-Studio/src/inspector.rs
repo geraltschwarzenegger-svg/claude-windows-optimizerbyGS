@@ -221,7 +221,11 @@ pub struct FullPcSnapshot {
     pub nvidia: crate::nvidia::NvidiaAudit,
     pub mpo: Vec<RegEntryAudit>,
     pub health: crate::health::Health,
+    pub audio: crate::audio::AudioEngineAudit,
     pub equipment: crate::equipment::Equipment,
+    pub wu_drivers_excluded: Option<bool>,
+    pub bluetooth_enabled: Option<bool>,
+    pub intel_wifi_adapters: Vec<network::IntelWifiAdapter>,
     pub collected_at: String,
     pub cpu: CpuInfo,
     pub firmware: FirmwareInfo,
@@ -256,7 +260,7 @@ impl FullPcSnapshot {
         for row in self
             .categories
             .iter()
-            .filter(|c| c.id != "services_full")
+            .filter(|c| !matches!(c.id, "services_full" | "uac" | "notifications"))
             .flat_map(|c| &c.rows)
             .chain(self.gpu_adapters.iter().flat_map(|g| &g.key_audits))
             .chain(
@@ -346,7 +350,7 @@ fn read_cpu_core_topology() -> (usize, usize, usize) {
     if len == 0 {
         return (0, 0, 0);
     }
-    let mut buf = vec![0u8; len as usize];
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationProcessorCore,
@@ -362,9 +366,10 @@ fn read_cpu_core_topology() -> (usize, usize, usize) {
     let mut total_cores = 0usize;
     let mut classes = Vec::new();
     let mut offset = 0usize;
+    let base_ptr = buf.as_ptr().cast::<u8>();
     while offset + 8 <= len as usize {
         let ptr = unsafe {
-            buf.as_ptr()
+            base_ptr
                 .add(offset)
                 .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
         };
@@ -984,6 +989,36 @@ pub fn collect_snapshot_with_store(
     let subsystems = collect_subsystem_drivers(store);
     let power = collect_power_state(store, power_backend);
     let backups = collect_backups(data_root);
+    let intel_wifi_adapters = network::discover_intel_wifi_adapters(store);
+    let wu_policy = read_dword(
+        store,
+        Hive::Hklm,
+        r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate",
+        "ExcludeWUDriversInQualityUpdate",
+    );
+    let wu_search = read_dword(
+        store,
+        Hive::Hklm,
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching",
+        "SearchOrderConfig",
+    );
+    let wu_drivers_excluded = Some(wu_policy == Some(1) && wu_search == Some(0));
+    let bt_starts: Vec<Option<u32>> = tweaks::BLUETOOTH_SERVICES
+        .iter()
+        .map(|svc| {
+            read_dword(
+                store,
+                Hive::Hklm,
+                &format!(r"SYSTEM\CurrentControlSet\Services\{svc}"),
+                "Start",
+            )
+        })
+        .collect();
+    let bluetooth_enabled = if bt_starts.iter().any(|s| s.is_some()) {
+        Some(bt_starts.iter().any(|s| matches!(s, Some(v) if *v != 4)))
+    } else {
+        None
+    };
 
     FullPcSnapshot {
         nvidia: if include_live_hardware
@@ -999,11 +1034,22 @@ pub fn collect_snapshot_with_store(
         } else {
             Default::default()
         },
+        audio: if include_live_hardware {
+            crate::audio::scan(store)
+        } else {
+            crate::audio::AudioEngineAudit {
+                endpoints: crate::audio::scan_render_endpoints(store),
+                ..Default::default()
+            }
+        },
         equipment: if include_live_hardware {
             crate::equipment::scan()
         } else {
             Default::default()
         },
+        wu_drivers_excluded,
+        bluetooth_enabled,
+        intel_wifi_adapters,
         collected_at: chrono::Local::now().format("%H:%M:%S").to_string(),
         cpu,
         firmware,

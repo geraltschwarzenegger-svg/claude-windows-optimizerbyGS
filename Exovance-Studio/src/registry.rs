@@ -316,8 +316,25 @@ fn unique_backup_path(dir: &Path, title: &str) -> PathBuf {
 }
 
 /// Shared by the GUI, saved profiles and legacy backups.
+fn normalize_guard_path(subkey: &str) -> String {
+    let mut out = String::with_capacity(subkey.len());
+    let mut prev_sep = false;
+    for ch in subkey.chars() {
+        if ch == '/' || ch == '\\' {
+            if !prev_sep {
+                out.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        }
+    }
+    out
+}
+
 fn guard_target(subkey: &str) -> Result<()> {
-    let path = subkey.replace('/', "\\").to_ascii_lowercase();
+    let path = normalize_guard_path(subkey);
     if [
         r"policies\system",
         "windows defender",
@@ -343,6 +360,27 @@ fn guard_target(subkey: &str) -> Result<()> {
     Ok(())
 }
 
+/// Operation-aware target guard: allows explicitly restoring critical Windows Update
+/// / Base Filtering Engine services (`wuauserv` -> 2|3, `BFE` -> 2) while strictly
+/// blocking disabling them or modifying any Windows security controls.
+fn guard_target_op(subkey: &str, name: &str, action: &RegAction) -> Result<()> {
+    let path = normalize_guard_path(subkey);
+    if name.eq_ignore_ascii_case("Start") {
+        if let RegAction::Set {
+            value: RegValue::Dword(start),
+            ..
+        } = action
+        {
+            if (path.ends_with(r"services\wuauserv") && matches!(start, 2 | 3))
+                || (path.ends_with(r"services\bfe") && *start == 2)
+            {
+                return Ok(());
+            }
+        }
+    }
+    guard_target(subkey)
+}
+
 pub fn apply_with_backup<S: RegStore>(
     store: &mut S,
     title: &str,
@@ -361,7 +399,7 @@ pub fn apply_with_backup<S: RegStore>(
     }
     if S::PERSISTENT {
         for op in ops {
-            guard_target(&op.subkey)?;
+            guard_target_op(&op.subkey, &op.name, &op.action)?;
         }
     }
     let mut priors = Vec::with_capacity(ops.len());
@@ -553,7 +591,11 @@ pub fn restore_snapshot(
         bail!("Неизвестный или неполный формат резервной копии");
     }
     for entry in &snapshot.entries {
-        guard_target(&entry.subkey)?;
+        if let Some(op) = &entry.operation {
+            guard_target_op(&entry.subkey, &entry.name, op)?;
+        } else {
+            guard_target(&entry.subkey)?;
+        }
     }
     for entry in &snapshot.entries {
         // Legacy v1 snapshots lack a postcondition. New backups must never
@@ -1459,5 +1501,80 @@ mod tests {
         assert_eq!(summary.drift, 1);
         assert_eq!(summary.not_applied, 2);
         assert_eq!(summary.access_denied, 0);
+    }
+
+    #[test]
+    fn guard_allows_wu_and_bfe_repair_but_blocks_disabling_or_security_writes() {
+        let mut reg = MockRegistry::new();
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\wuauserv",
+            "Start",
+            RegValue::Dword(4),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\BFE",
+            "Start",
+            RegValue::Dword(4),
+        );
+
+        let repair = vec![
+            RegEntrySpec::dword(
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\wuauserv",
+                "Start",
+                3,
+                false,
+            ),
+            RegEntrySpec::dword(
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\BFE",
+                "Start",
+                2,
+                false,
+            ),
+        ];
+        // Verify operation-aware guard directly (enforced on persistent WindowsRegistry):
+        for op in &repair {
+            assert!(
+                guard_target_op(&op.subkey, &op.name, &op.action).is_ok(),
+                "repair op should be allowed: {}",
+                op.subkey
+            );
+        }
+        let rep = apply_with_backup(&mut reg, "WU Repair", &repair, None).unwrap();
+        assert_eq!(rep.failed, 0);
+        assert_eq!(rep.verified, 2);
+
+        // Disabling wuauserv or BFE or touching Defender/UAC must stay strictly blocked!
+        let disable_wu = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\wuauserv",
+            "Start",
+            4,
+            false,
+        );
+        assert!(guard_target_op(&disable_wu.subkey, &disable_wu.name, &disable_wu.action).is_err());
+
+        let disable_bfe = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\BFE",
+            "Start",
+            4,
+            false,
+        );
+        assert!(
+            guard_target_op(&disable_bfe.subkey, &disable_bfe.name, &disable_bfe.action).is_err()
+        );
+
+        let defender = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows Defender",
+            "DisableAntiSpyware",
+            1,
+            true,
+        );
+        assert!(guard_target_op(&defender.subkey, &defender.name, &defender.action).is_err());
     }
 }

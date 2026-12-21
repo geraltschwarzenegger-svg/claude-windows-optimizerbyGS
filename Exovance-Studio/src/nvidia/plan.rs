@@ -126,7 +126,11 @@ fn diff(a: &NvidiaAudit) -> Vec<Change> {
 }
 fn guard(a: &NvidiaAudit, b: &NvidiaAudit) -> Result<()> {
     ensure!(
-        a.driver != 0 && a.error.is_none() && a == b,
+        a.driver != 0
+            && a.error.is_none()
+            && b.error.is_none()
+            && a.driver == b.driver
+            && a.settings == b.settings,
         "Профиль NVIDIA или драйвер изменился. Обновите план."
     );
     Ok(())
@@ -243,9 +247,18 @@ pub fn restore_v5(expected: &NvidiaAudit, dir: &Path) -> Result<String> {
     execute(expected, dir, true)
 }
 
+/// Removes an obsolete `nvidia-v5-pending.json` backup after a driver update
+/// so the user is not permanently locked out of re-applying V5.
+pub fn clear_stale_backup(dir: &Path) -> Result<()> {
+    let path = dir.join(PENDING);
+    if path.is_file() {
+        fs::remove_file(&path).context("Не удалось удалить устаревшую копию V5")?;
+    }
+    Ok(())
+}
+
 fn execute(expected: &NvidiaAudit, dir: &Path, undo: bool) -> Result<String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK
+    let _guard = super::DRS_LOCK
         .try_lock()
         .map_err(|_| anyhow::anyhow!("Профиль NVIDIA занят"))?;
     let current = live()?;

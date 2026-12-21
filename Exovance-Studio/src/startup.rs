@@ -1,5 +1,6 @@
-//! Read-only inventory of Windows Run values. This does not resolve or
-//! execute commands, and a Run entry need not be enabled by Task Manager.
+//! Read-only inventory of Windows Run values, StartupApproved flags, and
+//! Startup folders. Never resolves or executes commands, and never stores raw
+//! commands or tokens on disk.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,11 +13,43 @@ use std::{
 const BASELINE: &str = "startup-run-v1.json";
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartupState {
+    Enabled,
+    Disabled,
+    #[default]
+    Unknown,
+}
+
+impl StartupState {
+    pub fn label(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::Enabled, true) => "Включено",
+            (Self::Enabled, false) => "Enabled",
+            (Self::Disabled, true) => "Отключено в Windows",
+            (Self::Disabled, false) => "Disabled in Windows",
+            (Self::Unknown, true) => "Не подтверждено",
+            (Self::Unknown, false) => "Unconfirmed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupItem {
+    pub label: String,
+    pub source: String,
+    pub state: StartupState,
+    pub safety_lock: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartupReport {
     pub total: usize,
+    pub enabled_count: usize,
+    pub disabled_count: usize,
     pub baseline_exists: bool,
     pub entries: Vec<String>,
+    pub items: Vec<StartupItem>,
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
@@ -36,6 +69,48 @@ struct Snapshot {
 struct Entry {
     label: String,
     command_fingerprint: u64,
+    #[serde(default)]
+    state: StartupState,
+}
+
+/// Decodes Windows Explorer `StartupApproved` 12-byte binary value:
+/// First byte `0x02` or `0x06` (even non-zero) means Enabled; `0x03` or odd means Disabled.
+pub fn parse_startup_approved(bytes: &[u8]) -> StartupState {
+    let Some(&first) = bytes.first() else {
+        return StartupState::Unknown;
+    };
+    if bytes.len() < 4 {
+        return StartupState::Unknown;
+    }
+    if first == 2 || first == 6 {
+        StartupState::Enabled
+    } else if first & 1 == 1 {
+        StartupState::Disabled
+    } else {
+        StartupState::Unknown
+    }
+}
+
+/// Classifies critical security, anti-cheat, audio, and GPU tray items that
+/// should be clearly marked as protected from accidental disabling.
+pub fn classify_safety_lock(name: &str) -> Option<&'static str> {
+    let low = name.to_ascii_lowercase();
+    if low.contains("securityhealth") || low.contains("defender") {
+        Some("Безопасность Windows")
+    } else if low.contains("vgtray")
+        || low.contains("vanguard")
+        || low.contains("faceit")
+        || low.contains("easyanticheat")
+        || low.contains("battleye")
+    {
+        Some("Античит")
+    } else if low.contains("rtkaud") || low.contains("realtek") {
+        Some("Аудиодрайвер")
+    } else if low.contains("nvidia") || low.contains("nvbackend") || low.contains("amd") {
+        Some("Драйвер GPU")
+    } else {
+        None
+    }
 }
 
 // Stable FNV-1a for detecting accidental changes across builds. This is not
@@ -47,7 +122,14 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 impl Snapshot {
-    fn insert(&mut self, source: &str, name: &str, kind: u32, data: &[u8]) -> Result<()> {
+    fn insert_with_state(
+        &mut self,
+        source: &str,
+        name: &str,
+        kind: u32,
+        data: &[u8],
+        state: StartupState,
+    ) -> Result<()> {
         let identity = format!(
             "{source}/{:016x}",
             fingerprint(name.to_lowercase().as_bytes())
@@ -75,12 +157,18 @@ impl Snapshot {
         let entry = Entry {
             label: format!("{source} · {label}"),
             command_fingerprint: fingerprint(data) ^ u64::from(kind),
+            state,
         };
         ensure!(
             self.values.insert(identity, entry).is_none(),
             "Run changed during enumeration"
         );
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn insert(&mut self, source: &str, name: &str, kind: u32, data: &[u8]) -> Result<()> {
+        self.insert_with_state(source, name, kind, data, StartupState::Enabled)
     }
 }
 
@@ -102,10 +190,36 @@ fn compare(root: &Path, now: Snapshot, mut errors: Vec<String>) -> StartupReport
         errors.push(format!("{err:#}"));
         None
     });
+    let mut items: Vec<StartupItem> = now
+        .values
+        .values()
+        .map(|e| {
+            let source = e.label.split(" · ").next().unwrap_or("").to_owned();
+            StartupItem {
+                label: e.label.clone(),
+                source,
+                state: e.state,
+                safety_lock: classify_safety_lock(&e.label),
+            }
+        })
+        .collect();
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    let enabled_count = items
+        .iter()
+        .filter(|i| i.state == StartupState::Enabled)
+        .count();
+    let disabled_count = items
+        .iter()
+        .filter(|i| i.state == StartupState::Disabled)
+        .count();
+
     let mut report = StartupReport {
         total: now.values.len(),
+        enabled_count,
+        disabled_count,
         baseline_exists: previous.is_some(),
         entries: now.values.values().map(|e| e.label.clone()).collect(),
+        items,
         errors,
         ..Default::default()
     };
@@ -181,7 +295,11 @@ fn enumerate() -> (Snapshot, Vec<String>) {
 #[cfg(windows)]
 fn enumerate() -> (Snapshot, Vec<String>) {
     use anyhow::bail;
-    use std::ptr::{null, null_mut};
+    use std::{
+        collections::HashMap,
+        path::PathBuf,
+        ptr::{null, null_mut},
+    };
     use windows_sys::Win32::{
         Foundation::{
             ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
@@ -189,30 +307,26 @@ fn enumerate() -> (Snapshot, Vec<String>) {
         },
         System::Registry::{
             RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, HKEY, HKEY_CURRENT_USER,
-            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_EXPAND_SZ,
-            REG_SZ,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY,
+            REG_EXPAND_SZ, REG_SZ,
         },
     };
 
     struct Key(HKEY);
     impl Drop for Key {
         fn drop(&mut self) {
-            // SAFETY: constructed only after successful RegOpenKeyExW.
             unsafe {
                 RegCloseKey(self.0);
             }
         }
     }
 
-    // A changed key can reorder the remaining values while enumerating.
-    // Avoid treating a skipped index as a removal in that case.
     fn key_state(key: &Key) -> Result<(u32, u32, u32)> {
         let mut count = 0;
         let mut time = FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
         };
-        // SAFETY: valid key handle and writable outputs. Unused outputs are null.
         let code = unsafe {
             RegQueryInfoKeyW(
                 key.0,
@@ -233,13 +347,65 @@ fn enumerate() -> (Snapshot, Vec<String>) {
         Ok((count, time.dwLowDateTime, time.dwHighDateTime))
     }
 
-    fn collect(snapshot: &mut Snapshot, source: &str, hive: HKEY, view: u32) -> Result<()> {
+    fn read_approved(hive: HKEY, subkey: &str, view: u32) -> HashMap<String, StartupState> {
+        let mut map = HashMap::new();
+        let path: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
+        let mut raw = null_mut();
+        let status =
+            unsafe { RegOpenKeyExW(hive, path.as_ptr(), 0, KEY_QUERY_VALUE | view, &mut raw) };
+        if status != ERROR_SUCCESS {
+            return map;
+        }
+        let key = Key(raw);
+        let Ok(initial) = key_state(&key) else {
+            return map;
+        };
+        let mut name = vec![0u16; 1024];
+        let mut data = vec![0u8; 64];
+        for index in 0..initial.0.min(4096) {
+            let mut chars = name.len() as u32;
+            let mut bytes = data.len() as u32;
+            let mut kind = 0;
+            let st = unsafe {
+                RegEnumValueW(
+                    key.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut chars,
+                    null(),
+                    &mut kind,
+                    data.as_mut_ptr(),
+                    &mut bytes,
+                )
+            };
+            if st == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if st == ERROR_SUCCESS && kind == REG_BINARY && chars > 0 {
+                if let Ok(vname) = String::from_utf16(&name[..chars as usize]) {
+                    map.insert(
+                        vname.to_lowercase(),
+                        parse_startup_approved(&data[..bytes as usize]),
+                    );
+                }
+            }
+        }
+        map
+    }
+
+    fn collect(
+        snapshot: &mut Snapshot,
+        source: &str,
+        hive: HKEY,
+        view: u32,
+        approved_subkey: &str,
+    ) -> Result<()> {
+        let approved = read_approved(hive, approved_subkey, KEY_WOW64_64KEY);
         let path: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Run"
             .encode_utf16()
             .chain([0])
             .collect();
         let mut raw = null_mut();
-        // SAFETY: null-terminated key path and valid output pointer. No write permission.
         let status =
             unsafe { RegOpenKeyExW(hive, path.as_ptr(), 0, KEY_QUERY_VALUE | view, &mut raw) };
         match status {
@@ -256,8 +422,6 @@ fn enumerate() -> (Snapshot, Vec<String>) {
             let mut chars = name.len() as u32;
             let mut bytes = data.len() as u32;
             let mut kind = 0;
-            // SAFETY: name length in UTF-16 units, data length in bytes;
-            // both capacities are reset for every entry. Reject truncated data.
             let status = unsafe {
                 RegEnumValueW(
                     key.0,
@@ -283,24 +447,91 @@ fn enumerate() -> (Snapshot, Vec<String>) {
             }
             if matches!(kind, REG_SZ | REG_EXPAND_SZ) && chars != 0 {
                 let value_name = String::from_utf16(&name[..chars as usize])?;
-                snapshot.insert(source, &value_name, kind, &data[..bytes as usize])?;
+                let state = approved
+                    .get(&value_name.to_lowercase())
+                    .copied()
+                    .unwrap_or(StartupState::Enabled);
+                snapshot.insert_with_state(
+                    source,
+                    &value_name,
+                    kind,
+                    &data[..bytes as usize],
+                    state,
+                )?;
             }
         }
         bail!("Run changed during enumeration")
     }
 
+    fn collect_folder(snapshot: &mut Snapshot, source: &str, dir: &Path, hive: HKEY) {
+        if !dir.is_dir() {
+            return;
+        }
+        let approved = read_approved(
+            hive,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
+            KEY_WOW64_64KEY,
+        );
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if file_name.eq_ignore_ascii_case("desktop.ini") {
+                continue;
+            }
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let state = approved
+                .get(&file_name.to_lowercase())
+                .copied()
+                .unwrap_or(StartupState::Enabled);
+            let _ = snapshot.insert_with_state(source, &file_name, 0, &size.to_le_bytes(), state);
+        }
+    }
+
     let mut snapshot = Snapshot::default();
     let mut errors = Vec::new();
-    // HKCU Software is shared. HKLM Software has two views; do not address
-    // the reserved Wow6432Node path directly.
-    for (source, hive, view) in [
-        ("HKCU", HKEY_CURRENT_USER, KEY_WOW64_64KEY),
-        ("HKLM x64", HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
-        ("HKLM x86", HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
+    for (source, hive, view, approved_key) in [
+        (
+            "HKCU",
+            HKEY_CURRENT_USER,
+            KEY_WOW64_64KEY,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        ),
+        (
+            "HKLM x64",
+            HKEY_LOCAL_MACHINE,
+            KEY_WOW64_64KEY,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        ),
+        (
+            "HKLM x86",
+            HKEY_LOCAL_MACHINE,
+            KEY_WOW64_32KEY,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
+        ),
     ] {
-        if let Err(err) = collect(&mut snapshot, source, hive, view) {
+        if let Err(err) = collect(&mut snapshot, source, hive, view, approved_key) {
             errors.push(format!("{source} · {err:#}"));
         }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let dir = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Startup");
+        collect_folder(&mut snapshot, "Folder User", &dir, HKEY_CURRENT_USER);
+    }
+    if let Ok(prog_data) = std::env::var("ProgramData") {
+        let dir = PathBuf::from(prog_data)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("StartUp");
+        collect_folder(&mut snapshot, "Folder All", &dir, HKEY_LOCAL_MACHINE);
     }
     (snapshot, errors)
 }
@@ -398,5 +629,32 @@ mod tests {
         assert!(save_checked(&dir, &bad, &bad).is_err());
         assert_eq!(fs::read(dir.join(BASELINE)).unwrap(), b"broken");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn decodes_startup_approved_flags_and_safety_locks() {
+        assert_eq!(
+            parse_startup_approved(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            StartupState::Enabled
+        );
+        assert_eq!(
+            parse_startup_approved(&[6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            StartupState::Enabled
+        );
+        assert_eq!(
+            parse_startup_approved(&[3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            StartupState::Disabled
+        );
+        assert_eq!(parse_startup_approved(&[]), StartupState::Unknown);
+        assert_eq!(
+            classify_safety_lock("HKLM x64 · SecurityHealth"),
+            Some("Безопасность Windows")
+        );
+        assert_eq!(classify_safety_lock("HKLM x64 · vgtray"), Some("Античит"));
+        assert_eq!(
+            classify_safety_lock("HKLM x64 · RtkAudUService64"),
+            Some("Аудиодрайвер")
+        );
+        assert_eq!(classify_safety_lock("HKCU · Discord"), None);
     }
 }
