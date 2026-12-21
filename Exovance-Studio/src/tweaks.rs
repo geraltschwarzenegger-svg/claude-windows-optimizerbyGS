@@ -123,6 +123,22 @@ pub fn mpo_disable_ops() -> Vec<RegEntrySpec> {
     ]
 }
 
+/// Restores Windows default MPO behavior by removing the optional workaround keys.
+pub fn mpo_enable_ops() -> Vec<RegEntrySpec> {
+    vec![
+        RegEntrySpec::delete(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\Dwm",
+            "OverlayTestMode",
+        ),
+        RegEntrySpec::delete(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+            "DisableOverlays",
+        ),
+    ]
+}
+
 pub fn fso_disable_ops() -> Vec<RegEntrySpec> {
     [
         ("GameDVR_DXGIHonorFSEWindowsCompatible", 1),
@@ -405,6 +421,103 @@ pub fn mmcss_fix_audio_stutters_ops() -> Vec<RegEntrySpec> {
     ops
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmcssStage {
+    Disabled,
+    Tuned,
+    TunedAudio,
+    StockOrCustom,
+}
+
+impl MmcssStage {
+    pub fn label(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::Disabled, true) => "Отключена (профиль NetAdapterCx)",
+            (Self::Disabled, false) => "Disabled (NetAdapterCx profile)",
+            (Self::Tuned, true) => "Оптимизированный профиль (Tuned)",
+            (Self::Tuned, false) => "Tuned profile",
+            (Self::TunedAudio, true) => "Приоритет звука (без заиканий)",
+            (Self::TunedAudio, false) => "Tuned Audio (stutter fix)",
+            (Self::StockOrCustom, true) => "Стандарт / пользовательский",
+            (Self::StockOrCustom, false) => "Stock / custom",
+        }
+    }
+}
+
+pub fn detect_mmcss_stage(
+    start: Option<u32>,
+    tuned_applied: usize,
+    tuned_total: usize,
+    audio_applied: usize,
+    audio_total: usize,
+) -> MmcssStage {
+    if start == Some(4) {
+        MmcssStage::Disabled
+    } else if audio_total > 0 && audio_applied == audio_total {
+        MmcssStage::TunedAudio
+    } else if tuned_total > 0 && tuned_applied == tuned_total {
+        MmcssStage::Tuned
+    } else {
+        MmcssStage::StockOrCustom
+    }
+}
+
+/// Safe Windows Update driver exclusion policy (U03).
+/// Preserves Windows security updates while preventing silent GPU/NIC driver overwrites.
+/// Note: `WindowsUpdate\UX\Settings` is SYSTEM/USO-ACL protected on Win11 25H2/26H2, so only
+/// documented Policy + DriverSearching keys are written.
+pub fn wu_drivers_exclude_ops() -> Vec<RegEntrySpec> {
+    vec![
+        RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate",
+            "ExcludeWUDriversInQualityUpdate",
+            1,
+            true,
+        ),
+        RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching",
+            "SearchOrderConfig",
+            0,
+            true,
+        ),
+    ]
+}
+
+pub fn wu_drivers_restore_ops() -> Vec<RegEntrySpec> {
+    vec![
+        RegEntrySpec::delete(
+            Hive::Hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate",
+            "ExcludeWUDriversInQualityUpdate",
+        ),
+        RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching",
+            "SearchOrderConfig",
+            1,
+            true,
+        ),
+    ]
+}
+
+pub const BLUETOOTH_SERVICES: &[&str] = &["bthserv", "BTAGService", "BthAvctpSvc"];
+
+pub fn bluetooth_disable_ops() -> Vec<RegEntrySpec> {
+    BLUETOOTH_SERVICES
+        .iter()
+        .map(|svc| RegEntrySpec::dword(Hive::Hklm, service_subkey(svc), "Start", 4, false))
+        .collect()
+}
+
+pub fn bluetooth_enable_ops() -> Vec<RegEntrySpec> {
+    BLUETOOTH_SERVICES
+        .iter()
+        .map(|svc| RegEntrySpec::dword(Hive::Hklm, service_subkey(svc), "Start", 3, false))
+        .collect()
+}
+
 /// Disables Windows pointer acceleration (LLC V5 exact registry preset).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn mouse_acceleration_disable_ops() -> Vec<RegEntrySpec> {
@@ -581,7 +694,7 @@ fn apply_and_report(
     log_and_show_apply(ui, log, event_code, &report)
 }
 
-fn filter_existing_ops(store: &impl RegStore, ops: Vec<RegEntrySpec>) -> Vec<RegEntrySpec> {
+pub fn filter_existing_ops(store: &impl RegStore, ops: Vec<RegEntrySpec>) -> Vec<RegEntrySpec> {
     ops.into_iter()
         .filter(|op| store.key_exists(op.hive, &op.subkey).unwrap_or(false))
         .collect()
@@ -1375,5 +1488,69 @@ mod tests {
         assert_eq!(report.failed, 0);
         assert_eq!(report.verified, 3);
         assert!(report.verify_mismatches.is_empty());
+    }
+
+    #[test]
+    fn mmcss_stage_wu_drivers_and_bluetooth_ops_work_cleanly() {
+        assert_eq!(
+            detect_mmcss_stage(Some(4), 0, 15, 0, 7),
+            MmcssStage::Disabled
+        );
+        assert_eq!(detect_mmcss_stage(Some(2), 15, 15, 0, 7), MmcssStage::Tuned);
+        assert_eq!(
+            detect_mmcss_stage(Some(2), 8, 15, 7, 7),
+            MmcssStage::TunedAudio
+        );
+        assert_eq!(
+            detect_mmcss_stage(Some(2), 0, 15, 0, 7),
+            MmcssStage::StockOrCustom
+        );
+
+        let mut mock = MockRegistry::new();
+        for svc in BLUETOOTH_SERVICES {
+            mock.seed(
+                Hive::Hklm,
+                &format!(r"SYSTEM\CurrentControlSet\Services\{svc}"),
+                "Start",
+                RegValue::Dword(3),
+            );
+        }
+        let bt_off =
+            registry::apply_with_backup(&mut mock, "BT off", &bluetooth_disable_ops(), None)
+                .unwrap();
+        assert_eq!(bt_off.failed, 0);
+        assert_eq!(bt_off.verified, 3);
+        let bt_on =
+            registry::apply_with_backup(&mut mock, "BT on", &bluetooth_enable_ops(), None).unwrap();
+        assert_eq!(bt_on.failed, 0);
+
+        let wu_ops = wu_drivers_exclude_ops();
+        assert!(
+            !wu_ops
+                .iter()
+                .any(|o| o.subkey.to_ascii_lowercase().contains("ux\\settings")),
+            "UX\\Settings is SYSTEM-ACL protected on Win11 25H2/26H2"
+        );
+        let wu_ex = registry::apply_with_backup(&mut mock, "WU ex", &wu_ops, None).unwrap();
+        assert_eq!(wu_ex.failed, 0);
+        assert_eq!(wu_ex.verified, 2);
+        let wu_re =
+            registry::apply_with_backup(&mut mock, "WU re", &wu_drivers_restore_ops(), None)
+                .unwrap();
+        assert_eq!(wu_re.failed, 0);
+
+        mock.seed_key(Hive::Hklm, r"SOFTWARE\Microsoft\Windows\Dwm");
+        mock.seed_key(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        );
+        let mpo_off =
+            registry::apply_with_backup(&mut mock, "MPO off", &mpo_disable_ops(), None).unwrap();
+        assert_eq!(mpo_off.failed, 0);
+        assert_eq!(mpo_off.verified, 2);
+        let mpo_on =
+            registry::apply_with_backup(&mut mock, "MPO on", &mpo_enable_ops(), None).unwrap();
+        assert_eq!(mpo_on.failed, 0);
+        assert_eq!(mpo_on.deleted, 2);
     }
 }

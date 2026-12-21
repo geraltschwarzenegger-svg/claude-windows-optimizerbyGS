@@ -1,16 +1,10 @@
-use crate::{
-    bundle::Bundle,
-    host,
-    journal::Journal,
-    model::{Entry, Help},
-    ui::Ui,
-};
+use crate::{host, journal::Journal};
 use anyhow::{bail, Context, Result};
+#[cfg(windows)]
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+#[cfg(test)]
+use std::path::Path;
+use std::process::Command;
 
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +90,8 @@ pub fn format_disp_change_code(code: i32) -> &'static str {
     }
 }
 
-pub fn resolve_kit_app(root: &Path, relative: &str) -> Result<PathBuf> {
+#[cfg(test)]
+pub fn resolve_kit_app(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
     let fallback = relative.strip_prefix("Resources/");
     host::resolve_resource(root, relative, fallback)
 }
@@ -205,33 +200,11 @@ mod display_native {
         attached
     }
 
-    pub fn apply_all() -> Result<Vec<String>> {
-        let displays = attached_displays();
-        if displays.is_empty() {
-            bail!("Активные мониторы для настройки герцовки не найдены.");
+    pub fn apply_display(expected: &super::DisplaySnapshot) -> Result<String> {
+        if !list_displays().contains(expected) {
+            bail!("Экран или список режимов изменился. Обновите данные и выберите экран ещё раз.");
         }
-
-        let mut lines = Vec::new();
-        let mut failed = false;
-        for (name, desc) in displays {
-            let wide = to_wide_null(&name);
-            let result = set_maximum(&wide);
-            let message = match result {
-                Ok(summary) => summary,
-                Err(err) => {
-                    failed = true;
-                    format!("{err:#}")
-                }
-            };
-            lines.push(format!("{name} ({desc}): {message}"));
-        }
-        if failed {
-            bail!("Не все мониторы подтверждены.\n{}", lines.join("\n"));
-        }
-        Ok(lines)
-    }
-
-    fn set_maximum(wide: &[u16]) -> Result<String> {
+        let wide = &to_wide_null(&expected.device_name);
         let Some(current) = read_current_mode(wide) else {
             bail!("Текущий режим неизвестен. Изменения пропущены.");
         };
@@ -239,6 +212,16 @@ mod display_native {
         let Some(best) = best_at_current_settings(Some(current), &candidates) else {
             bail!("Нет совместимых режимов для текущего разрешения и глубины цвета.");
         };
+        if (current.width, current.height, current.refresh, best.refresh)
+            != (
+                expected.current_width,
+                expected.current_height,
+                expected.current_hz,
+                expected.best_hz,
+            )
+        {
+            bail!("Режим изменился после подтверждения");
+        }
         if current == best {
             return Ok(format!(
                 "Уже активен максимум {}×{} при {} Гц",
@@ -284,7 +267,29 @@ mod display_native {
         if rc != DISP_CHANGE_SUCCESSFUL {
             bail!("Ошибка применения ({}: {rc})", format_disp_change_code(rc));
         }
-        verify_display_mode(best, read_current_mode(wide))?;
+        let after = read_current_mode(wide);
+        if let Err(e) = verify_display_mode(best, after) {
+            if after == Some(current) {
+                bail!("{e}. Сохранён исходный режим.");
+            }
+            if after.is_none() || read_current_mode(wide) != after {
+                bail!("{e}. Состояние нестабильно, откат не подтверждён.");
+            }
+            let previous = build_target_devmode(current);
+            let rc = unsafe {
+                ChangeDisplaySettingsExW(
+                    wide.as_ptr(),
+                    &previous,
+                    std::ptr::null_mut(),
+                    CDS_UPDATEREGISTRY,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc == DISP_CHANGE_SUCCESSFUL && read_current_mode(wide) == Some(current) {
+                bail!("{e}. Исходный режим восстановлен.");
+            }
+            bail!("{e}. Восстановление не подтверждено ({rc}).");
+        }
         Ok(format!(
             "Подтверждено {}×{} при {} Гц",
             best.width, best.height, best.refresh
@@ -313,7 +318,7 @@ mod display_native {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DisplaySnapshot {
     pub device_name: String,
     pub description: String,
@@ -335,39 +340,27 @@ pub fn list_active_displays() -> Vec<DisplaySnapshot> {
     }
 }
 
-/// Launches a bundled GUI tool or batch script (NVPI-R, Device Tweaker v2, Power Control Panel).
+/// Launches a Windows Settings page, Control Panel applet, or MMC snap-in (read-only, no Journal required).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn launch_tool_by_id(
-    bundle: &mut Bundle,
-    session_dir: &Path,
-    tool_id: &str,
-    log: &mut Journal,
-) -> Result<String> {
+pub fn launch_tool_by_id(tool_id: &str) -> Result<String> {
     host::require_windows()?;
     match tool_id {
-        "nvpi" => {
-            let root = bundle.prepare(session_dir)?.to_path_buf();
-            let exe = resolve_kit_app(&root, "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe")?;
-            let work_dir = exe.parent().context("Каталог NVPI не найден")?;
-            Command::new(&exe)
-                .current_dir(work_dir)
-                .spawn()
-                .with_context(|| format!("Не удалось запустить {}", exe.display()))?;
-            let msg = format!("Запущен NVIDIA Profile Inspector: {}", exe.display());
-            log.event("info", "gui_launch_nvpi", &msg, json!({}))?;
-            Ok(msg)
-        }
-        "device_tweaker" => {
-            let root = bundle.prepare(session_dir)?.to_path_buf();
-            spawn_batch(
-                &root,
-                "Exovance Device Tweaker v2",
-                "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
-                log,
-            )
-        }
-        "display_settings" | "sound_settings" | "personalization" | "datetime" | "updates" => {
+        "storage" | "apps" | "startup" | "bluetooth" | "printers" | "search" | "security"
+        | "store" | "xbox" | "nvapp" | "themes" | "drivers" | "display_settings"
+        | "sound_settings" | "personalization" | "datetime" | "updates" => {
             let page = match tool_id {
+                "storage" => "ms-settings:storagesense",
+                "apps" => "ms-settings:appsfeatures",
+                "startup" => "ms-settings:startupapps",
+                "bluetooth" => "ms-settings:bluetooth",
+                "printers" => "ms-settings:printers",
+                "search" => "ms-settings:search-windows",
+                "security" => "windowsdefender:",
+                "store" => "ms-windows-store:",
+                "xbox" => "ms-windows-store://pdp/?ProductId=9MV0B5HZVK9Z",
+                "nvapp" => "https://www.nvidia.com/en-us/software/nvidia-app/",
+                "drivers" => "https://www.nvidia.com/en-us/drivers/",
+                "themes" => "ms-settings:themes",
                 "sound_settings" => "ms-settings:sound",
                 "personalization" => "ms-settings:personalization",
                 "datetime" => "ms-settings:dateandtime",
@@ -406,69 +399,27 @@ pub fn launch_tool_by_id(
                 .context("Не удалось открыть Электропитание Windows")?;
             Ok("Открыта панель Электропитание Windows (powercfg.cpl)".into())
         }
-        "cmd_legacy_tui" => {
-            let exe = std::env::current_exe().context("current_exe")?;
-            let mut cmd = Command::new(&exe);
-            cmd.arg("--tui");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
-                cmd.creation_flags(CREATE_NEW_CONSOLE);
-            }
-            cmd.spawn()
-                .context("Не удалось открыть классический TUI/CMD режим")?;
-            Ok("Запущен классический консольный режим Exovance (--tui) в отдельном окне.".into())
+        "services" => {
+            let mmc = host::system_program("mmc.exe")?;
+            let msc = host::system_program("services.msc")?;
+            Command::new(mmc)
+                .arg(msc)
+                .spawn()
+                .context("Не удалось открыть Службы Windows (services.msc)")?;
+            Ok("Открыта оснастка Службы Windows (services.msc)".into())
         }
         other => bail!("Неизвестная утилита: {other}"),
     }
 }
 
-/// Explicitly spawns an interactive PowerShell console window for a legacy CMD section
-/// when the user chooses to run it in CMD mode.
+/// Applies the highest supported refresh rate on a confirmed display output using native Win32 GDI.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn launch_legacy_section_in_cmd(
-    bundle: &mut Bundle,
-    session_dir: &Path,
-    route: &str,
-    log: &mut Journal,
-) -> Result<String> {
-    host::require_windows()?;
-    let root = bundle.prepare(session_dir)?.to_path_buf();
-    let exe = std::env::current_exe().context("current_exe")?;
-    let mut cmd = Command::new(&exe);
-    cmd.arg("--tui")
-        .arg("--section")
-        .arg(route)
-        .arg("--root")
-        .arg(&root);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
-        cmd.creation_flags(CREATE_NEW_CONSOLE);
-    }
-    cmd.spawn()
-        .with_context(|| format!("Не удалось открыть консольный раздел {route}"))?;
-    let msg = format!(
-        "Открыто окно консольного режима Exovance для раздела '{route}' (ресурсы: {})",
-        root.display()
-    );
-    log.event(
-        "info",
-        "gui_legacy_cmd_launched",
-        &msg,
-        json!({"route": route}),
-    )?;
-    Ok(msg)
-}
-
-/// Applies the highest supported refresh rate on each active display using native Win32 GDI.
-pub fn apply_highest_refresh_rate(log: &mut Journal) -> Result<String> {
+pub fn apply_highest_refresh_rate(log: &mut Journal, display: &DisplaySnapshot) -> Result<String> {
     host::require_windows()?;
     #[cfg(windows)]
     {
-        let lines = display_native::apply_all().inspect_err(|err| {
+        log.event("info","display_before","Исходный режим",json!({"display":display.device_name,"width":display.current_width,"height":display.current_height,"hz":display.current_hz,"target":display.best_hz}))?;
+        let summary = display_native::apply_display(display).inspect_err(|err| {
             let _ = log.event(
                 "error",
                 "display_refresh_unconfirmed",
@@ -476,369 +427,19 @@ pub fn apply_highest_refresh_rate(log: &mut Journal) -> Result<String> {
                 json!({}),
             );
         })?;
-        let summary = lines.join("\n");
         log.output(&summary)?;
         log.event(
             "info",
             "display_refresh_applied",
             "Выполнена настройка максимальной частоты обновления экрана",
-            json!({"results": lines}),
+            json!({"result":summary}),
         )?;
         Ok(summary)
     }
     #[cfg(not(windows))]
     {
-        let _ = log;
+        let _ = (log, display);
         bail!("Требуется Windows x64")
-    }
-}
-
-fn spawn_batch(root: &Path, title: &str, relative: &str, log: &mut Journal) -> Result<String> {
-    host::require_windows()?;
-    let bat_path = resolve_kit_app(root, relative)?;
-    let work_dir = bat_path
-        .parent()
-        .context("Не удалось определить рабочий каталог сценария")?;
-    let cmd_exe = host::system_program("cmd.exe")?;
-
-    let mut command = Command::new(cmd_exe);
-    command.arg("/c").arg(&bat_path).current_dir(work_dir);
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
-        command.creation_flags(CREATE_NEW_CONSOLE);
-    }
-
-    command
-        .spawn()
-        .with_context(|| format!("Не удалось запустить {title}: {}", bat_path.display()))?;
-
-    let msg = format!("Запущено в отдельном окне: {}", bat_path.display());
-    log.event(
-        "info",
-        "launcher_batch_started",
-        title,
-        json!({"path": bat_path.display().to_string()}),
-    )?;
-    Ok(msg)
-}
-
-fn spawn_exe(
-    root: &Path,
-    title: &str,
-    relative: &str,
-    args: &[PathBuf],
-    extra_flag: Option<&str>,
-    wait: bool,
-    log: &mut Journal,
-) -> Result<String> {
-    host::require_windows()?;
-    let exe_path = resolve_kit_app(root, relative)?;
-    let work_dir = exe_path
-        .parent()
-        .context("Не удалось определить рабочий каталог приложения")?;
-
-    let mut command = Command::new(&exe_path);
-    command.current_dir(work_dir);
-    if let Some(flag) = extra_flag {
-        command.arg(flag);
-    }
-    for arg in args {
-        command.arg(arg);
-    }
-
-    if wait {
-        let status = command
-            .status()
-            .with_context(|| format!("Не удалось запустить {}", exe_path.display()))?;
-        let code = status.code();
-        if !status.success() {
-            bail!("{title}: процесс завершился с кодом {code:?}");
-        }
-        let msg = format!(
-            "Завершено с кодом 0: {}\nПроверь окно результата приложения, если оно отображалось.",
-            exe_path.display()
-        );
-        log.event(
-            "warning",
-            "launcher_exe_finished",
-            title,
-            json!({"path": exe_path.display().to_string(), "exit_code": code}),
-        )?;
-        Ok(msg)
-    } else {
-        command
-            .spawn()
-            .with_context(|| format!("Не удалось запустить {}", exe_path.display()))?;
-        let msg = format!("Запущено: {}", exe_path.display());
-        log.event(
-            "info",
-            "launcher_exe_started",
-            title,
-            json!({"path": exe_path.display().to_string()}),
-        )?;
-        Ok(msg)
-    }
-}
-
-fn run_device_tweaker_submenu(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
-    loop {
-        let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
-        let entries = vec![
-            Entry::action(0, "Launch Exovance v2", "dt_v2"),
-            Entry::action(1, "Launch original Device Tweaker", "dt_orig"),
-            Entry::action(2, "Back", "back"),
-        ];
-        let Some(choice) = ui.choose("Exovance Device Tweaker v2", &entries, &status)? else {
-            return Ok(());
-        };
-        let res = match choice {
-            0 => spawn_batch(
-                root,
-                "Exovance Device Tweaker v2",
-                "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
-                log,
-            ),
-            1 => spawn_batch(
-                root,
-                "Device Tweaker - Launch DT",
-                "Resources/DEVICE-TWEAKER/RUN-DEVICE-TWEAKER.bat",
-                log,
-            ),
-            _ => return Ok(()),
-        };
-        match res {
-            Ok(msg) => ui.text("Device Tweaker", &msg, &status)?,
-            Err(err) => {
-                log.event("error", "launcher_failed", &format!("{err:#}"), json!({}))?;
-                ui.text("Ошибка запуска", &format!("{err:#}"), &status)?;
-            }
-        }
-    }
-}
-
-fn run_nvpi_submenu(ui: &mut Ui, root: &Path, log: &mut Journal) -> Result<()> {
-    loop {
-        let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
-        let mut entries = vec![
-            Entry::action(0, "Import NvidiaV2.nip (global / Merge)", "nvpi_merge"),
-            Entry::action(1, "Launch NVPI-R", "nvpi_launch"),
-            Entry::action(2, "Back", "back"),
-        ];
-        entries[0].help = Help {
-            summary: "Импорт профиля NvidiaV2.nip через NVIDIA Profile Inspector Revamped (-mergeImport).".into(),
-            effect: "Объединяет 43 настройки глобального профиля драйвера NVIDIA (включая G-SYNC/VRR и ReBAR).".into(),
-            r#where: "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe + NvidiaV2.nip".into(),
-            recommendation: "Обязательно проверь окно результата NVPI-R; код возврата 0 не гарантирует применение каждого параметра.".into(),
-            ..Default::default()
-        };
-        let Some(choice) = ui.choose("NVIDIA Profile Inspector Revamped", &entries, &status)?
-        else {
-            return Ok(());
-        };
-        let res = match choice {
-            0 => (|| -> Result<String> {
-                let nip = resolve_kit_app(root, "Resources/NVIDIA-PROFILE-INSPECTOR/NvidiaV2.nip")?;
-                spawn_exe(
-                    root,
-                    "NVPI-R Merge Import",
-                    "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe",
-                    &[nip],
-                    Some("-mergeImport"),
-                    true,
-                    log,
-                )
-            })(),
-            1 => spawn_exe(
-                root,
-                "NVPI-R",
-                "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe",
-                &[],
-                None,
-                false,
-                log,
-            ),
-            _ => return Ok(()),
-        };
-        match res {
-            Ok(msg) => ui.text("NVIDIA Profile Inspector Revamped", &msg, &status)?,
-            Err(err) => {
-                log.event("error", "launcher_failed", &format!("{err:#}"), json!({}))?;
-                ui.text("Ошибка NVPI-R", &format!("{err:#}"), &status)?;
-            }
-        }
-    }
-}
-
-pub fn run_apps_menu(ui: &mut Ui, bundle: &mut Bundle, log: &mut Journal) -> Result<()> {
-    let root = bundle.prepare(&log.directory)?.to_path_buf();
-    let root = root.as_path();
-    loop {
-        let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
-        let mut entries = vec![
-            Entry::action(0, "Exovance Device Tweaker v2", "dt"),
-            Entry::action(1, "Windows Defender Switcher", "wds"),
-            Entry::action(2, "Windows Update Blocker", "wub"),
-            Entry::action(3, "NVIDIA Profile Inspector Revamped", "nvpi"),
-            Entry::action(4, "HIDUSBF", "hidusbf"),
-            Entry::action(5, "7-Zip", "7zip"),
-            Entry::action(6, "Chrome", "chrome"),
-            Entry::action(7, "Power Scheme Manager (Нативный движок)", "psm"),
-            Entry::action(8, "PresentMon CSV Plotter", "pmcsvp"),
-            Entry::action(9, "Display: Set Highest Refresh Rate (Native Win32)", "hz"),
-            Entry::action(10, "Back", "back"),
-        ];
-        entries[9].help = Help {
-            summary: "Автоматическая установка максимальной частоты обновления (Гц) для активных мониторов.".into(),
-            effect: "Вызывает Win32 GDI EnumDisplayDevicesW / EnumDisplaySettingsExW / ChangeDisplaySettingsExW (CDS_TEST + CDS_UPDATEREGISTRY).".into(),
-            r#where: "Нативный Win32 API (без PowerShell Add-Type)".into(),
-            recommendation: "Сохраняет текущее разрешение и глубину цвета. Проверяет результат на каждом активном экране.".into(),
-            ..Default::default()
-        };
-
-        let Some(choice) = ui.choose("Приложения и утилиты", &entries, &status)?
-        else {
-            return Ok(());
-        };
-        if choice == 10 {
-            return Ok(());
-        }
-
-        let res: Result<Option<String>> = match choice {
-            0 => run_device_tweaker_submenu(ui, root, log).map(|()| None),
-            1 => spawn_batch(
-                root,
-                "Windows Defender Switcher",
-                "Resources/WINDOWS-DEFENDER/RUN-WDS.bat",
-                log,
-            )
-            .map(Some),
-            2 => spawn_batch(
-                root,
-                "Windows Update Blocker",
-                "Resources/WINDOWS-UPDATES/RUN-WUB.bat",
-                log,
-            )
-            .map(Some),
-            3 => run_nvpi_submenu(ui, root, log).map(|()| None),
-            4 => spawn_exe(
-                root,
-                "HIDUSBF",
-                "Resources/HIDUSBF/DRIVER/SETUP.exe",
-                &[],
-                None,
-                false,
-                log,
-            )
-            .map(Some),
-            5 => spawn_exe(
-                root,
-                "7-Zip",
-                "Resources/7ZIP/7-Zip.exe",
-                &[],
-                None,
-                false,
-                log,
-            )
-            .map(Some),
-            6 => spawn_exe(
-                root,
-                "Chrome",
-                "Resources/CHROME/Chrome.exe",
-                &[],
-                None,
-                false,
-                log,
-            )
-            .map(Some),
-            7 => crate::power_manager::run_power_manager_menu(ui, log).map(|()| None),
-            8 => spawn_exe(
-                root,
-                "PresentMon CSV Plotter",
-                "Resources/PRESENTMON-CSV-PLOTTER/PRESENTMON-CSV-PLOTTER.exe",
-                &[],
-                None,
-                false,
-                log,
-            )
-            .map(Some),
-            9 => {
-                let options = [
-                    Entry::action(0, "Отмена", "cancel"),
-                    Entry::action(1, "Повысить частоту на всех активных экранах", "apply"),
-                ];
-                if ui.choose(
-                    "Максимальная частота при текущем разрешении",
-                    &options,
-                    "Экран может кратко погаснуть.",
-                )? != Some(1)
-                {
-                    continue;
-                }
-                apply_highest_refresh_rate(log).map(Some)
-            }
-            _ => return Ok(()),
-        };
-
-        match res {
-            Ok(Some(msg)) => ui.text("Приложения", &msg, &status)?,
-            Ok(None) => {}
-            Err(err) => {
-                log.event("error", "apps_failed", &format!("{err:#}"), json!({}))?;
-                ui.text("Ошибка приложения", &format!("{err:#}"), &status)?;
-            }
-        }
-    }
-}
-
-pub fn run_activate_windows_menu(
-    ui: &mut Ui,
-    bundle: &mut Bundle,
-    log: &mut Journal,
-) -> Result<()> {
-    let root = bundle.prepare(&log.directory)?.to_path_buf();
-    let root = root.as_path();
-    loop {
-        let status = format!("Ошибок: {} · замечаний: {}", log.errors, log.warnings);
-        let mut entries = vec![
-            Entry::action(0, "Activate WIN", "activate_win"),
-            Entry::action(1, "Back", "back"),
-        ];
-        entries[0].help = Help {
-            summary: "Запуск сценария активации Windows из комплекта.".into(),
-            effect: "Запускает Resources/ACTIVATE-WINDOWS/ACTIVATE-WINDOWS.bat в отдельном консольном окне.".into(),
-            r#where: "Resources/ACTIVATE-WINDOWS/ACTIVATE-WINDOWS.bat".into(),
-            recommendation: "Перед использованием проверь наличие сценария в комплекте.".into(),
-            ..Default::default()
-        };
-
-        let Some(choice) = ui.choose("Активация Windows", &entries, &status)? else {
-            return Ok(());
-        };
-        if choice == 1 {
-            return Ok(());
-        }
-        if choice == 0 {
-            match spawn_batch(
-                root,
-                "Activate Windows - Activate WIN",
-                "Resources/ACTIVATE-WINDOWS/ACTIVATE-WINDOWS.bat",
-                log,
-            ) {
-                Ok(msg) => ui.text("Активация Windows", &msg, &status)?,
-                Err(err) => {
-                    log.event(
-                        "error",
-                        "activate_windows_failed",
-                        &format!("{err:#}"),
-                        json!({}),
-                    )?;
-                    ui.text("Ошибка активации Windows", &format!("{err:#}"), &status)?;
-                }
-            }
-        }
     }
 }
 
@@ -1011,7 +612,7 @@ mod tests {
     fn highest_refresh_rate_requires_windows_on_non_windows() {
         let root = std::env::temp_dir().join(format!("exovance-hz-{}", Uuid::new_v4()));
         let mut log = Journal::create(&root).unwrap();
-        assert!(apply_highest_refresh_rate(&mut log).is_err());
+        assert!(apply_highest_refresh_rate(&mut log, &DisplaySnapshot::default()).is_err());
         drop(log);
         fs::remove_dir_all(root).unwrap();
     }

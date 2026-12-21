@@ -17,21 +17,6 @@ const FILES: &[(&str, &[u8])] = resources![
     "Resources/NVIDIA-PROFILE-INSPECTOR/LLC-OPTIMIZED-V5.nip",
     "POWER-PLAN/EXOVANCE.pow",
     "POWER-PLAN/arsenza.pow",
-    "DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat",
-    "DEVICE-TWEAKER-V2/Exovance-DeviceTweaker-v2.ps1",
-    "DEVICE-TWEAKER-V2/Exovance.Core.ps1",
-    "DEVICE-TWEAKER-V2/Exovance.ico",
-    "DEVICE-TWEAKER-V2/pci.ids",
-    "DEVICE-TWEAKER-V2/README.md",
-    "DEVICE-TWEAKER-V2/CREDITS.md",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe.config",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/NvidiaV2.nip",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/CustomSettingNames.xml",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/Reference.xml",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/LICENSE-NVPI-R.txt",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/README.md",
-    "Resources/NVIDIA-PROFILE-INSPECTOR/UPSTREAM-ReadMe.txt",
 ];
 
 #[derive(Default)]
@@ -111,6 +96,7 @@ mod tests {
         let mut bundle = Bundle::default();
         for (relative, _) in FILES {
             assert!(bundle.contains(relative));
+            assert!(relative.ends_with(".nip") || relative.ends_with(".pow"));
         }
         let root = bundle.prepare(&session).unwrap().to_path_buf();
         for (relative, bytes) in FILES {

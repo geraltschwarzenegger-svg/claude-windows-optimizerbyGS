@@ -447,6 +447,138 @@ pub fn discover_wired_adapters(store: &impl RegStore) -> Result<Vec<NetworkAdapt
     Ok(adapters)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntelWifiAdapter {
+    pub subkey_index: String,
+    pub class_subkey: String,
+    pub driver_desc: String,
+    pub roam_current: Option<String>,
+    pub roam_low_value: Option<String>,
+    pub roam_default_value: Option<String>,
+    pub bg_scan_key: Option<String>,
+    pub bg_scan_current: Option<String>,
+}
+
+impl IntelWifiAdapter {
+    pub fn is_reduced(&self) -> bool {
+        self.roam_low_value
+            .as_deref()
+            .is_some_and(|low| self.roam_current.as_deref() == Some(low))
+    }
+}
+
+/// Discovers physical Intel Wi-Fi adapters (*IfType == 71) whose installed INF
+/// exposes RoamAggressiveness in Ndi\Params. Never guesses unsupported keys.
+pub fn discover_intel_wifi_adapters(store: &impl RegStore) -> Vec<IntelWifiAdapter> {
+    let Ok(subkeys) = store.enum_subkeys(Hive::Hklm, NET_CLASS_KEY) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for sub in subkeys {
+        if !is_four_digit_subkey(&sub) {
+            continue;
+        }
+        let class_subkey = format!(r"{NET_CLASS_KEY}\{sub}");
+        let characteristics = read_u32_flex(store, &class_subkey, "Characteristics").unwrap_or(0);
+        if (characteristics & NCF_PHYSICAL) == 0 || (characteristics & NCF_VIRTUAL) != 0 {
+            continue;
+        }
+        let if_type = read_u32_flex(store, &class_subkey, "*IfType");
+        if if_type != Some(71) {
+            continue;
+        }
+        let Some(desc) = read_string(store, &class_subkey, "DriverDesc") else {
+            continue;
+        };
+        if !desc.to_ascii_lowercase().contains("intel") {
+            continue;
+        }
+        let roam_enum = format!(r"{class_subkey}\Ndi\Params\RoamAggressiveness\enum");
+        let roam_low_value = if read_string(store, &roam_enum, "1").is_some() {
+            Some("1".to_owned())
+        } else if read_string(store, &roam_enum, "0").is_some() {
+            Some("0".to_owned())
+        } else {
+            None
+        };
+        let roam_default_value = read_string(
+            store,
+            &format!(r"{class_subkey}\Ndi\Params\RoamAggressiveness"),
+            "default",
+        )
+        .or_else(|| Some("3".to_owned()));
+        let roam_current = read_string(store, &class_subkey, "RoamAggressiveness");
+
+        let mut bg_scan_key = None;
+        let mut bg_scan_current = None;
+        for cand in ["BgScanDisabled", "BGScan"] {
+            if store
+                .key_exists(Hive::Hklm, &format!(r"{class_subkey}\Ndi\Params\{cand}"))
+                .unwrap_or(false)
+            {
+                bg_scan_key = Some(cand.to_owned());
+                bg_scan_current = read_string(store, &class_subkey, cand);
+                break;
+            }
+        }
+        if roam_low_value.is_some() {
+            out.push(IntelWifiAdapter {
+                subkey_index: sub,
+                class_subkey,
+                driver_desc: desc,
+                roam_current,
+                roam_low_value,
+                roam_default_value,
+                bg_scan_key,
+                bg_scan_current,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.subkey_index.cmp(&b.subkey_index));
+    out
+}
+
+pub fn intel_wifi_low_scan_ops(adapter: &IntelWifiAdapter, reduce: bool) -> Vec<RegEntrySpec> {
+    let mut ops = Vec::new();
+    let target_roam = if reduce {
+        adapter.roam_low_value.as_deref()
+    } else {
+        adapter.roam_default_value.as_deref()
+    };
+    if let Some(val) = target_roam {
+        ops.push(RegEntrySpec::sz(
+            Hive::Hklm,
+            &adapter.class_subkey,
+            "RoamAggressiveness",
+            val,
+            false,
+        ));
+    }
+    if let Some(bg_key) = &adapter.bg_scan_key {
+        // BgScanDisabled: "1" disables scanning, "0" enables.
+        // BGScan: "0" disables scanning, "1" enables.
+        let val = if bg_key.eq_ignore_ascii_case("BgScanDisabled") {
+            if reduce {
+                "1"
+            } else {
+                "0"
+            }
+        } else if reduce {
+            "0"
+        } else {
+            "1"
+        };
+        ops.push(RegEntrySpec::sz(
+            Hive::Hklm,
+            &adapter.class_subkey,
+            bg_key,
+            val,
+            false,
+        ));
+    }
+    ops
+}
+
 const INTERRUPT_MODERATION: &str = "*InterruptModeration";
 
 /// A previous full preset can leave a synthetic value even on unsupported
@@ -1117,5 +1249,75 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn discovers_intel_wifi_and_builds_roaming_ops_only_when_advertised() {
+        let mut reg = MockRegistry::new();
+        let wifi_key = format!(r"{NET_CLASS_KEY}\0003");
+        for (name, val) in [
+            ("Characteristics", RegValue::Dword(NCF_PHYSICAL)),
+            ("*IfType", RegValue::Dword(71)),
+            (
+                "DriverDesc",
+                RegValue::String("Intel(R) Wi-Fi 6E AX211 160MHz".into()),
+            ),
+            ("RoamAggressiveness", RegValue::String("3".into())),
+        ] {
+            reg.seed(Hive::Hklm, &wifi_key, name, val);
+        }
+        reg.seed(
+            Hive::Hklm,
+            &format!(r"{wifi_key}\Ndi\Params\RoamAggressiveness\enum"),
+            "1",
+            RegValue::String("Lowest".into()),
+        );
+        reg.seed(
+            Hive::Hklm,
+            &format!(r"{wifi_key}\Ndi\Params\RoamAggressiveness"),
+            "default",
+            RegValue::String("3".into()),
+        );
+
+        let found = discover_intel_wifi_adapters(&reg);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].is_reduced());
+        let ops = intel_wifi_low_scan_ops(&found[0], true);
+        assert_eq!(ops.len(), 1);
+        let rep = apply_with_backup(&mut reg, "WiFi", &ops, None).unwrap();
+        assert_eq!(rep.failed, 0);
+        assert!(discover_intel_wifi_adapters(&reg)[0].is_reduced());
+
+        // Verify inverted polarity between BGScan ("0" disables) and BgScanDisabled ("1" disables).
+        let bg_adapter = IntelWifiAdapter {
+            bg_scan_key: Some("BGScan".into()),
+            ..found[0].clone()
+        };
+        let reduce_bg = intel_wifi_low_scan_ops(&bg_adapter, true);
+        assert!(reduce_bg.iter().any(|op| {
+            op.name == "BGScan"
+                && matches!(
+                    op.action,
+                    crate::registry::RegAction::Set {
+                        value: RegValue::String(ref v),
+                        ..
+                    } if v == "0"
+                )
+        }));
+        let disabled_adapter = IntelWifiAdapter {
+            bg_scan_key: Some("BgScanDisabled".into()),
+            ..found[0].clone()
+        };
+        let reduce_dis = intel_wifi_low_scan_ops(&disabled_adapter, true);
+        assert!(reduce_dis.iter().any(|op| {
+            op.name == "BgScanDisabled"
+                && matches!(
+                    op.action,
+                    crate::registry::RegAction::Set {
+                        value: RegValue::String(ref v),
+                        ..
+                    } if v == "1"
+                )
+        }));
     }
 }

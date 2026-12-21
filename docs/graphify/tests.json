@@ -1,0 +1,632 @@
+{
+  "run": "https://github.com/geraltschwarzenegger-svg/claude-windows-optimizerbyGS/actions/runs/50794506383",
+  "commit": "84f19c02a5beb3df6c161e61fbf339a4dfba1a20",
+  "platform": "x86_64-pc-windows-msvc",
+  "passed": 104,
+  "tests": [
+    {
+      "test": "backend::tests::malformed_protocol_and_unknown_requests_fail_closed",
+      "result": "ok",
+      "file": "src/backend.rs",
+      "line": 33
+    },
+    {
+      "test": "backend::tests::menu_reply_serializes_original_index_not_an_expression",
+      "result": "ok",
+      "file": "src/backend.rs",
+      "line": 38
+    },
+    {
+      "test": "backend::tests::only_authenticated_prefix_can_open_a_menu",
+      "result": "ok",
+      "file": "src/backend.rs",
+      "line": 28
+    },
+    {
+      "test": "bundle::tests::embedded_bundle_is_complete_and_never_replaces_files",
+      "result": "ok",
+      "file": "src/bundle.rs",
+      "line": 93
+    },
+    {
+      "test": "diagnostics::tests::audit_counts_agree_with_overview_and_missing_data_is_not_success",
+      "result": "ok",
+      "file": "src/diagnostics.rs",
+      "line": 472
+    },
+    {
+      "test": "diagnostics::tests::collects_kernel_tweaks_and_gpu_targets_from_store",
+      "result": "ok",
+      "file": "src/diagnostics.rs",
+      "line": 388
+    },
+    {
+      "test": "diagnostics::tests::output_is_new_only_and_requires_json_extension",
+      "result": "ok",
+      "file": "src/diagnostics.rs",
+      "line": 499
+    },
+    {
+      "test": "diagnostics::tests::read_errors_are_reported_and_never_trigger_writes",
+      "result": "ok",
+      "file": "src/diagnostics.rs",
+      "line": 376
+    },
+    {
+      "test": "diagnostics::tests::reads_only_the_two_allowed_power_commands",
+      "result": "ok",
+      "file": "src/diagnostics.rs",
+      "line": 350
+    },
+    {
+      "test": "equipment::tests::active_audio_is_separated_and_unreadable_is_not_inactive",
+      "result": "ok",
+      "file": "src/equipment.rs",
+      "line": 322
+    },
+    {
+      "test": "equipment::tests::current_resolution_excludes_interlaced_and_lower_resolution_rates",
+      "result": "ok",
+      "file": "src/equipment.rs",
+      "line": 297
+    },
+    {
+      "test": "equipment::tests::ryzen_igpu_unknown_version_is_not_a_basic_driver",
+      "result": "ok",
+      "file": "src/equipment.rs",
+      "line": 370
+    },
+    {
+      "test": "equipment::tests::separate_display_heads_share_a_gpu_but_not_across_adapters",
+      "result": "ok",
+      "file": "src/equipment.rs",
+      "line": 353
+    },
+    {
+      "test": "gpu::tests::all_nvidia_and_amd_keys_have_groups_descriptions_and_backup_rollback",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1334
+    },
+    {
+      "test": "gpu::tests::create_key_false_fails_if_class_key_missing",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1277
+    },
+    {
+      "test": "gpu::tests::discovers_targets_from_service_enum_and_pci_fallback",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1239
+    },
+    {
+      "test": "gpu::tests::driver_versions_do_not_split_unicode_or_accept_non_numeric_suffixes",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1208
+    },
+    {
+      "test": "gpu::tests::gpu_selected_subset_and_live_inspection_work",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1287
+    },
+    {
+      "test": "gpu::tests::nvidia_and_amd_preset_counts_and_sdma_fix",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1160
+    },
+    {
+      "test": "gpu::tests::rejects_invalid_or_guessed_class_keys",
+      "result": "ok",
+      "file": "src/gpu.rs",
+      "line": 1219
+    },
+    {
+      "test": "health::tests::dism_reserve_is_independent_of_servicing_activity",
+      "result": "ok",
+      "file": "src/health.rs",
+      "line": 223
+    },
+    {
+      "test": "health::tests::unknown_and_conflicting_reserve_output_do_not_imply_disabled",
+      "result": "ok",
+      "file": "src/health.rs",
+      "line": 233
+    },
+    {
+      "test": "host::tests::quotes_paths_with_spaces_and_quotes",
+      "result": "ok",
+      "file": "src/host.rs",
+      "line": 174
+    },
+    {
+      "test": "inspector::tests::collects_full_pc_and_registry_state_from_mock_store",
+      "result": "ok",
+      "file": "src/inspector.rs",
+      "line": 1117
+    },
+    {
+      "test": "inspector::tests::dashboard_counts_shared_keys_once_and_uses_llc",
+      "result": "ok",
+      "file": "src/inspector.rs",
+      "line": 1062
+    },
+    {
+      "test": "inspector::tests::mmcss_audio_and_standard_have_separate_match_counts",
+      "result": "ok",
+      "file": "src/inspector.rs",
+      "line": 1090
+    },
+    {
+      "test": "inspector::tests::wired_preview_keeps_separate_network_targets",
+      "result": "ok",
+      "file": "src/inspector.rs",
+      "line": 1036
+    },
+    {
+      "test": "launchers::tests::disp_change_codes_map_cleanly",
+      "result": "ok",
+      "file": "src/launchers.rs",
+      "line": 581
+    },
+    {
+      "test": "launchers::tests::refresh_requires_a_matching_active_mode_and_never_downgrades",
+      "result": "ok",
+      "file": "src/launchers.rs",
+      "line": 494
+    },
+    {
+      "test": "launchers::tests::refresh_verification_requires_exact_readback",
+      "result": "ok",
+      "file": "src/launchers.rs",
+      "line": 554
+    },
+    {
+      "test": "launchers::tests::resolves_kit_apps_from_resources_or_fallback",
+      "result": "ok",
+      "file": "src/launchers.rs",
+      "line": 589
+    },
+    {
+      "test": "launchers::tests::selects_highest_refresh_rate_with_resolution_and_progressive_tiebreakers",
+      "result": "ok",
+      "file": "src/launchers.rs",
+      "line": 447
+    },
+    {
+      "test": "llc_parity::gpu_network_and_service_arrays_match_both_menus",
+      "result": "ok",
+      "file": "src/llc_parity.rs",
+      "line": 190
+    },
+    {
+      "test": "llc_parity::windows_arrays_match_both_menus",
+      "result": "ok",
+      "file": "src/llc_parity.rs",
+      "line": 183
+    },
+    {
+      "test": "model::tests::all_legacy_sections_have_help_and_unique_routes",
+      "result": "ok",
+      "file": "src/model.rs",
+      "line": 204
+    },
+    {
+      "test": "model::tests::device_text_cannot_inject_terminal_escape_sequences",
+      "result": "ok",
+      "file": "src/model.rs",
+      "line": 216
+    },
+    {
+      "test": "model::tests::empty_menu_and_headers_are_not_actions",
+      "result": "ok",
+      "file": "src/model.rs",
+      "line": 196
+    },
+    {
+      "test": "model::tests::selection_skips_headers_and_wraps",
+      "result": "ok",
+      "file": "src/model.rs",
+      "line": 176
+    },
+    {
+      "test": "network::tests::detects_ndis_vs_netadaptercx_from_binary_bytes_and_paths",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 1021
+    },
+    {
+      "test": "network::tests::discovers_only_physical_wired_ethernet_adapters",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 956
+    },
+    {
+      "test": "network::tests::llc_keeps_rsc_and_uso_enabled_and_power_changes_separate",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 1054
+    },
+    {
+      "test": "network::tests::missing_and_ambiguous_driver_evidence_stays_unknown",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 1005
+    },
+    {
+      "test": "network::tests::power_saving_values_match_both_cmd_menus",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 909
+    },
+    {
+      "test": "network::tests::realtek_moderation_requires_driver_support_and_rechecks_after_reload",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 817
+    },
+    {
+      "test": "network::tests::unspecified_media_alone_does_not_identify_ethernet",
+      "result": "ok",
+      "file": "src/network.rs",
+      "line": 942
+    },
+    {
+      "test": "nvidia::plan::tests::v5_disk_backup_distinguishes_explicit_zero_and_default",
+      "result": "ok",
+      "file": "src/nvidia/plan.rs",
+      "line": 366
+    },
+    {
+      "test": "nvidia::plan::tests::v5_whitelist_and_user_preferences",
+      "result": "ok",
+      "file": "src/nvidia/plan.rs",
+      "line": 337
+    },
+    {
+      "test": "nvidia::tests::desktop_reference_matches_only_selected_dwords",
+      "result": "ok",
+      "file": "src/nvidia.rs",
+      "line": 370
+    },
+    {
+      "test": "nvidia::tests::missing_drs_settings_are_never_counted_as_zeroes",
+      "result": "ok",
+      "file": "src/nvidia.rs",
+      "line": 379
+    },
+    {
+      "test": "nvidia::tests::selected_reference_matches_the_shipped_nip",
+      "result": "ok",
+      "file": "src/nvidia.rs",
+      "line": 351
+    },
+    {
+      "test": "power::tests::arsenza_import_uses_its_own_guid_and_keeps_attribution",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 707
+    },
+    {
+      "test": "power::tests::existing_scheme_updates_description_without_reimporting_settings",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 685
+    },
+    {
+      "test": "power::tests::failed_backup_never_reaches_import_or_activation",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 811
+    },
+    {
+      "test": "power::tests::llc_balanced_backs_up_configures_and_reuses_the_scheme",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 727
+    },
+    {
+      "test": "power::tests::llc_files_use_separate_guids_and_preserve_installed_schemes",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 651
+    },
+    {
+      "test": "power::tests::localized_schemes_and_nested_parentheses_are_preserved",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 670
+    },
+    {
+      "test": "power::tests::path_with_spaces_and_shell_metacharacters_is_a_single_argument",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 693
+    },
+    {
+      "test": "power::tests::reversed_parentheses_in_powercfg_output_do_not_panic",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 678
+    },
+    {
+      "test": "power::tests::v5_balanced_ultimate_recover_and_preserve_existing_plans",
+      "result": "ok",
+      "file": "src/power.rs",
+      "line": 879
+    },
+    {
+      "test": "power_manager::tests::audit_catches_15min_display_off_and_fixes_both_ac_and_dc",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1763
+    },
+    {
+      "test": "power_manager::tests::compare_schemes_diff_highlights_differences",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1916
+    },
+    {
+      "test": "power_manager::tests::embedded_exovance_v2_pow_imports_and_matches_baseline_when_elevated",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1871
+    },
+    {
+      "test": "power_manager::tests::idle_policy_rejects_stale_schemes_and_unreadable_values",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1804
+    },
+    {
+      "test": "power_manager::tests::incomplete_power_baseline_never_reports_success_or_creates_missing_settings",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1818
+    },
+    {
+      "test": "power_manager::tests::rust_power_scheme_manager_tree_visibility_and_safety_work",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1932
+    },
+    {
+      "test": "power_manager::tests::unhide_creates_reversible_backup_snapshot",
+      "result": "ok",
+      "file": "src/power_manager.rs",
+      "line": 1835
+    },
+    {
+      "test": "profile::tests::audio_profile_restores_only_changed_values_and_refuses_unreadable_targets",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 951
+    },
+    {
+      "test": "profile::tests::detects_nvidia_driver_update_and_branch_shift_and_resyncs_to_new_slot",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 778
+    },
+    {
+      "test": "profile::tests::exact_llc_mode_is_preserved_when_power_saving_is_off",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 861
+    },
+    {
+      "test": "profile::tests::legacy_profile_only_resyncs_llc_clock_and_ignores_non_llc_quantum",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 658
+    },
+    {
+      "test": "profile::tests::profile_ignores_replacement_and_ambiguous_adapters",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 756
+    },
+    {
+      "test": "profile::tests::profile_json_roundtrip_saves_and_loads_cleanly",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 994
+    },
+    {
+      "test": "profile::tests::retired_esports_profile_cannot_change_network_settings",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 908
+    },
+    {
+      "test": "profile::tests::same_model_nics_are_bound_by_instance_and_global_ndis_is_written_once",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 876
+    },
+    {
+      "test": "profile::tests::unavailable_power_scheme_never_reports_success_or_attempts_activation",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 967
+    },
+    {
+      "test": "profile::tests::v1_profiles_keep_system_targets_but_never_guess_device_ids",
+      "result": "ok",
+      "file": "src/profile.rs",
+      "line": 921
+    },
+    {
+      "test": "registry::tests::apply_with_backup_and_restore_roundtrips_created_updated_and_deleted",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1317
+    },
+    {
+      "test": "registry::tests::inspect_ops_distinguishes_applied_drift_and_not_applied",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1430
+    },
+    {
+      "test": "registry::tests::legacy_snapshot_remains_readable_but_incomplete_v2_is_rejected",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1275
+    },
+    {
+      "test": "registry::tests::mock_enum_subkeys_is_case_insensitive_and_unique",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1421
+    },
+    {
+      "test": "registry::tests::partial_failure_restores_a_zero_and_removes_new_value",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1245
+    },
+    {
+      "test": "registry::tests::persistent_store_refuses_missing_backup_directory_before_any_io",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1268
+    },
+    {
+      "test": "registry::tests::preflight_read_failure_aborts_entire_batch",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1287
+    },
+    {
+      "test": "registry::tests::protected_settings_cannot_be_restored_by_a_backup",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1235
+    },
+    {
+      "test": "registry::tests::restore_protects_later_edits_and_is_idempotent",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1296
+    },
+    {
+      "test": "registry::tests::utf16_roundtrip_for_sz_and_multi_sz",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1210
+    },
+    {
+      "test": "registry::tests::write_without_create_key_fails_when_missing",
+      "result": "ok",
+      "file": "src/registry.rs",
+      "line": 1406
+    },
+    {
+      "test": "startup::tests::incomplete_scans_and_broken_baselines_do_not_show_removals_or_overwrite",
+      "result": "ok",
+      "file": "src/startup.rs",
+      "line": 385
+    },
+    {
+      "test": "startup::tests::snapshot_is_explicit_and_contains_no_command",
+      "result": "ok",
+      "file": "src/startup.rs",
+      "line": 336
+    },
+    {
+      "test": "startup::tests::views_are_distinct_and_change_requires_new_acknowledgement",
+      "result": "ok",
+      "file": "src/startup.rs",
+      "line": 361
+    },
+    {
+      "test": "startup::tests::windows_run_inventory_scan_never_creates_a_directory",
+      "result": "ok",
+      "file": "src/startup.rs",
+      "line": 327
+    },
+    {
+      "test": "tweaks::tests::classify_driver_bytes_distinguishes_netadaptercx_and_ndis",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1343
+    },
+    {
+      "test": "tweaks::tests::fso_gamebar_hags_priority_and_clock_presets_match_llc",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1217
+    },
+    {
+      "test": "tweaks::tests::llc_v5_mouse_acceleration_and_notifications_presets_match",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1363
+    },
+    {
+      "test": "tweaks::tests::mmcss_presets_have_exact_counts_and_values",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1328
+    },
+    {
+      "test": "tweaks::tests::mpo_workaround_uses_only_two_existing_display_keys",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1155
+    },
+    {
+      "test": "tweaks::tests::services_presets_never_create_keys_and_safe_excludes_risky",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1282
+    },
+    {
+      "test": "tweaks::tests::uac_presets_have_exact_counts_and_values",
+      "result": "ok",
+      "file": "src/tweaks.rs",
+      "line": 1180
+    },
+    {
+      "test": "ui::tests::answer_stays_visible_with_a_long_prompt_and_unicode",
+      "result": "ok",
+      "file": "src/ui.rs",
+      "line": 529
+    },
+    {
+      "test": "ui::tests::compact_menu_shows_last_action_and_search_hint",
+      "result": "ok",
+      "file": "src/ui.rs",
+      "line": 473
+    },
+    {
+      "test": "ui::tests::f1_view_renders_long_registry_paths_and_unicode",
+      "result": "ok",
+      "file": "src/ui.rs",
+      "line": 513
+    },
+    {
+      "test": "ui::tests::search_keeps_action_ids_and_matches_russian_or_original_labels",
+      "result": "ok",
+      "file": "src/ui.rs",
+      "line": 457
+    },
+    {
+      "test": "ui::tests::tiny_and_large_frames_render_without_overflow_or_changes",
+      "result": "ok",
+      "file": "src/ui.rs",
+      "line": 505
+    },
+    {
+      "test": "win_sandbox::isolated_hkcu_backup_readback_and_restore_absent_vs_zero",
+      "result": "ok",
+      "file": "src/win_sandbox.rs",
+      "line": 64
+    }
+  ]
+}

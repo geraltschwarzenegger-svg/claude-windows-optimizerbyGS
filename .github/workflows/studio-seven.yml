@@ -1,0 +1,140 @@
+name: Studio seven screens on Windows x64
+on:
+  push:
+    branches: ['feat/studio-native-seven']
+    paths-ignore: ['graphify-out/**','Exovance-Studio/graphify-out/**','docs/graphify/**','GRAPHIFY.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-seven-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Exovance-Studio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check Windows x64 MSVC toolchain
+        run: |
+          $rust = rustc -vV
+          $rust
+          if ($rust -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected x64 MSVC' }
+          rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      - name: Check the standalone release executable and embedded profiles
+        timeout-minutes: 4
+        run: |
+          $stage = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\Studio"
+          $exe = Join-Path $stage.FullName 'Exovance-Studio.exe'
+          Copy-Item '.\target\release\Exovance-Studio.exe' $exe
+          $pe = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
+          try {
+            $pe.BaseStream.Position = 0x3c
+            $pe.BaseStream.Position = $pe.ReadUInt32()
+            if ($pe.ReadUInt32() -ne 0x4550 -or $pe.ReadUInt16() -ne 0x8664) { throw 'Expected AMD64 PE' }
+          } finally {
+            $pe.Dispose()
+          }
+
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $report = Join-Path $env:RUNNER_TEMP 'studio-diagnostic.json'
+          try {
+            $p = Start-Process -FilePath $exe -WorkingDirectory $stage.FullName -PassThru -Wait -ArgumentList "--diagnose --diagnose-output `"$report`""
+            if ($p.ExitCode -ne 0) { throw "Diagnostic exit code $($p.ExitCode)" }
+            try { $data = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json -ErrorAction Stop }
+            catch { throw 'Invalid diagnostic JSON' }
+            if (!$data.windows_x64 -or $data.version -ne $version -or $data.resource_source -ne 'embedded') {
+              throw 'Wrong OS, version or resource source'
+            }
+            if ($null -eq $data.health -or $null -eq $data.equipment -or $null -eq $data.nvidia_base_profile -or
+                $null -eq $data.power.audit -or $data.registry_audit.unique_total -lt 1) {
+              throw 'Diagnostic report is incomplete'
+            }
+            foreach ($name in @('NVIDIA V5', 'LLC Balanced', 'LLC Ultimate')) {
+              if (!($data.resources | Where-Object { $_.name -eq $name -and $_.present })) {
+                throw "Missing embedded profile: $name"
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Review seven screens, preview and cancel in the final EXE
+        timeout-minutes: 5
+        env:
+          WGPU_BACKEND: dx12
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'Studio'
+          $exe = Join-Path $stage 'Exovance-Studio.exe'
+          $review = Join-Path $env:RUNNER_TEMP 'studio-review'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $stage -PassThru -Wait -ArgumentList "--demo --demo-review `"$review`""
+          if ($p.ExitCode -ne 0) { throw "Demo review exit code $($p.ExitCode)" }
+
+          Add-Type -AssemblyName System.Drawing
+          if (!(Test-Path -LiteralPath "$review\review-ok.txt" -PathType Leaf)) {
+            throw 'Demo closed before completion'
+          }
+          $pages = 'home', 'hardware', 'plan', 'cancelled', 'games', 'windows', 'maintenance', 'style', 'experiments'
+          foreach ($scale in @(100, 150, 200)) {
+            $destination = New-Item -ItemType Directory -Path "$stage\screenshots\$scale" -Force
+            $hashes = @{}
+            foreach ($page in $pages) {
+              $image = Get-Item -LiteralPath "$review\$scale\$page.png"
+              $bitmap = [System.Drawing.Bitmap]::new($image.FullName)
+              try {
+                if ($bitmap.RawFormat.Guid -ne [System.Drawing.Imaging.ImageFormat]::Png.Guid -or
+                    $bitmap.Width -ne (10 * $scale) -or $bitmap.Height -ne (7 * $scale)) {
+                  throw "Invalid screenshot: $($image.Name)"
+                }
+                $colors = @{}
+                for ($y = 0; $y -lt $bitmap.Height; $y += 23) {
+                  for ($x = 0; $x -lt $bitmap.Width; $x += 23) {
+                    $colors[$bitmap.GetPixel($x, $y).ToArgb()] = 1
+                  }
+                }
+                if ($colors.Count -lt 12) { throw "Blank screenshot: $($image.Name)" }
+                Write-Host "$($image.Name): $($bitmap.Width) x $($bitmap.Height)"
+              } finally {
+                $bitmap.Dispose()
+              }
+              $hashes[(Get-FileHash $image.FullName).Hash] = 1
+              Copy-Item -LiteralPath $image.FullName -Destination $destination.FullName
+            }
+            if ($hashes.Count -lt 8) { throw 'Expected distinct screens and preview' }
+          }
+          # Share only synthetic demo UI images, never diagnostics or live machine data.
+          foreach ($page in @('hardware', 'games', 'plan', 'home', 'windows', 'maintenance', 'style', 'experiments')) {
+            $bytes = [IO.File]::ReadAllBytes("$review\100\$page.png")
+            $encoded = [Convert]::ToBase64String($bytes)
+            for ($offset = 0; $offset -lt $encoded.Length; $offset += 4096) {
+              $part = $encoded.Substring($offset, [Math]::Min(4096, $encoded.Length - $offset))
+              Write-Host "DEMO_PNG $page $offset $part"
+            }
+          }
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  Exovance-Studio.exe" | Set-Content "$exe.sha256" -Encoding ascii
+          Write-Host "Studio SHA256 $sha"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Studio-Seven-Windows-x64
+          retention-days: 10
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/Studio/Exovance-Studio.exe
+            ${{ runner.temp }}/Studio/Exovance-Studio.exe.sha256
+            ${{ runner.temp }}/Studio/screenshots/**/*.png

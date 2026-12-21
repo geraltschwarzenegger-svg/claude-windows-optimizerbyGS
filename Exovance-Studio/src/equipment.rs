@@ -13,6 +13,7 @@ pub struct Equipment {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Monitor {
+    pub output: String,
     pub name: String,
     pub adapter: String,
     pub primary: bool,
@@ -243,6 +244,7 @@ mod windows {
                 continue;
             };
             let mut display = Monitor {
+                output: text(&dev.DeviceName),
                 name: text(&dev.DeviceName),
                 adapter: name,
                 primary: dev.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0,

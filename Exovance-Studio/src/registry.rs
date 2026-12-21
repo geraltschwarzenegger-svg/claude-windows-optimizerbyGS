@@ -242,6 +242,7 @@ pub struct ApplyReport {
     pub backup_path: Option<PathBuf>,
     pub errors: Vec<String>,
     pub verify_mismatches: Vec<String>,
+    pub recovery: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -314,6 +315,72 @@ fn unique_backup_path(dir: &Path, title: &str) -> PathBuf {
     ))
 }
 
+/// Shared by the GUI, saved profiles and legacy backups.
+fn normalize_guard_path(subkey: &str) -> String {
+    let mut out = String::with_capacity(subkey.len());
+    let mut prev_sep = false;
+    for ch in subkey.chars() {
+        if ch == '/' || ch == '\\' {
+            if !prev_sep {
+                out.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        }
+    }
+    out
+}
+
+fn guard_target(subkey: &str) -> Result<()> {
+    let path = normalize_guard_path(subkey);
+    if [
+        r"policies\system",
+        "windows defender",
+        "securityhealth",
+        "windows security",
+        "deviceguard",
+        "codeintegrity",
+        "mitigationoptions",
+        "exploit protection",
+        "firewallpolicy",
+        r"services\luafv",
+        r"services\windefend",
+        r"services\wscsvc",
+        r"services\mpssvc",
+        r"services\bfe",
+        r"services\wuauserv",
+    ]
+    .iter()
+    .any(|k| path.contains(k))
+    {
+        bail!("Изменение параметров защиты в Studio заблокировано: {subkey}");
+    }
+    Ok(())
+}
+
+/// Operation-aware target guard: allows explicitly restoring critical Windows Update
+/// / Base Filtering Engine services (`wuauserv` -> 2|3, `BFE` -> 2) while strictly
+/// blocking disabling them or modifying any Windows security controls.
+fn guard_target_op(subkey: &str, name: &str, action: &RegAction) -> Result<()> {
+    let path = normalize_guard_path(subkey);
+    if name.eq_ignore_ascii_case("Start") {
+        if let RegAction::Set {
+            value: RegValue::Dword(start),
+            ..
+        } = action
+        {
+            if (path.ends_with(r"services\wuauserv") && matches!(start, 2 | 3))
+                || (path.ends_with(r"services\bfe") && *start == 2)
+            {
+                return Ok(());
+            }
+        }
+    }
+    guard_target(subkey)
+}
+
 pub fn apply_with_backup<S: RegStore>(
     store: &mut S,
     title: &str,
@@ -329,6 +396,11 @@ pub fn apply_with_backup<S: RegStore>(
     // Only tests using an in-memory store may opt out of persistent backups.
     if S::PERSISTENT && !ops.is_empty() && backup_dir.is_none() {
         bail!("Нет папки резервных копий. Запись в реестр отменена.");
+    }
+    if S::PERSISTENT {
+        for op in ops {
+            guard_target_op(&op.subkey, &op.name, &op.action)?;
+        }
     }
     let mut priors = Vec::with_capacity(ops.len());
     for op in ops {
@@ -470,6 +542,18 @@ pub fn apply_with_backup<S: RegStore>(
     }
 
     report.failed += report.verify_mismatches.len();
+    if report.failed > 0 && report.created + report.updated + report.deleted > 0 {
+        if let Some(path) = report.backup_path.as_ref() {
+            let text = match restore_backup_file(store, path) {
+                Ok(r) => {
+                    report.errors.extend(r.errors);
+                    format!("Откат · восстановлено {}, удалено новых {}, без изменений {}, не подтверждено {}",r.restored,r.deleted,r.skipped,r.failed)
+                }
+                Err(e) => format!("Откат не подтверждён · {e:#}"),
+            };
+            report.recovery = Some(text);
+        }
+    }
     Ok(report)
 }
 
@@ -505,6 +589,13 @@ pub fn restore_snapshot(
         || (snapshot.version == 2 && snapshot.entries.iter().any(|e| e.operation.is_none()))
     {
         bail!("Неизвестный или неполный формат резервной копии");
+    }
+    for entry in &snapshot.entries {
+        if let Some(op) = &entry.operation {
+            guard_target_op(&entry.subkey, &entry.name, op)?;
+        } else {
+            guard_target(&entry.subkey)?;
+        }
     }
     for entry in &snapshot.entries {
         // Legacy v1 snapshots lack a postcondition. New backups must never
@@ -616,6 +707,9 @@ pub fn format_apply_summary(report: &ApplyReport) -> String {
         report.unchanged,
         report.failed
     );
+    if let Some(note) = &report.recovery {
+        out.push_str(&format!("\n{note}"));
+    }
     if let Some(path) = &report.backup_path {
         out.push_str(&format!("\n\nРезервная копия: {}", path.display()));
     }
@@ -1033,21 +1127,21 @@ impl RegStore for WindowsRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[derive(Debug, Default, Clone)]
 struct MockKey {
     original_subkey: String,
     values: std::collections::BTreeMap<String, RegValue>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[derive(Debug, Default, Clone)]
 pub struct MockRegistry {
     denied_read: Option<String>,
     keys: std::collections::BTreeMap<(Hive, String), MockKey>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl MockRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -1077,7 +1171,7 @@ impl MockRegistry {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl RegStore for MockRegistry {
     const PERSISTENT: bool = false;
     fn key_exists(&self, hive: Hive, subkey: &str) -> Result<bool> {
@@ -1179,6 +1273,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn protected_settings_cannot_be_restored_by_a_backup() {
+        for key in [
+            r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+            r"SYSTEM\CurrentControlSet\Services\luafv",
+            r"Software\Policies\Microsoft\Windows Defender",
+        ] {
+            assert!(guard_target(key).is_err());
+        }
+    }
+    #[test]
+    fn partial_failure_restores_a_zero_and_removes_new_value() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut reg = MockRegistry::new();
+        reg.seed(Hive::Hkcu, "ready", "zero", RegValue::Dword(0));
+        let ops = [
+            RegEntrySpec::dword(Hive::Hkcu, "ready", "zero", 3, false),
+            RegEntrySpec::dword(Hive::Hkcu, "ready", "missing", 0, false),
+            RegEntrySpec::dword(Hive::Hkcu, "missing", "test", 9, false),
+        ];
+        let r = apply_with_backup(&mut reg, "partial", &ops, Some(&dir)).unwrap();
+        assert_eq!(r.failed, 1);
+        assert!(r.recovery.is_some());
+        assert_eq!(
+            reg.read_value(Hive::Hkcu, "ready", "zero").unwrap(),
+            Some(RegValue::Dword(0))
+        );
+        assert_eq!(
+            reg.read_value(Hive::Hkcu, "ready", "missing").unwrap(),
+            None
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn persistent_store_refuses_missing_backup_directory_before_any_io() {
         let ops = [RegEntrySpec::dword(Hive::Hkcu, "Test", "Value", 1, true)];
@@ -1374,5 +1501,80 @@ mod tests {
         assert_eq!(summary.drift, 1);
         assert_eq!(summary.not_applied, 2);
         assert_eq!(summary.access_denied, 0);
+    }
+
+    #[test]
+    fn guard_allows_wu_and_bfe_repair_but_blocks_disabling_or_security_writes() {
+        let mut reg = MockRegistry::new();
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\wuauserv",
+            "Start",
+            RegValue::Dword(4),
+        );
+        reg.seed(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\BFE",
+            "Start",
+            RegValue::Dword(4),
+        );
+
+        let repair = vec![
+            RegEntrySpec::dword(
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\wuauserv",
+                "Start",
+                3,
+                false,
+            ),
+            RegEntrySpec::dword(
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\BFE",
+                "Start",
+                2,
+                false,
+            ),
+        ];
+        // Verify operation-aware guard directly (enforced on persistent WindowsRegistry):
+        for op in &repair {
+            assert!(
+                guard_target_op(&op.subkey, &op.name, &op.action).is_ok(),
+                "repair op should be allowed: {}",
+                op.subkey
+            );
+        }
+        let rep = apply_with_backup(&mut reg, "WU Repair", &repair, None).unwrap();
+        assert_eq!(rep.failed, 0);
+        assert_eq!(rep.verified, 2);
+
+        // Disabling wuauserv or BFE or touching Defender/UAC must stay strictly blocked!
+        let disable_wu = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\wuauserv",
+            "Start",
+            4,
+            false,
+        );
+        assert!(guard_target_op(&disable_wu.subkey, &disable_wu.name, &disable_wu.action).is_err());
+
+        let disable_bfe = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SYSTEM\CurrentControlSet\Services\BFE",
+            "Start",
+            4,
+            false,
+        );
+        assert!(
+            guard_target_op(&disable_bfe.subkey, &disable_bfe.name, &disable_bfe.action).is_err()
+        );
+
+        let defender = RegEntrySpec::dword(
+            Hive::Hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows Defender",
+            "DisableAntiSpyware",
+            1,
+            true,
+        );
+        assert!(guard_target_op(&defender.subkey, &defender.name, &defender.action).is_err());
     }
 }

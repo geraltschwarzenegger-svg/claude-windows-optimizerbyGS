@@ -3,7 +3,7 @@
 
 use crate::{
     bundle::Bundle,
-    diagnostics,
+    cleaner, diagnostics,
     gpu::{self, GpuKeyGroup, GpuVendor},
     host,
     inspector::{self, FullPcSnapshot, ServiceStateRow, TweakOrigin},
@@ -12,12 +12,13 @@ use crate::{
     network::{self, NetworkMode},
     power,
     power_manager::{self, PowerBackend, PowerSubgroupData, SettingKind, WinPowerBackend},
+    prefs,
     profile::{self, PcProfile, ProfileDriftReport},
     registry::{
         self, BackupSnapshot, Hive, RegDiffStatus, RegEntryAudit, RegEntrySpec, RegValue,
         WindowsRegistry,
     },
-    startup, tweaks,
+    startup, tweaks, wizard,
 };
 use anyhow::{bail, Result};
 use eframe::egui::{
@@ -29,14 +30,29 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc,
     },
     thread,
 };
 use uuid::Uuid;
+#[path = "demo_review.rs"]
+mod demo_review;
+#[path = "review_data.rs"]
+mod review_data;
 #[path = "studio_pages.rs"]
 mod studio_pages;
+use crate::nvidia;
+const SECTIONS: [NavTab; 7] = [
+    NavTab::Dashboard,
+    NavTab::Hardware,
+    NavTab::Games,
+    NavTab::System,
+    NavTab::Maintenance,
+    NavTab::Look,
+    NavTab::Experiments,
+];
 
 // Midnight Violet Flagship Palette (Strictly ZERO green)
 const BG_CANVAS: Color32 = Color32::from_rgb(10, 11, 16);
@@ -67,8 +83,12 @@ enum NavTab {
     Power,
     Network,
     Services,
-    ToolsAndCmd,
+    System,
+    Maintenance,
+    Experiments,
+    Details,
     Recovery,
+    Wizard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,14 +203,35 @@ enum WorkerCommand {
         visible: bool,
     },
     RestoreBackup(BackupSnapshot),
-    ApplyMaxRefreshRate,
+    ApplyMaxRefreshRate(launchers::DisplaySnapshot),
     LaunchTool(String),
-    LaunchLegacyCmd(String),
+    V5(Box<nvidia::NvidiaAudit>, bool),
+    ClearStaleNvidiaBackup,
+    PowerBack(Uuid, Uuid),
+    ConfirmedPower(PowerProfileChoice, Uuid),
     ExportDiagnostics,
     SaveProfile,
     DeleteProfile,
     AcceptCurrentFingerprints,
     ResyncProfile(Box<(PcProfile, profile::ProfileResyncPlan)>),
+    SetNvVibrance(i32),
+    SetNvScaling(nvidia::NvScaling),
+    ApplyNvDrs {
+        label: String,
+        updates: Vec<(u32, Option<u32>)>,
+    },
+    ScanClean(cleaner::CleanKind),
+    ExecuteClean(cleaner::CleanKind, cleaner::CleanPlan),
+    SetAcPowerOverlay(bool),
+    SetMemoryCompression(bool),
+    SetTimezone(String),
+    RunWizard {
+        steps: Vec<wizard::WizardStepId>,
+        is_laptop: bool,
+        expected_nvidia: Option<Box<nvidia::NvidiaAudit>>,
+        expected_power_guid: Option<Uuid>,
+        needs_admin: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -202,7 +243,52 @@ enum PowerProfileChoice {
     FileUltimate,
 }
 
+impl WorkerCommand {
+    fn read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Refresh
+                | Self::ComparePowerSchemes { .. }
+                | Self::LoadPowerTree(_)
+                | Self::ExportDiagnostics
+                | Self::ScanClean(_)
+                | Self::LaunchTool(_)
+        )
+    }
+    fn elevated(&self) -> bool {
+        match self {
+            Self::ApplyOps { ops, .. } => ops.iter().any(|op| op.hive == Hive::Hklm),
+            Self::RestoreBackup(b) => b.entries.iter().any(|e| e.hive == Hive::Hklm),
+            Self::ExecuteClean(_, plan) => plan.needs_admin(),
+            Self::ApplyGpu { .. }
+            | Self::ApplyNetwork { .. }
+            | Self::ResyncProfile(_)
+            | Self::ActivatePowerProfile(_)
+            | Self::ConfirmedPower(_, _)
+            | Self::SwitchPowerScheme(_)
+            | Self::PowerBack(_, _)
+            | Self::ApplyPowerBaseline(_)
+            | Self::SetPowerIdleDisable { .. }
+            | Self::WritePowerSetting { .. }
+            | Self::DuplicatePowerScheme(_)
+            | Self::RenamePowerScheme { .. }
+            | Self::DeletePowerScheme(_)
+            | Self::ImportPowerScheme(_)
+            | Self::SetPowerSettingVisibility { .. }
+            | Self::UnhideAllPowerSettings
+            | Self::SetAcPowerOverlay(_)
+            | Self::SetMemoryCompression(_)
+            | Self::SetTimezone(_)
+            | Self::V5(_, _)
+            | Self::ApplyNvDrs { .. } => true,
+            Self::RunWizard { needs_admin, .. } => *needs_admin,
+            _ => false,
+        }
+    }
+}
 enum WorkerEvent {
+    V5Undo(Option<Result<Box<nvidia::NvidiaAudit>, String>>),
+    PowerUndo(Option<(Uuid, Uuid)>),
     Snapshot(Box<FullPcSnapshot>),
     Profile(Option<PcProfile>),
     Startup(Arc<startup::StartupReport>),
@@ -217,11 +303,27 @@ enum WorkerEvent {
         text: String,
     },
     Busy(bool),
+    CleanPlanReady(cleaner::CleanKind, cleaner::CleanPlan),
+    WizardUpdate {
+        id: wizard::WizardStepId,
+        status: wizard::WizardStepStatus,
+    },
+    WizardFinished,
+    WizardAborted,
 }
 
 struct ExovanceGuiApp {
     ru: bool,
+    data_root: Option<PathBuf>,
+    review: Option<demo_review::Review>,
+    v5_undo: Option<Result<Box<nvidia::NvidiaAudit>, String>>,
+    power_undo: Option<(Uuid, Uuid)>,
+    theme: usize,
     tab: NavTab,
+    return_tab: NavTab,
+    nv_vibrance_draft: i32,
+    nv_scaling_draft: nvidia::NvScaling,
+    selected_tz: String,
     snapshot: Option<Arc<FullPcSnapshot>>,
     demo: bool,
     saved_profile: Option<PcProfile>,
@@ -278,17 +380,38 @@ struct ExovanceGuiApp {
     selected_backup_path: Option<PathBuf>,
     selected_backup_preview: Option<BackupSnapshot>,
 
-    // Data root for folder button
-    data_root: Option<PathBuf>,
+    // Guided 0% -> 100% Setup Wizard
+    wizard_steps: Vec<wizard::WizardStep>,
+    wizard_running: bool,
+    wizard_finished: bool,
+    wizard_cancel: Arc<AtomicBool>,
+    wizard_demo_next: Option<std::time::Instant>,
 }
 
-pub fn run(external_root: Option<PathBuf>, read_only_demo: bool) -> Result<()> {
+pub fn run(
+    external_root: Option<PathBuf>,
+    read_only_demo: bool,
+    review: Option<PathBuf>,
+    screen: usize,
+) -> Result<()> {
+    if review
+        .as_ref()
+        .is_some_and(|p| !read_only_demo || p.exists() || !p.is_absolute())
+    {
+        bail!("Для проверки нужен новый абсолютный путь и --demo");
+    }
+    let marker = review.as_ref().map(|d| d.join("review-ok.txt"));
     let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Exovance Studio {}", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([1300.0, 800.0])
-            .with_min_inner_size([800.0, 520.0]),
+        renderer: eframe::Renderer::Wgpu,
+        viewport: if review.is_some() {
+            demo_review::viewport()
+        } else {
+            egui::ViewportBuilder::default()
+                .with_title(format!("Exovance Studio {}", env!("CARGO_PKG_VERSION")))
+                .with_inner_size([1000.0, 700.0])
+                .with_min_inner_size([800.0, 520.0])
+                .with_decorations(false)
+        },
         ..Default::default()
     };
 
@@ -302,10 +425,16 @@ pub fn run(external_root: Option<PathBuf>, read_only_demo: bool) -> Result<()> {
                 cc.egui_ctx.clone(),
                 external_root,
                 read_only_demo,
+                review,
+                screen,
             )))
         }),
     )
-    .map_err(|err| anyhow::anyhow!("Ошибка запуска графического интерфейса: {err}"))
+    .map_err(|err| anyhow::anyhow!("Ошибка запуска графического интерфейса: {err}"))?;
+    if marker.is_some_and(|p| !p.is_file()) {
+        bail!("Демонстрационная проверка не завершена");
+    }
+    Ok(())
 }
 
 fn semibold() -> FontFamily {
@@ -372,6 +501,7 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn setup_midnight_violet_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_CARD;
@@ -441,31 +571,58 @@ fn setup_midnight_violet_theme(ctx: &egui::Context) {
 }
 
 impl ExovanceGuiApp {
-    fn new(ctx: egui::Context, external_root: Option<PathBuf>, read_only_demo: bool) -> Self {
+    fn new(
+        ctx: egui::Context,
+        external_root: Option<PathBuf>,
+        read_only_demo: bool,
+        review: Option<PathBuf>,
+        screen: usize,
+    ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (evt_tx, evt_rx) = mpsc::channel();
-        let data_root = host::data_root().ok();
+        let data_root = if review.is_some() {
+            None
+        } else {
+            host::data_root().ok()
+        };
         let worker_data_root = data_root.clone();
-        let can_write = !read_only_demo && host::is_admin();
+        let fixture = review.is_some();
+        let wizard_cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&wizard_cancel);
+        if !fixture {
+            thread::spawn(move || {
+                worker_loop(
+                    ctx,
+                    cmd_rx,
+                    evt_tx,
+                    external_root,
+                    worker_data_root,
+                    read_only_demo,
+                    worker_cancel,
+                );
+            });
 
-        thread::spawn(move || {
-            worker_loop(
-                ctx,
-                cmd_rx,
-                evt_tx,
-                external_root,
-                worker_data_root,
-                can_write,
-                read_only_demo,
-            );
-        });
-
-        let _ = cmd_tx.send(WorkerCommand::Refresh);
+            let _ = cmd_tx.send(WorkerCommand::Refresh);
+        }
+        let loaded_prefs = if fixture || read_only_demo {
+            prefs::UiPrefs::default()
+        } else {
+            data_root.as_deref().map(prefs::load).unwrap_or_default()
+        };
 
         Self {
-            ru: true,
-            tab: NavTab::Dashboard,
-            snapshot: None,
+            ru: loaded_prefs.ru,
+            data_root,
+            theme: loaded_prefs.theme,
+            review: review.map(demo_review::Review::new),
+            v5_undo: None,
+            power_undo: None,
+            tab: SECTIONS.get(screen).copied().unwrap_or(NavTab::Dashboard),
+            return_tab: NavTab::Dashboard,
+            nv_vibrance_draft: 50,
+            nv_scaling_draft: nvidia::NvScaling::FullScreen,
+            selected_tz: String::new(),
+            snapshot: fixture.then(|| Arc::new(review_data::snapshot())),
             demo: read_only_demo,
             saved_profile: None,
             drift_report: None,
@@ -473,7 +630,7 @@ impl ExovanceGuiApp {
             show_startup: false,
             audit_details: false,
             show_subsystems: false,
-            busy: true,
+            busy: !fixture,
             cmd_tx,
             evt_rx,
             console_open: false,
@@ -512,7 +669,11 @@ impl ExovanceGuiApp {
             power_diff_text: None,
             selected_backup_path: None,
             selected_backup_preview: None,
-            data_root,
+            wizard_steps: Vec::new(),
+            wizard_running: false,
+            wizard_finished: false,
+            wizard_cancel,
+            wizard_demo_next: None,
         }
     }
 
@@ -522,6 +683,28 @@ impl ExovanceGuiApp {
         } else {
             en
         }
+    }
+
+    fn persist_ui_prefs(&self) {
+        if self.demo || self.review.is_some() {
+            return;
+        }
+        if let Some(root) = self.data_root.as_deref() {
+            let _ = prefs::save(
+                root,
+                prefs::UiPrefs {
+                    theme: self.theme,
+                    ru: self.ru,
+                },
+            );
+        }
+    }
+
+    fn open_subpage(&mut self, target: NavTab) {
+        if SECTIONS.contains(&self.tab) {
+            self.return_tab = self.tab;
+        }
+        self.tab = target;
     }
 
     fn confirmation_warning(&self, cmd: &WorkerCommand) -> &'static str {
@@ -556,13 +739,19 @@ impl ExovanceGuiApp {
             WorkerCommand::ApplyGpu { ops,.. } if ops.iter().any(|op| matches!(op.action,registry::RegAction::DeleteValue)) => self.t(
                 "Параметры будут удалены, включая ранее заданные драйвером. Для возврата прежних значений используйте копию.",
                 "This removes settings including existing driver values. Restore a backup to recover previous values."),
-            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileBalanced | PowerProfileChoice::FileUltimate)=>self.t("Studio экспортирует активную схему и включит выбранную. Если она уже установлена через Studio, её параметры сохранятся. Ultimate может повысить нагрев и расход батареи.","Studio exports the current plan and activates the selection. Existing Studio imports are reused. Ultimate may increase heat and battery drain."),
+            WorkerCommand::V5(..)=>self.t("Проверьте значения до записи. Настройки действуют на все игры.","Review changes for all games."),
+            WorkerCommand::ClearStaleNvidiaBackup => self.t(
+                "Удалит устаревший файл отката nvidia-v5-pending.json, чтобы разблокировать применение профиля NVIDIA V5. Настройки драйвера не изменяются.",
+                "Removes the stale nvidia-v5-pending.json backup file so NVIDIA V5 can be applied again. Driver settings are unchanged.",
+            ),
+            WorkerCommand::PowerBack(..)|WorkerCommand::SwitchPowerScheme(_)=>self.t("Windows переключит активную схему.","Windows will switch power plans."),
+            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileBalanced)=>self.t("Studio экспортирует активную схему и включит Balanced. Ранее импортированная схема сохраняет ваши правки.","The current plan is exported before switching to Balanced."),
+            WorkerCommand::ActivatePowerProfile(PowerProfileChoice::FileUltimate)=>self.t("Studio экспортирует активную схему и включит выбранную. Если она уже установлена через Studio, её параметры сохранятся. Ultimate может повысить нагрев и расход батареи.","Studio exports the current plan and activates the selection. Existing Studio imports are reused. Ultimate may increase heat and battery drain."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::ModerationOff|NetworkMode::ModerationOn,..}=>self.t("Изменится модерация прерываний одного адаптера. Возможен рост нагрузки на ЦП. После перезагрузки нажмите F5.","Changes interrupt moderation on one adapter. CPU usage may increase. Press F5 after restarting."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::Revert,..}=>self.t("Удаляются все параметры из сетевого набора, включая общие настройки NDIS. Для возврата прежних значений используйте копию.","Deletes the full adapter preset and shared NDIS settings. Use a backup to restore previous values."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::PowersavingOff,..}=>self.t("Может прерваться подключение. Пробуждение через сеть будет отключено.","Connectivity may be interrupted. Wake-on-LAN will be disabled."),
             WorkerCommand::ApplyNetwork{mode:NetworkMode::OriginalLlc,..}=>self.t("Может прерваться подключение. Параметры NDIS влияют на всю систему.","Connectivity may be interrupted. NDIS settings affect the whole system."),
-            WorkerCommand::LaunchLegacyCmd(route) if route=="autoRegistryTweaks"=>self.t("Автоматический сценарий может отключить UAC, изменить службы, сеть и питание. Копии Studio не охватывают все его действия.","The automatic script may disable UAC and change services, networking and power. Studio backups do not cover every action."),
-            WorkerCommand::SetPowerIdleDisable{..}|WorkerCommand::ApplyPowerBaseline(_)=>self.t("Изменения затронут текущую схему питания от сети и батареи. Возможен рост температуры и энергопотребления. Сначала экспортируйте схему, если хотите сохранить исходные настройки.","Changes affect the active plan on AC and battery. Heat and power use may increase. Export the plan first to preserve current values."),
+            WorkerCommand::SetPowerIdleDisable{..}|WorkerCommand::ApplyPowerBaseline(_)=>self.t("Изменения затронут текущую схему питания от сети и батареи. Возможен рост температуры и энергопотребления. Перед изменением Studio экспортирует схему в .pow.","Changes affect the active plan on AC and battery. Heat and power use may increase. Studio exports a .pow backup first."),
             WorkerCommand::ApplyGpu { .. } => self.t(
                 "Параметры LLC могут влиять на энергопотребление, нагрев и стабильность драйвера.",
                 "LLC settings may affect power, heat and stability.",
@@ -571,7 +760,8 @@ impl ExovanceGuiApp {
                 "Старая копия. Откат может перезаписать более новые значения реестра.",
                 "Legacy backup. Restoring may overwrite newer registry values.",
             ),
-            WorkerCommand::DeletePowerScheme(_) | WorkerCommand::DeleteProfile => self.t(
+            WorkerCommand::DeletePowerScheme(_) | WorkerCommand::WritePowerSetting{..} | WorkerCommand::RenamePowerScheme{..}=>self.t("Studio сначала экспортирует схему в файл .pow в папку журнала. Перезагрузка обычно не нужна.","Studio exports a .pow backup first. Normally no restart is required."),
+            WorkerCommand::DeleteProfile => self.t(
                 "Удаление нельзя отменить.","Deletion cannot be undone.",
             ),
             WorkerCommand::AcceptStartup(_) => self.t("Сохранится только список Run для сравнения. Программы останутся как есть.","This saves the Run inventory for comparison. No programs will be switched on or off."),
@@ -579,6 +769,42 @@ impl ExovanceGuiApp {
             WorkerCommand::ResyncProfile(_) => self.t(
                 "Проверьте значения реестра и схему питания. Общие параметры NDIS могут прервать связь. Команды netsh не запускаются.",
                 "Review registry values and the power plan. Shared NDIS settings can interrupt connectivity. No netsh commands will run.",
+            ),
+            WorkerCommand::SetNvVibrance(_) => self.t(
+                "Изменяет цифровую интенсивность цвета (Digital Vibrance) на активных дисплеях NVIDIA. Стандартное значение — 50%.",
+                "Changes Digital Vibrance on active NVIDIA displays. Default is 50%.",
+            ),
+            WorkerCommand::SetNvScaling(_) => self.t(
+                "Изменяет режим масштабирования вывода NVIDIA. Экран может кратковременно мигнуть.",
+                "Changes NVIDIA display scaling mode. Screen may briefly flicker.",
+            ),
+            WorkerCommand::ApplyNvDrs { .. } => self.t(
+                "Меняет выбранные публичные параметры глобального профиля NVIDIA DRS и проверяет обратное чтение. Перезапустите открытые игры.",
+                "Updates selected public NVIDIA DRS Base Profile settings with readback verification. Restart open games.",
+            ),
+            WorkerCommand::ExecuteClean(cleaner::CleanKind::ShaderCache, _) => self.t(
+                "Удаление необратимо. После очистки игры заново скомпилируют шейдеры при первом запуске (возможны временные фризы). Символические ссылки пропускаются.",
+                "Deletion is irreversible. Games will recompile shaders on next launch. Symlinks and reparse points are skipped.",
+            ),
+            WorkerCommand::ExecuteClean(cleaner::CleanKind::SafeDiskCleanup, _) => self.t(
+                "Удаление необратимо. Удаляются только временные файлы старше 7 дней, дампы сбоев и отчёты WER. Занятые файлы и ссылки пропускаются.",
+                "Deletion is irreversible. Only temp files older than 7 days, crash dumps and WER reports are removed. Locked files and symlinks are skipped.",
+            ),
+            WorkerCommand::SetAcPowerOverlay(_) => self.t(
+                "Меняет системное наложение режима питания Windows при работе от сети (AC). На батарее изменение заблокировано.",
+                "Changes Windows AC power overlay mode. Blocked while on battery.",
+            ),
+            WorkerCommand::SetMemoryCompression(_) => self.t(
+                "Меняет сжатие памяти Windows (MMAgent). Для полного вступления в силу требуется ручная перезагрузка ПК.",
+                "Changes Windows Memory Compression (MMAgent). A manual restart is required for full effect.",
+            ),
+            WorkerCommand::SetTimezone(_) => self.t(
+                "Изменяет системный часовой пояс Windows через tzutil и запрашивает синхронизацию времени.",
+                "Changes the Windows system timezone via tzutil and requests a time sync.",
+            ),
+            WorkerCommand::RunWizard { .. } => self.t(
+                "Studio применит выбранные шаги по очереди (0% → 100%), создаст резервные копии перед каждым изменением и проверит результат. Автоматическая перезагрузка не выполняется.",
+                "Studio will apply the selected steps sequentially (0% → 100%), create backups before each write, and verify readback. No automatic reboot will occur.",
             ),
             _ => self.t(
                 "Проверьте выбранное действие. Для вступления изменений в силу может потребоваться перезагрузка.",
@@ -603,23 +829,60 @@ impl ExovanceGuiApp {
                 expected_adapter.driver_desc,
                 mode.title()
             )),
-            WorkerCommand::LaunchLegacyCmd(route) if route == "autoRegistryTweaks" => Some(
+            WorkerCommand::V5(_, undo) => Some(if *undo {
+                "Вернуть исходные значения NVIDIA".into()
+            } else {
+                "Профиль LLC · NVIDIA V5".into()
+            }),
+            WorkerCommand::ClearStaleNvidiaBackup => Some(
                 self.t(
-                    "Открыть автоматический сценарий LLC",
-                    "Open the LLC automatic script",
+                    "Очистить устаревшую копию NVIDIA V5",
+                    "Clear stale NVIDIA V5 backup",
                 )
                 .into(),
             ),
+            WorkerCommand::PowerBack(_, before) => {
+                Some(format!("Вернуть схему питания · {before}"))
+            }
+            WorkerCommand::SwitchPowerScheme(id) => {
+                Some(format!("Активировать схему питания {id}"))
+            }
+            WorkerCommand::DuplicatePowerScheme(id) => Some(format!("Создать копию схемы {id}")),
+            WorkerCommand::RenamePowerScheme { scheme, new_name } => {
+                Some(format!("Схема {scheme} → {new_name}"))
+            }
+            WorkerCommand::ImportPowerScheme(path) => {
+                Some(format!("Импорт схемы · {}", path.display()))
+            }
+            WorkerCommand::ExportPowerScheme { scheme, .. } => {
+                Some(format!("Экспорт схемы {scheme}"))
+            }
+            WorkerCommand::WritePowerSetting {
+                scheme,
+                name,
+                previous,
+                ac,
+                dc,
+                ..
+            } => Some(format!(
+                "{scheme} · {name}\nAC/DC {previous:?} → {ac:?} / {dc:?}"
+            )),
+            WorkerCommand::SetPowerSettingVisibility {
+                scheme,
+                setting,
+                visible,
+                ..
+            } => Some(format!("{scheme} · {setting} · видимость {visible}")),
+            WorkerCommand::AcceptCurrentFingerprints => {
+                Some("Обновить отпечатки оборудования в профиле".into())
+            }
             WorkerCommand::SetPowerIdleDisable { value, .. } => {
                 Some(format!("IDLEDISABLE = {value}  ·  AC / DC"))
             }
-            WorkerCommand::ApplyMaxRefreshRate => Some(
-                self.t(
-                    "Максимальная частота на всех активных экранах без смены разрешения",
-                    "Highest refresh on all active displays at current resolution",
-                )
-                .into(),
-            ),
+            WorkerCommand::ApplyMaxRefreshRate(d) => Some(format!(
+                "{} · {} · {} → {} Гц",
+                d.device_name, d.description, d.current_hz, d.best_hz
+            )),
             WorkerCommand::ActivatePowerProfile(choice) => Some(format!(
                 "{} · {}",
                 self.t("Активировать схему", "Activate plan"),
@@ -669,27 +932,72 @@ impl ExovanceGuiApp {
                 )
                 .into(),
             ),
+            WorkerCommand::SetNvVibrance(pct) => Some(format!(
+                "{} → {pct}%",
+                self.t("NVIDIA Digital Vibrance", "NVIDIA Digital Vibrance")
+            )),
+            WorkerCommand::SetNvScaling(mode) => Some(format!(
+                "{} → {}",
+                self.t("NVIDIA Масштабирование", "NVIDIA GPU Scaling"),
+                mode.label(self.ru)
+            )),
+            WorkerCommand::ApplyNvDrs { label, updates } => {
+                Some(format!("NVIDIA DRS · {label} ({})", updates.len()))
+            }
+            WorkerCommand::ExecuteClean(kind, plan) => Some(format!(
+                "{} · {} ({} {})",
+                match kind {
+                    cleaner::CleanKind::ShaderCache => {
+                        self.t("Очистка кэша шейдеров", "Shader cache cleanup")
+                    }
+                    cleaner::CleanKind::SafeDiskCleanup => {
+                        self.t("Безопасная очистка диска", "Safe disk cleanup")
+                    }
+                },
+                cleaner::format_bytes(plan.total_bytes),
+                plan.total_files,
+                self.t("файлов", "files")
+            )),
+            WorkerCommand::SetAcPowerOverlay(best) => Some(
+                if *best {
+                    self.t(
+                        "Режим от сети (AC) → Максимальная производительность",
+                        "AC Power Mode → Best Performance",
+                    )
+                } else {
+                    self.t(
+                        "Режим от сети (AC) → Сбалансированный",
+                        "AC Power Mode → Balanced",
+                    )
+                }
+                .into(),
+            ),
+            WorkerCommand::SetMemoryCompression(enable) => Some(
+                if *enable {
+                    self.t(
+                        "Включить сжатие памяти Windows",
+                        "Enable Memory Compression",
+                    )
+                } else {
+                    self.t(
+                        "Отключить сжатие памяти Windows",
+                        "Disable Memory Compression",
+                    )
+                }
+                .into(),
+            ),
+            WorkerCommand::SetTimezone(tz) => Some(format!(
+                "{} → {tz}",
+                self.t("Часовой пояс Windows", "Windows timezone")
+            )),
+            WorkerCommand::RunWizard { steps, .. } => Some(format!(
+                "{} ({} {})",
+                self.t("Мастер настройки Exovance", "Exovance Setup Wizard"),
+                steps.len(),
+                self.t("шагов", "steps")
+            )),
             _ => None,
         };
-        if self.demo
-            && !matches!(
-                &cmd,
-                WorkerCommand::Refresh
-                    | WorkerCommand::ExportDiagnostics
-                    | WorkerCommand::ComparePowerSchemes { .. }
-                    | WorkerCommand::LoadPowerTree(_)
-            )
-        {
-            self.toast = Some((
-                LogLevel::Warn,
-                self.t(
-                    "В режиме просмотра изменения отключены.",
-                    "Changes are disabled in preview.",
-                )
-                .into(),
-            ));
-            return;
-        }
         if let Some(title) = title {
             self.confirmation = Some((title, cmd));
             return;
@@ -698,14 +1006,52 @@ impl ExovanceGuiApp {
     }
 
     fn dispatch(&mut self, cmd: WorkerCommand) {
+        if self.review.is_some() || (self.demo && !cmd.read_only()) {
+            return;
+        }
+        if cmd.elevated() && !host::is_admin() {
+            let screen = SECTIONS
+                .iter()
+                .position(|t| *t == self.tab)
+                .or_else(|| SECTIONS.iter().position(|t| *t == self.return_tab))
+                .unwrap_or(0);
+            let text = if host::relaunch_as_admin(screen).unwrap_or(false) {
+                "Открылось окно администратора. После новой проверки повторно выберите действие и подтвердите план. Здесь ничего не записано."
+            } else {
+                "Повышение прав отменено или недоступно. Запись не выполнялась."
+            };
+            self.toast = Some((LogLevel::Warn, text.into()));
+            return;
+        }
+        let cmd = if let WorkerCommand::ActivatePowerProfile(choice) = cmd {
+            let Some(before) = self.snapshot.as_ref().and_then(|s| s.power.active_guid) else {
+                self.toast = Some((
+                    LogLevel::Warn,
+                    "Текущая схема неизвестна. Обновите снимок.".into(),
+                ));
+                return;
+            };
+            WorkerCommand::ConfirmedPower(choice, before)
+        } else {
+            cmd
+        };
         if let WorkerCommand::LoadPowerTree(id) = &cmd {
             self.power_mgr_requested = Some(*id);
             self.power_mgr_loaded_for = None;
             self.power_mgr_tree.clear();
             self.power_mgr_drafts.clear();
         }
+        if let WorkerCommand::RunWizard { .. } = &cmd {
+            self.wizard_cancel.store(false, Ordering::Relaxed);
+            self.wizard_running = true;
+            self.wizard_finished = false;
+            for step in &mut self.wizard_steps {
+                step.status = wizard::WizardStepStatus::Pending;
+            }
+        }
         self.busy = self.cmd_tx.send(cmd).is_ok();
         if !self.busy {
+            self.wizard_running = false;
             self.toast = Some((
                 LogLevel::Error,
                 self.t(
@@ -720,6 +1066,8 @@ impl ExovanceGuiApp {
     fn drain_events(&mut self) {
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
+                WorkerEvent::V5Undo(undo) => self.v5_undo = undo,
+                WorkerEvent::PowerUndo(undo) => self.power_undo = undo,
                 WorkerEvent::Snapshot(snap) => {
                     let snap = *snap;
                     if let Some(old) = self.snapshot.as_ref() {
@@ -759,6 +1107,35 @@ impl ExovanceGuiApp {
                         .saved_profile
                         .as_ref()
                         .map(|p| profile::evaluate_drift(p, &snap));
+                    if let Some(v) = snap.nvidia.display.vibrance {
+                        self.nv_vibrance_draft = v;
+                    }
+                    if let Some(sc) = snap.nvidia.display.scaling {
+                        self.nv_scaling_draft = sc;
+                    }
+                    if self.selected_tz.is_empty() {
+                        if let Some(tz) = &snap.health.timezone_id {
+                            self.selected_tz = tz.clone();
+                        }
+                    }
+                    if !self.wizard_running && !self.wizard_finished {
+                        let prev_choices: HashMap<wizard::WizardStepId, bool> = self
+                            .wizard_steps
+                            .iter()
+                            .map(|st| (st.id, st.enabled))
+                            .collect();
+                        let mut fresh = wizard::build_wizard_plan(&snap);
+                        if !prev_choices.is_empty() {
+                            for st in &mut fresh {
+                                if st.available {
+                                    if let Some(&chosen) = prev_choices.get(&st.id) {
+                                        st.enabled = chosen;
+                                    }
+                                }
+                            }
+                        }
+                        self.wizard_steps = fresh;
+                    }
                     self.snapshot = Some(Arc::new(snap));
                 }
                 WorkerEvent::Startup(report) => self.startup = Some(report),
@@ -801,6 +1178,33 @@ impl ExovanceGuiApp {
                 }
                 WorkerEvent::Busy(b) => {
                     self.busy = b;
+                }
+                WorkerEvent::CleanPlanReady(kind, plan) => {
+                    self.busy = false;
+                    if plan.total_files == 0 {
+                        self.toast = Some((
+                            LogLevel::Info,
+                            self.t(
+                                "Подходящих файлов для удаления не найдено.",
+                                "No eligible files found to remove.",
+                            )
+                            .into(),
+                        ));
+                    } else {
+                        self.send(WorkerCommand::ExecuteClean(kind, plan));
+                    }
+                }
+                WorkerEvent::WizardUpdate { id, status } => {
+                    if let Some(step) = self.wizard_steps.iter_mut().find(|s| s.id == id) {
+                        step.status = status;
+                    }
+                }
+                WorkerEvent::WizardFinished => {
+                    self.wizard_running = false;
+                    self.wizard_finished = true;
+                }
+                WorkerEvent::WizardAborted => {
+                    self.wizard_running = false;
                 }
             }
         }
@@ -866,30 +1270,25 @@ fn worker_loop(
     evt_tx: Sender<WorkerEvent>,
     external_root: Option<PathBuf>,
     data_root: Option<PathBuf>,
-    can_write: bool,
     demo: bool,
+    wizard_cancel: Arc<AtomicBool>,
 ) {
+    let can_write = !demo;
     let mut bundle = Bundle::new(external_root.as_deref()).unwrap_or_default();
-    let mut journal = if can_write {
-        data_root.as_deref().and_then(|r| Journal::create(r).ok())
-    } else {
-        None
-    };
-
-    if can_write && journal.is_none() {
-        worker_toast(
-            &evt_tx,
-            &ctx,
-            LogLevel::Error,
-            "Не удалось создать журнал. Изменения заблокированы.",
-        );
-    }
-    let can_write = can_write && journal.is_some();
+    let mut journal = None;
     let send_snapshot = |tx: &Sender<WorkerEvent>, ctx: &egui::Context, root: Option<&PathBuf>| {
         let snap = inspector::collect_live_snapshot(root.map(PathBuf::as_path));
         if let Some(dir) = root.filter(|_| !demo) {
             let _ = tx.send(WorkerEvent::Startup(Arc::new(startup::scan(dir))));
         }
+        let undo = root
+            .filter(|dir| !demo && dir.join("nvidia-v5-pending.json").is_file())
+            .map(|r| {
+                nvidia::restore_plan(r)
+                    .map(Box::new)
+                    .map_err(|e| format!("{e:#}"))
+            });
+        let _ = tx.send(WorkerEvent::V5Undo(undo));
         let prof = root.and_then(|r| profile::load_profile(r));
         let _ = tx.send(WorkerEvent::Profile(prof));
         let (applied, total) = snap.total_registry_audited();
@@ -914,6 +1313,66 @@ fn worker_loop(
         let _ = evt_tx.send(WorkerEvent::Busy(true));
         ctx.request_repaint();
 
+        if !cmd.read_only() {
+            if !can_write || (cmd.elevated() && !host::is_admin()) {
+                worker_toast(&evt_tx, &ctx, LogLevel::Warn, "Нет прав для записи");
+                if matches!(cmd, WorkerCommand::RunWizard { .. }) {
+                    let _ = evt_tx.send(WorkerEvent::WizardAborted);
+                }
+                let _ = evt_tx.send(WorkerEvent::Busy(false));
+                ctx.request_repaint();
+                continue;
+            }
+            if journal.is_none() {
+                journal = data_root.as_deref().and_then(|d| Journal::create(d).ok());
+                if journal.is_none() {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Error,
+                        "Нельзя создать журнал. Запись отменена.",
+                    );
+                    if matches!(cmd, WorkerCommand::RunWizard { .. }) {
+                        let _ = evt_tx.send(WorkerEvent::WizardAborted);
+                    }
+                    let _ = evt_tx.send(WorkerEvent::Busy(false));
+                    ctx.request_repaint();
+                    continue;
+                }
+            }
+        }
+        let export_first = match &cmd {
+            WorkerCommand::SetPowerIdleDisable { scheme, .. }
+            | WorkerCommand::WritePowerSetting { scheme, .. }
+            | WorkerCommand::ApplyPowerBaseline(scheme)
+            | WorkerCommand::DeletePowerScheme(scheme)
+            | WorkerCommand::RenamePowerScheme { scheme, .. } => Some(*scheme),
+            _ => None,
+        };
+        if let Some(scheme) = export_first {
+            let path = journal
+                .as_ref()
+                .expect("journal required for writes")
+                .directory
+                .join(format!("before-{scheme}-{}.pow", Uuid::new_v4()));
+            if let Err(e) = power_manager::export_scheme_pow(scheme, &path) {
+                worker_toast(
+                    &evt_tx,
+                    &ctx,
+                    LogLevel::Error,
+                    format!("Экспорт .pow не подтверждён. Изменения отменены. {e:#}"),
+                );
+                let _ = evt_tx.send(WorkerEvent::Busy(false));
+                ctx.request_repaint();
+                continue;
+            }
+            worker_log(
+                &evt_tx,
+                &ctx,
+                LogLevel::Info,
+                format!("Копия схемы · {}", path.display()),
+            );
+        }
         let cmd = if let WorkerCommand::ApplyGpu {
             expected,
             title,
@@ -970,7 +1429,25 @@ fn worker_loop(
                 } else {
                     let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
                     let mut store = WindowsRegistry::new();
-                    match registry::apply_with_backup(&mut store, &title, &ops, backup_dir) {
+                    let is_bt_batch = !ops.is_empty()
+                        && ops.iter().all(|op| {
+                            tweaks::BLUETOOTH_SERVICES.iter().any(|svc| {
+                                op.subkey.eq_ignore_ascii_case(&format!(
+                                    r"SYSTEM\CurrentControlSet\Services\{svc}"
+                                ))
+                            })
+                        });
+                    let effective_ops = if is_bt_batch {
+                        tweaks::filter_existing_ops(&store, ops)
+                    } else {
+                        ops
+                    };
+                    match registry::apply_with_backup(
+                        &mut store,
+                        &title,
+                        &effective_ops,
+                        backup_dir,
+                    ) {
                         Ok(report) => {
                             if let Some(log) = journal.as_mut() {
                                 let _ = log.event(
@@ -989,7 +1466,7 @@ fn worker_loop(
                                     }),
                                 );
                             }
-                            let summary = format!(
+                            let mut summary = format!(
                                 "{title}: создано {}, обновлено {}, удалено {}, без изм. {}, подтверждено {}/{}, ошибок {}",
                                 report.created,
                                 report.updated,
@@ -999,6 +1476,11 @@ fn worker_loop(
                                 report.total,
                                 report.failed
                             );
+                            if let Some(ref undo) = report.recovery {
+                                summary.push_str(&format!(" · {undo}"));
+                            } else if report.created + report.updated + report.deleted > 0 {
+                                summary.push_str(" · Для проверки перезагрузите ПК вручную.");
+                            }
                             let level = if report.failed > 0 || !report.verify_mismatches.is_empty()
                             {
                                 LogLevel::Warn
@@ -1067,6 +1549,11 @@ fn worker_loop(
                                 report.total,
                                 report.failed
                             );
+                            let msg = if let Some(ref r) = report.recovery {
+                                format!("{msg} · {r}")
+                            } else {
+                                format!("{msg} · Перезагрузите ПК вручную и нажмите F5.")
+                            };
                             let lvl = if report.failed > 0 {
                                 LogLevel::Warn
                             } else {
@@ -1087,8 +1574,17 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::ActivatePowerProfile(choice) => {
-                if !can_write {
+            WorkerCommand::ActivatePowerProfile(_) => unreachable!("confirmation required"),
+            WorkerCommand::ConfirmedPower(choice, expected) => {
+                if power::active(&mut power::WindowsPower).ok() != Some(expected) {
+                    worker_toast(
+                        &evt_tx,
+                        &ctx,
+                        LogLevel::Warn,
+                        "Активная схема изменилась. План отменён, выберите заново.",
+                    );
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                } else if !can_write {
                     worker_toast(
                         &evt_tx,
                         &ctx,
@@ -1126,7 +1622,12 @@ fn worker_loop(
                                 };
                                 let root = bundle.prepare(&log.directory)?.to_path_buf();
                                 let src = power::source_file(&root, profile.filename)?;
+                                let before = power::active(&mut runner)?;
                                 power::activate(&mut runner, &src, profile, log)?;
+                                if before != profile.id {
+                                    let _ = evt_tx
+                                        .send(WorkerEvent::PowerUndo(Some((profile.id, before))));
+                                }
                                 Ok(format!(
                                     "Windows подтвердила активную схему {}",
                                     profile.name
@@ -1153,28 +1654,30 @@ fn worker_loop(
                 }
             }
             WorkerCommand::SwitchPowerScheme(guid) => {
-                if !can_write {
-                    worker_toast(
-                        &evt_tx,
-                        &ctx,
-                        LogLevel::Warn,
-                        "Нужны права Администратора для смены схемы питания.",
-                    );
-                } else {
-                    let mut pb = WinPowerBackend;
-                    match pb.set_active_scheme(guid) {
-                        Ok(()) => {
-                            let msg = format!("Активная схема переключена на {guid}");
-                            worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
-                            send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                if let Some(log) = journal.as_mut() {
+                    let mut runner = power::WindowsPower;
+                    let result = power::active(&mut runner).and_then(|before| {
+                        power::switch_back(&mut runner, before, guid, log)?;
+                        if before != guid {
+                            let _ = evt_tx.send(WorkerEvent::PowerUndo(Some((guid, before))));
                         }
-                        Err(err) => {
-                            let msg = format!("Ошибка переключения схемы: {err:#}");
-                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
-                        }
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Success,
+                            format!("Подтверждена активная схема {guid}"),
+                        ),
+                        Err(e) => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Error,
+                            format!("Переключение схемы · {e:#}"),
+                        ),
                     }
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                 }
             }
             WorkerCommand::ApplyPowerBaseline(guid) => {
@@ -1500,6 +2003,12 @@ fn worker_loop(
                     let mut store = WindowsRegistry::new();
                     let backup_dir = log.directory.clone();
                     match power_manager::unhide_all_power_settings(&mut store, &backup_dir, log) {
+                        Ok(report) if report.failed > 0 => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            registry::format_apply_summary(&report),
+                        ),
                         Ok(report) => {
                             let msg = format!(
                                 "Раскрыты скрытые параметры питания Windows: обновлено {}, без изменений {}, ошибок {} (JSON-бэкап создан).",
@@ -1550,6 +2059,12 @@ fn worker_loop(
                         visible,
                         Some(&log.directory),
                     ) {
+                        Ok(report) if report.failed > 0 => worker_toast(
+                            &evt_tx,
+                            &ctx,
+                            LogLevel::Warn,
+                            registry::format_apply_summary(&report),
+                        ),
                         Ok(_) => {
                             let msg = if visible {
                                 format!(
@@ -1615,9 +2130,9 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::ApplyMaxRefreshRate => {
+            WorkerCommand::ApplyMaxRefreshRate(d) => {
                 let res = match journal.as_mut() {
-                    Some(log) => launchers::apply_highest_refresh_rate(log),
+                    Some(log) => launchers::apply_highest_refresh_rate(log, &d),
                     None => bail_read_only(),
                 };
                 match res {
@@ -1634,61 +2149,67 @@ fn worker_loop(
                     }
                 }
             }
-            WorkerCommand::LaunchTool(id) => {
-                let session_dir = journal.as_ref().map(|j| j.directory.clone()).or_else(|| {
-                    data_root
-                        .as_ref()
-                        .map(|r| r.join("logs").join("gui-tools-cache"))
-                });
-                let res = match (session_dir, journal.as_mut()) {
-                    (Some(dir), Some(log)) => {
-                        let _ = std::fs::create_dir_all(&dir);
-                        launchers::launch_tool_by_id(&mut bundle, &dir, &id, log)
-                    }
-                    _ if id == "power_cpl" || id == "cmd_legacy_tui" => {
-                        let tmp = std::env::temp_dir().join(format!("exovance-{}", Uuid::new_v4()));
-                        let _ = std::fs::create_dir_all(&tmp);
-                        if let Ok(mut j) = Journal::create(&tmp) {
-                            launchers::launch_tool_by_id(&mut bundle, &tmp, &id, &mut j)
-                        } else {
-                            bail_read_only()
-                        }
-                    }
-                    _ => bail_read_only(),
-                };
-                match res {
-                    Ok(msg) => {
-                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
-                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
-                    }
-                    Err(err) => {
-                        let msg = format!("Ошибка запуска утилиты: {err:#}");
-                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
-                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
-                    }
+            WorkerCommand::LaunchTool(id) => match launchers::launch_tool_by_id(&id) {
+                Ok(msg) => {
+                    worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
                 }
+                Err(err) => {
+                    let msg = format!("Ошибка запуска утилиты: {err:#}");
+                    worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                }
+            },
+            WorkerCommand::ClearStaleNvidiaBackup => {
+                let res = data_root
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Папка копий недоступна"))
+                    .and_then(nvidia::clear_stale_backup);
+                let (level, text) = match res {
+                    Ok(()) => (
+                        LogLevel::Success,
+                        "Устаревшая копия NVIDIA V5 очищена. Профиль V5 снова доступен.".to_owned(),
+                    ),
+                    Err(e) => (LogLevel::Error, format!("NVIDIA · {e:#}")),
+                };
+                worker_log(&evt_tx, &ctx, level, &text);
+                worker_toast(&evt_tx, &ctx, level, text);
+                send_snapshot(&evt_tx, &ctx, data_root.as_ref());
             }
-            WorkerCommand::LaunchLegacyCmd(route) => {
+            WorkerCommand::V5(expected, undo) => {
+                let result = data_root
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Папка копий недоступна"))
+                    .and_then(|d| {
+                        if undo {
+                            nvidia::restore_v5(&expected, d)
+                        } else {
+                            nvidia::apply_v5(&expected, d)
+                        }
+                    });
+                let (level, text) = match result {
+                    Ok(m) => (LogLevel::Success, m),
+                    Err(e) => (LogLevel::Error, format!("NVIDIA · {e:#}")),
+                };
+                worker_log(&evt_tx, &ctx, level, &text);
+                worker_toast(&evt_tx, &ctx, level, text);
+                send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+            }
+            WorkerCommand::PowerBack(id, before) => {
                 if let Some(log) = journal.as_mut() {
-                    let dir = log.directory.clone();
-                    match launchers::launch_legacy_section_in_cmd(&mut bundle, &dir, &route, log) {
-                        Ok(msg) => {
-                            worker_log(&evt_tx, &ctx, LogLevel::Info, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Info, msg);
+                    match power::switch_back(&mut power::WindowsPower, id, before, log) {
+                        Ok(()) => {
+                            let _ = evt_tx.send(WorkerEvent::PowerUndo(None));
+                            worker_toast(
+                                &evt_tx,
+                                &ctx,
+                                LogLevel::Success,
+                                "Предыдущая схема питания восстановлена",
+                            );
                         }
-                        Err(err) => {
-                            let msg = format!("Ошибка запуска CMD-раздела: {err:#}");
-                            worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
-                            worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
-                        }
+                        Err(e) => worker_toast(&evt_tx, &ctx, LogLevel::Error, format!("{e:#}")),
                     }
-                } else {
-                    worker_toast(
-                        &evt_tx,
-                        &ctx,
-                        LogLevel::Warn,
-                        "Запустите от имени Администратора для запуска CMD-разделов.",
-                    );
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
                 }
             }
             WorkerCommand::ExportDiagnostics => {
@@ -1924,6 +2445,509 @@ fn worker_loop(
                     let _ = evt_tx.send(WorkerEvent::Snapshot(Box::new(snap_after)));
                 }
             }
+            WorkerCommand::SetNvVibrance(pct) => match nvidia::set_vibrance(pct) {
+                Ok(msg) => {
+                    worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                }
+                Err(err) => {
+                    let msg = format!("NVIDIA Vibrance: {err:#}");
+                    worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                }
+            },
+            WorkerCommand::SetNvScaling(mode) => match nvidia::set_scaling(mode) {
+                Ok(msg) => {
+                    worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                }
+                Err(err) => {
+                    let msg = format!("NVIDIA Масштабирование: {err:#}");
+                    worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                }
+            },
+            WorkerCommand::ApplyNvDrs { label, updates } => {
+                match nvidia::apply_drs_updates(&label, &updates) {
+                    Ok(msg) => {
+                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                    }
+                    Err(err) => {
+                        let msg = format!("NVIDIA DRS ({label}): {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::ScanClean(kind) => {
+                let plan = match kind {
+                    cleaner::CleanKind::ShaderCache => cleaner::scan_shader_caches(),
+                    cleaner::CleanKind::SafeDiskCleanup => cleaner::scan_disk_cleanup(),
+                };
+                worker_log(
+                    &evt_tx,
+                    &ctx,
+                    LogLevel::Info,
+                    format!(
+                        "Сканирование очистки: {} файлов ({})",
+                        plan.total_files,
+                        cleaner::format_bytes(plan.total_bytes)
+                    ),
+                );
+                let _ = evt_tx.send(WorkerEvent::CleanPlanReady(kind, plan));
+            }
+            WorkerCommand::ExecuteClean(_, plan) => {
+                let out = cleaner::execute_plan(&plan);
+                let msg = out.summary(true);
+                let lvl = if !out.errors.is_empty()
+                    || out.access_denied > 0
+                    || (out.deleted_files == 0 && out.locked_files > 0)
+                {
+                    LogLevel::Warn
+                } else {
+                    LogLevel::Success
+                };
+                worker_log(&evt_tx, &ctx, lvl, &msg);
+                for err in &out.errors {
+                    worker_log(&evt_tx, &ctx, LogLevel::Error, format!("  ERR: {err}"));
+                }
+                worker_toast(&evt_tx, &ctx, lvl, msg);
+                send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+            }
+            WorkerCommand::SetAcPowerOverlay(best_perf) => {
+                match crate::health::set_ac_power_overlay(best_perf) {
+                    Ok(msg) => {
+                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                    }
+                    Err(err) => {
+                        let msg = format!("AC Overlay: {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::SetMemoryCompression(enable) => {
+                match crate::health::set_memory_compression(enable) {
+                    Ok(msg) => {
+                        worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                        send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                    }
+                    Err(err) => {
+                        let msg = format!("Сжатие памяти: {err:#}");
+                        worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                        worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                    }
+                }
+            }
+            WorkerCommand::SetTimezone(tz) => match crate::health::set_timezone(&tz) {
+                Ok(msg) => {
+                    worker_log(&evt_tx, &ctx, LogLevel::Success, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Success, msg);
+                    send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+                }
+                Err(err) => {
+                    let msg = format!("Часовой пояс: {err:#}");
+                    worker_log(&evt_tx, &ctx, LogLevel::Error, &msg);
+                    worker_toast(&evt_tx, &ctx, LogLevel::Error, msg);
+                }
+            },
+            WorkerCommand::RunWizard {
+                steps,
+                is_laptop,
+                expected_nvidia,
+                expected_power_guid,
+                ..
+            } => {
+                use wizard::{WizardStepId, WizardStepStatus};
+                let mut done_cnt = 0usize;
+                let mut skip_cnt = 0usize;
+                let mut fail_cnt = 0usize;
+
+                for step_id in steps {
+                    if wizard_cancel.load(Ordering::Relaxed) {
+                        let _ = evt_tx.send(WorkerEvent::WizardUpdate {
+                            id: step_id,
+                            status: WizardStepStatus::Skipped {
+                                reason: "Остановлено пользователем".into(),
+                            },
+                        });
+                        skip_cnt += 1;
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    let _ = evt_tx.send(WorkerEvent::WizardUpdate {
+                        id: step_id,
+                        status: WizardStepStatus::Running,
+                    });
+                    ctx.request_repaint();
+
+                    let status = match step_id {
+                        WizardStepId::PowerPlan => {
+                            if let Some(log) = journal.as_mut() {
+                                let mut runner = power::WindowsPower;
+                                let profile = if is_laptop {
+                                    power::IMPORT_BALANCED
+                                } else {
+                                    power::EXOVANCE
+                                };
+                                let cur = match power::active(&mut runner) {
+                                    Ok(id) => id,
+                                    Err(err) => {
+                                        let status = WizardStepStatus::Failed {
+                                            error: format!("Не удалось определить активную схему питания: {err:#}"),
+                                        };
+                                        fail_cnt += 1;
+                                        worker_log(
+                                            &evt_tx,
+                                            &ctx,
+                                            LogLevel::Error,
+                                            format!("Мастер (ошибка): {err:#}"),
+                                        );
+                                        let _ = evt_tx.send(WorkerEvent::WizardUpdate {
+                                            id: step_id,
+                                            status,
+                                        });
+                                        ctx.request_repaint();
+                                        continue;
+                                    }
+                                };
+                                if cur == profile.id {
+                                    WizardStepStatus::Skipped {
+                                        reason: format!("Схема {} уже активна", profile.name),
+                                    }
+                                } else if expected_power_guid.is_some()
+                                    && Some(cur) != expected_power_guid
+                                {
+                                    WizardStepStatus::Skipped {
+                                        reason: "Схема изменилась до запуска шага — пропущено для безопасности".into(),
+                                    }
+                                } else {
+                                    let res = (|| -> Result<String> {
+                                        let root = bundle.prepare(&log.directory)?.to_path_buf();
+                                        let src = power::source_file(&root, profile.filename)?;
+                                        let before = cur;
+                                        power::activate(&mut runner, &src, profile, log)?;
+                                        if before != profile.id {
+                                            let _ = evt_tx.send(WorkerEvent::PowerUndo(Some((
+                                                profile.id, before,
+                                            ))));
+                                        }
+                                        Ok(format!(
+                                            "Активирована схема {} (создана .pow-копия прежней схемы)",
+                                            profile.name
+                                        ))
+                                    })();
+                                    match res {
+                                        Ok(detail) => WizardStepStatus::Done { detail },
+                                        Err(err) => WizardStepStatus::Failed {
+                                            error: format!("{err:#}"),
+                                        },
+                                    }
+                                }
+                            } else {
+                                WizardStepStatus::Failed {
+                                    error: "Журнал недоступен".into(),
+                                }
+                            }
+                        }
+                        WizardStepId::GamingScheduler => {
+                            let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
+                            let mut store = WindowsRegistry::new();
+                            let ops = wizard::gaming_scheduler_ops();
+                            match registry::apply_with_backup(
+                                &mut store,
+                                "Wizard · Gaming Scheduler & Mouse",
+                                &ops,
+                                backup_dir,
+                            ) {
+                                Ok(rep) if rep.failed == 0 && rep.verify_mismatches.is_empty() => {
+                                    if rep.created + rep.updated + rep.deleted == 0 {
+                                        WizardStepStatus::Skipped {
+                                            reason: "Все 7 параметров уже соответствуют".into(),
+                                        }
+                                    } else {
+                                        WizardStepStatus::Done {
+                                            detail: format!(
+                                                "Подтверждено {}/{} (JSON-бэкап сохранён)",
+                                                rep.verified, rep.total
+                                            ),
+                                        }
+                                    }
+                                }
+                                Ok(rep) => WizardStepStatus::Failed {
+                                    error: format!(
+                                        "Ошибок: {}, не подтверждено: {}",
+                                        rep.failed,
+                                        rep.verify_mismatches.len()
+                                    ),
+                                },
+                                Err(err) => WizardStepStatus::Failed {
+                                    error: format!("{err:#}"),
+                                },
+                            }
+                        }
+                        WizardStepId::GameBarOff => {
+                            let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
+                            let mut store = WindowsRegistry::new();
+                            let ops = tweaks::game_bar_disable_ops();
+                            match registry::apply_with_backup(
+                                &mut store,
+                                "Wizard · Disable Game Bar",
+                                &ops,
+                                backup_dir,
+                            ) {
+                                Ok(rep) if rep.failed == 0 && rep.verify_mismatches.is_empty() => {
+                                    if rep.created + rep.updated + rep.deleted == 0 {
+                                        WizardStepStatus::Skipped {
+                                            reason: "Game Bar / DVR уже отключён".into(),
+                                        }
+                                    } else {
+                                        WizardStepStatus::Done {
+                                            detail: format!(
+                                                "Отключено и подтверждено {}/{}",
+                                                rep.verified, rep.total
+                                            ),
+                                        }
+                                    }
+                                }
+                                Ok(rep) => WizardStepStatus::Failed {
+                                    error: format!("Ошибок: {}", rep.failed),
+                                },
+                                Err(err) => WizardStepStatus::Failed {
+                                    error: format!("{err:#}"),
+                                },
+                            }
+                        }
+                        WizardStepId::NvidiaV5 => {
+                            match (expected_nvidia.as_deref(), data_root.as_deref()) {
+                                (Some(plan), Some(dir)) => match nvidia::apply_v5(plan, dir) {
+                                    Ok(detail) => WizardStepStatus::Done { detail },
+                                    Err(err) => WizardStepStatus::Failed {
+                                        error: format!("{err:#}"),
+                                    },
+                                },
+                                _ => WizardStepStatus::Skipped {
+                                    reason: "План NVIDIA V5 недоступен на этом ПК".into(),
+                                },
+                            }
+                        }
+                        WizardStepId::NetworkPowerSaving => {
+                            let mut store = WindowsRegistry::new();
+                            let wired: Vec<_> = network::discover_wired_adapters(&store)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|a| !a.is_usb_or_rndis)
+                                .collect();
+                            if wired.is_empty() {
+                                WizardStepStatus::Skipped {
+                                    reason: "Проводные Ethernet-адаптеры не найдены".into(),
+                                }
+                            } else {
+                                let ops =
+                                    network::build_network_ops(&wired, NetworkMode::PowersavingOff);
+                                let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
+                                match registry::apply_with_backup(
+                                    &mut store,
+                                    "Wizard · Ethernet Power Saving Off",
+                                    &ops,
+                                    backup_dir,
+                                ) {
+                                    Ok(rep)
+                                        if rep.failed == 0 && rep.verify_mismatches.is_empty() =>
+                                    {
+                                        if rep.created + rep.updated + rep.deleted == 0 {
+                                            WizardStepStatus::Skipped {
+                                                reason: "Энергосбережение сети уже отключено"
+                                                    .into(),
+                                            }
+                                        } else {
+                                            WizardStepStatus::Done {
+                                                detail: format!(
+                                                    "Обновлено {}, подтверждено {}/{} (JSON-бэкап сохранён)",
+                                                    rep.created + rep.updated,
+                                                    rep.verified,
+                                                    rep.total
+                                                ),
+                                            }
+                                        }
+                                    }
+                                    Ok(rep) => {
+                                        log_failures(&evt_tx, &ctx, journal.as_mut(), &rep);
+                                        WizardStepStatus::Failed {
+                                            error: format!(
+                                                "Ошибок сети: {}, не подтверждено: {}",
+                                                rep.failed,
+                                                rep.verify_mismatches.len()
+                                            ),
+                                        }
+                                    }
+                                    Err(err) => WizardStepStatus::Failed {
+                                        error: format!("{err:#}"),
+                                    },
+                                }
+                            }
+                        }
+                        WizardStepId::MmcssTuned => {
+                            let mut ops = tweaks::mmcss_enable_ops();
+                            ops.extend(tweaks::mmcss_optimize_ops());
+                            let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
+                            let mut store = WindowsRegistry::new();
+                            match registry::apply_with_backup(
+                                &mut store,
+                                "Wizard · MMCSS Tuned",
+                                &ops,
+                                backup_dir,
+                            ) {
+                                Ok(rep) if rep.failed == 0 && rep.verify_mismatches.is_empty() => {
+                                    if rep.created + rep.updated + rep.deleted == 0 {
+                                        WizardStepStatus::Skipped {
+                                            reason: "Профиль MMCSS Tuned уже применён".into(),
+                                        }
+                                    } else {
+                                        WizardStepStatus::Done {
+                                            detail: format!(
+                                                "MMCSS подтверждён {}/{} (JSON-бэкап сохранён)",
+                                                rep.verified, rep.total
+                                            ),
+                                        }
+                                    }
+                                }
+                                Ok(rep) => {
+                                    log_failures(&evt_tx, &ctx, journal.as_mut(), &rep);
+                                    WizardStepStatus::Failed {
+                                        error: format!(
+                                            "Ошибок MMCSS: {}, не подтверждено: {}",
+                                            rep.failed,
+                                            rep.verify_mismatches.len()
+                                        ),
+                                    }
+                                }
+                                Err(err) => WizardStepStatus::Failed {
+                                    error: format!("{err:#}"),
+                                },
+                            }
+                        }
+                        WizardStepId::WuExcludeDrivers => {
+                            let ops = tweaks::wu_drivers_exclude_ops();
+                            let backup_dir = journal.as_ref().map(|j| j.directory.as_path());
+                            let mut store = WindowsRegistry::new();
+                            match registry::apply_with_backup(
+                                &mut store,
+                                "Wizard · Exclude WU Drivers",
+                                &ops,
+                                backup_dir,
+                            ) {
+                                Ok(rep) if rep.failed == 0 && rep.verify_mismatches.is_empty() => {
+                                    if rep.created + rep.updated + rep.deleted == 0 {
+                                        WizardStepStatus::Skipped {
+                                            reason: "Защита драйверов от WU уже активна".into(),
+                                        }
+                                    } else {
+                                        WizardStepStatus::Done {
+                                            detail: format!(
+                                                "Подтверждено {}/{} (защита драйверов активна)",
+                                                rep.verified, rep.total
+                                            ),
+                                        }
+                                    }
+                                }
+                                Ok(rep) => {
+                                    log_failures(&evt_tx, &ctx, journal.as_mut(), &rep);
+                                    WizardStepStatus::Failed {
+                                        error: format!(
+                                            "Ошибок: {}, не подтверждено: {}",
+                                            rep.failed,
+                                            rep.verify_mismatches.len()
+                                        ),
+                                    }
+                                }
+                                Err(err) => WizardStepStatus::Failed {
+                                    error: format!("{err:#}"),
+                                },
+                            }
+                        }
+                        WizardStepId::SaveProfile => match data_root.as_ref() {
+                            Some(root) => {
+                                let snap = inspector::collect_live_snapshot(Some(root.as_path()));
+                                let prof = profile::capture_profile_from_snapshot(&snap);
+                                match profile::save_profile(root, &prof) {
+                                    Ok(_) => {
+                                        let _ = evt_tx.send(WorkerEvent::Profile(Some(prof)));
+                                        WizardStepStatus::Done {
+                                            detail: "Профиль ПК (Watchdog) сохранён".into(),
+                                        }
+                                    }
+                                    Err(err) => WizardStepStatus::Failed {
+                                        error: format!("{err:#}"),
+                                    },
+                                }
+                            }
+                            None => WizardStepStatus::Skipped {
+                                reason: "Папка профиля недоступна".into(),
+                            },
+                        },
+                    };
+
+                    match &status {
+                        WizardStepStatus::Done { detail } => {
+                            done_cnt += 1;
+                            worker_log(
+                                &evt_tx,
+                                &ctx,
+                                LogLevel::Success,
+                                format!("Мастер: {detail}"),
+                            );
+                        }
+                        WizardStepStatus::Skipped { reason } => {
+                            skip_cnt += 1;
+                            worker_log(
+                                &evt_tx,
+                                &ctx,
+                                LogLevel::Info,
+                                format!("Мастер (пропуск): {reason}"),
+                            );
+                        }
+                        WizardStepStatus::Failed { error } => {
+                            fail_cnt += 1;
+                            worker_log(
+                                &evt_tx,
+                                &ctx,
+                                LogLevel::Error,
+                                format!("Мастер (ошибка): {error}"),
+                            );
+                        }
+                        _ => {}
+                    }
+                    let _ = evt_tx.send(WorkerEvent::WizardUpdate {
+                        id: step_id,
+                        status,
+                    });
+                    ctx.request_repaint();
+                }
+
+                let summary = format!(
+                    "Мастер настройки завершён (100%): выполнено {done_cnt}, пропущено {skip_cnt}, ошибок {fail_cnt}."
+                );
+                worker_toast(
+                    &evt_tx,
+                    &ctx,
+                    if fail_cnt > 0 {
+                        LogLevel::Warn
+                    } else {
+                        LogLevel::Success
+                    },
+                    summary,
+                );
+                let _ = evt_tx.send(WorkerEvent::WizardFinished);
+                send_snapshot(&evt_tx, &ctx, data_root.as_ref());
+            }
         }
 
         let _ = evt_tx.send(WorkerEvent::Busy(false));
@@ -1936,8 +2960,37 @@ fn bail_read_only() -> Result<String> {
 }
 
 impl eframe::App for ExovanceGuiApp {
+    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+        self.review_input(raw);
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events();
+        self.review_frame(ctx);
+        if self.confirmation.is_none() {
+            for (key, tab) in [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+            ]
+            .into_iter()
+            .zip(SECTIONS)
+            {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)) {
+                    self.tab = tab;
+                }
+            }
+            if self.tab == NavTab::Hardware
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
+            {
+                self.send(WorkerCommand::ActivatePowerProfile(
+                    PowerProfileChoice::FileBalanced,
+                ));
+            }
+        }
 
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) && !self.busy {
             self.send(WorkerCommand::Refresh);
@@ -1952,6 +3005,7 @@ impl eframe::App for ExovanceGuiApp {
                 ui.label(RichText::new(title).color(ACCENT_LAVENDER));
                 let warning = self.confirmation_warning(cmd);
                 ui.label(warning);
+                self.plan_details(ui, cmd);
                 if let WorkerCommand::ResyncProfile(expected) = cmd {
                     let plan = &expected.1;
                     ScrollArea::vertical()
@@ -1989,13 +3043,17 @@ impl eframe::App for ExovanceGuiApp {
                 ui.horizontal(|ui| {
                     cancel = ui.button(self.t("Отмена", "Cancel")).clicked();
                     accept = ui
-                        .button(
-                            RichText::new(self.t("Подтвердить", "Confirm")).color(ACCENT_LAVENDER),
+                        .add_enabled(
+                            !self.demo,
+                            egui::Button::new(
+                                RichText::new(self.t("Подтвердить", "Confirm"))
+                                    .color(ACCENT_LAVENDER),
+                            ),
                         )
                         .clicked();
                 });
             });
-            if cancel || dialog.should_close() {
+            if cancel || dialog.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.confirmation = None;
             } else if accept {
                 if let Some((_, cmd)) = self.confirmation.take() {
@@ -2004,43 +3062,30 @@ impl eframe::App for ExovanceGuiApp {
             }
         }
 
-        // Top Header Bar
-        egui::TopBottomPanel::top("exovance_header")
-            .frame(
-                Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(16, 7))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                self.render_header(ui);
-            });
-
-        // Bottom Collapsible Live Registry Console Drawer
-        egui::TopBottomPanel::bottom("exovance_console_bar")
-            .frame(
-                Frame::new()
-                    .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(16, 7))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
-            .show(ctx, |ui| {
-                self.render_bottom_console(ui);
-            });
-
+        if self.console_open {
+            egui::TopBottomPanel::bottom("exovance_console_bar")
+                .frame(
+                    Frame::new()
+                        .fill(BG_SIDEBAR)
+                        .inner_margin(Margin::symmetric(16, 7))
+                        .stroke(Stroke::new(1.0_f32, BORDER)),
+                )
+                .show(ctx, |ui| {
+                    self.render_bottom_console(ui);
+                });
+        }
         // Left Vertical Navigation Sidebar
         egui::SidePanel::left("exovance_sidebar")
             .resizable(false)
-            .exact_width(if ctx.screen_rect().width() < 1000.0 {
-                182.0
+            .exact_width(if ctx.screen_rect().width() < 920. {
+                176.
             } else {
-                216.0
+                220.
             })
             .frame(
                 Frame::new()
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(10, 11))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
+                    .inner_margin(Margin::symmetric(10, 11)),
             )
             .show(ctx, |ui| {
                 ScrollArea::vertical()
@@ -2050,16 +3095,45 @@ impl eframe::App for ExovanceGuiApp {
 
         // Main Content Canvas
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(17)))
+            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin {
+                left: 10,
+                right: 24,
+                top: 8,
+                bottom: 13,
+            }))
             .show(ctx, |ui| {
                 ambience(ui, ui.max_rect(), false);
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("studio_tint"),
+                        [
+                            Color32::from_rgb(0, 83, 255),
+                            Color32::GRAY,
+                            Color32::LIGHT_BLUE,
+                        ][self.theme],
+                    )
+                });
+                self.title_bar(ui);
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.add_space(6.);
+                if let Some((lvl, ref msg)) = self.toast.clone() {
+                    ScrollArea::vertical()
+                        .id_salt("studio_status")
+                        .max_height(105.)
+                        .show(ui, |ui| self.render_toast(ui, lvl, msg));
+                }
+                if !SECTIONS.contains(&self.tab) {
+                    ui.horizontal(|ui| {
+                        if ui.button(self.t("← Назад", "← Back")).clicked() {
+                            self.tab = self.return_tab;
+                        }
+                    });
+                    ui.add_space(4.);
+                }
                 ScrollArea::vertical()
                     .id_salt(("main_scroll", self.tab as usize))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some((lvl, ref msg)) = self.toast.clone() {
-                            self.render_toast(ui, lvl, msg);
-                        }
                         if self.snapshot.is_none() {
                             card_frame().show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -2081,140 +3155,106 @@ impl eframe::App for ExovanceGuiApp {
                             NavTab::Hardware => self.hardware(ui),
                             NavTab::Games => self.games(ui),
                             NavTab::Look => self.look(ui),
-                            NavTab::Dashboard => self.render_dashboard(ui),
+                            NavTab::Dashboard => self.home(ui),
+                            NavTab::Details => self.render_dashboard(ui),
                             NavTab::GpuStudio => self.render_gpu_studio(ui),
                             NavTab::WindowsKernel => self.render_windows_kernel(ui),
                             NavTab::Power => self.render_power(ui),
                             NavTab::Network => self.render_network(ui),
                             NavTab::Services => self.render_services(ui),
-                            NavTab::ToolsAndCmd => self.render_tools_and_cmd(ui),
+                            NavTab::System => self.system_page(ui),
+                            NavTab::Maintenance => self.maintenance(ui),
+                            NavTab::Experiments => self.experiments(ui),
                             NavTab::Recovery => self.render_recovery(ui),
+                            NavTab::Wizard => self.wizard_page(ui),
                         }
                     });
             });
+        self.review_end(ctx);
     }
 }
-
 impl ExovanceGuiApp {
-    fn render_header(&mut self, ui: &mut egui::Ui) {
+    fn title_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            draw_exovance_emblem(ui, 32.0);
-            ui.label(
-                RichText::new("Exovance Studio")
-                    .family(semibold())
-                    .strong()
-                    .size(21.0),
+            let (r, drag) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width() - 96., 31.),
+                Sense::click_and_drag(),
             );
-            if ui.ctx().screen_rect().width() > 910.0 {
-                ui.label(
-                    RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                        .size(12.0)
-                        .color(TEXT_SECONDARY),
-                );
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
-            ui.separator();
-            if self.demo {
-                pill_badge(ui, self.t("Просмотр", "Preview"), ACCENT_LAVENDER);
-            } else if let Some(snap) = &self.snapshot {
-                if snap.os.is_admin {
-                    pill_badge(
-                        ui,
-                        self.t("Администратор", "Administrator"),
-                        ACCENT_LAVENDER,
-                    );
-                } else if ui
-                    .button(RichText::new(self.t("Только чтение", "Read only")).color(ACCENT_AMBER))
-                    .on_hover_text(
-                        self.t("Запустить от имени администратора", "Run as administrator"),
-                    )
-                    .clicked()
-                {
-                    match host::relaunch_as_admin() {
-                        Ok(true) => std::process::exit(0),
-                        _ => {
-                            self.toast = Some((
-                                LogLevel::Warn,
-                                self.t("Повышение прав отменено", "Elevation cancelled")
-                                    .into(),
-                            ))
-                        }
-                    }
-                }
+            if drag.double_clicked() {
+                let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            }
+            if self.busy {
+                ui.painter().text(
+                    r.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    "Идёт проверка…",
+                    FontId::proportional(13.),
+                    TEXT_SECONDARY,
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(self.t("EN", "RU")).clicked() {
-                    self.ru = !self.ru;
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(self.t("Отчёт JSON", "Export JSON")),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::ExportDiagnostics);
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy,
-                        egui::Button::new(
-                            RichText::new(self.t("Обновить   F5", "Refresh   F5"))
-                                .color(Color32::WHITE),
+                for (txt, cmd) in [
+                    ("×", egui::ViewportCommand::Close),
+                    ("−", egui::ViewportCommand::Minimized(true)),
+                ] {
+                    if ui
+                        .add_sized(
+                            [32., 31.],
+                            egui::Button::new(RichText::new(txt).size(18.))
+                                .corner_radius(16.)
+                                .fill(Color32::from_black_alpha(95))
+                                .stroke(Stroke::NONE),
                         )
-                        .fill(ACCENT_VIOLET),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::Refresh);
-                }
-                if self.busy {
-                    ui.spinner();
+                        .clicked()
+                    {
+                        ui.ctx().send_viewport_cmd(cmd);
+                    }
                 }
             });
         });
     }
-
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 5.;
+        let height = ui.available_height();
+        let top = ui.cursor().top();
+        ui.spacing_mut().item_spacing.y = 2.;
         ambience(ui, ui.max_rect(), true);
-        for (i, (tab, ru, en, color)) in [
-            (NavTab::Dashboard, "Главная", "Home", ACCENT_LAVENDER),
-            (NavTab::Hardware, "Железо", "Hardware", TEXT_PRIMARY),
-            (NavTab::Games, "Игры", "Games", TEXT_PRIMARY),
-            (NavTab::WindowsKernel, "Windows", "Windows", TEXT_PRIMARY),
-            (
-                NavTab::ToolsAndCmd,
-                "Обслуживание",
-                "Maintenance",
-                TEXT_PRIMARY,
-            ),
-            (NavTab::Look, "Вид и время", "Look & time", TEXT_PRIMARY),
-            (NavTab::GpuStudio, "Видеокарта", "Graphics", ACCENT_GPU),
-            (NavTab::Power, "Питание", "Power", ACCENT_AMBER),
-            (NavTab::Network, "Сеть", "Network", ACCENT_CYAN),
-            (NavTab::Services, "Службы", "Services", ACCENT_PINK),
-            (NavTab::Recovery, "Восстановление", "Recovery", ACCENT_GPU),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i == 0 || i == 6 {
-                if i == 6 {
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                }
-                let text = if i == 0 {
-                    self.t("СИСТЕМА", "SYSTEM")
-                } else {
-                    self.t("ПОДРОБНО", "ADVANCED")
-                };
-                ui.label(RichText::new(text).size(11.5).color(TEXT_SECONDARY));
-            }
-            let active = self.tab == tab;
+        ui.add_space(9.);
+        ui.horizontal(|ui| {
+            ui.add_space(8.);
+            ui.label(
+                RichText::new("Exovance Studio")
+                    .size(12.)
+                    .color(TEXT_SECONDARY),
+            );
+        });
+        ui.add_space(9.);
+        ui.horizontal(|ui| {
+            ui.add_space(7.);
+            draw_exovance_emblem(ui, 42.);
+        });
+        ui.add_space(12.);
+        for (tab, ru, en) in [
+            (NavTab::Dashboard, "Главная", "Home"),
+            (NavTab::Hardware, "Железо", "Hardware"),
+            (NavTab::Games, "Игры", "Games"),
+            (NavTab::System, "Windows", "Windows"),
+            (NavTab::Maintenance, "Обслуживание", "Maintenance"),
+            (NavTab::Look, "Вид и время", "Look & time"),
+            (NavTab::Experiments, "Эксперименты", "Experiments"),
+        ] {
+            let color = TEXT_PRIMARY;
+            let active =
+                self.tab == tab || (!SECTIONS.contains(&self.tab) && self.return_tab == tab);
             let label = self.t(ru, en);
             let (rect, response) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 35.0), Sense::click());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label)
             });
@@ -2226,20 +3266,11 @@ impl ExovanceGuiApp {
                     rect,
                     8.0,
                     if fade > 0. {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, (25. * fade) as u8)
+                        Color32::from_rgb(31, 32, 42)
+                            .lerp_to_gamma(Color32::from_rgb(39, 40, 52), fade)
                     } else {
                         BG_CARD_ALT
                     },
-                );
-            }
-            if fade > 0. {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(
-                        rect.left_center() - egui::vec2(0., 10. * fade),
-                        egui::vec2(3., 20. * fade),
-                    ),
-                    2.0,
-                    ACCENT_LAVENDER,
                 );
             }
             let start = rect.left_center() + egui::vec2(11., -8.);
@@ -2277,6 +3308,38 @@ impl ExovanceGuiApp {
                 self.tab = tab;
             }
         }
+        ui.add_space((height - (ui.cursor().top() - top) - 73.).max(10.));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding.x = 4.;
+            ui.spacing_mut().item_spacing.x = 5.;
+            if ui.small_button(self.t("Ещё", "More")).clicked() {
+                self.open_subpage(NavTab::Details);
+            }
+            if ui.small_button(self.t("Лог", "Log")).clicked() {
+                self.console_open = !self.console_open;
+            }
+            if ui.small_button(self.t("EN", "RU")).clicked() {
+                self.ru = !self.ru;
+                self.persist_ui_prefs();
+            }
+        });
+        ui.add_space(6.);
+        let footer = if self.review.is_some() {
+            self.t("Демо · тестовые данные", "Demo · fixture data")
+                .to_owned()
+        } else if self.demo {
+            self.t("Демо · только чтение", "Demo · read-only")
+                .to_owned()
+        } else if host::is_admin() {
+            format!(
+                "Exovance Studio {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                self.t("Админ", "Admin")
+            )
+        } else {
+            format!("Exovance Studio · {}", env!("CARGO_PKG_VERSION"))
+        };
+        ui.label(RichText::new(footer).size(12.).color(TEXT_MUTED));
     }
 
     fn render_bottom_console(&mut self, ui: &mut egui::Ui) {
@@ -2395,10 +3458,17 @@ impl ExovanceGuiApp {
                 }
             }
             if self.show_startup || (!r.baseline_exists && !failed) {
-                let note=self.t(
-                            "Только записи Run пользователя и компьютера. Снимок не включает задачи, службы и статус в диспетчере задач.",
-                            "User and machine Run entries only. Scheduled tasks, services and Task Manager enablement are not tracked.",
-                        );
+                let note = if self.ru {
+                    format!(
+                        "Записи Run (HKCU/HKLM), папки автозагрузки и статус StartupApproved · включено: {} · отключено в Windows: {}.",
+                        r.enabled_count, r.disabled_count
+                    )
+                } else {
+                    format!(
+                        "Run entries (HKCU/HKLM), Startup folders and StartupApproved status · enabled: {} · disabled in Windows: {}.",
+                        r.enabled_count, r.disabled_count
+                    )
+                };
                 ui.label(RichText::new(note).size(13.).color(TEXT_SECONDARY));
             }
             if self.show_startup {
@@ -2406,7 +3476,6 @@ impl ExovanceGuiApp {
                     (&r.added, "Добавлены", "Added", ACCENT_CYAN),
                     (&r.changed, "Изменены", "Changed", ACCENT_AMBER),
                     (&r.removed, "Удалены", "Removed", ACCENT_PINK),
-                    (&r.entries, "Сейчас", "Current", TEXT_PRIMARY),
                 ] {
                     if items.is_empty() {
                         continue;
@@ -2416,7 +3485,32 @@ impl ExovanceGuiApp {
                         ui.label(egui::RichText::new(item).size(13.).color(TEXT_SECONDARY));
                     }
                 }
-                let remember = egui::Button::new(self.t("Запомнить этот список", "Remember this list"));
+                if !r.items.is_empty() {
+                    ui.colored_label(
+                        TEXT_PRIMARY,
+                        format!("{}  ·  {}", self.t("Сейчас", "Current"), r.items.len()),
+                    );
+                    for item in &r.items {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(&item.label)
+                                    .size(13.)
+                                    .color(TEXT_SECONDARY),
+                            );
+                            let state_col = match item.state {
+                                startup::StartupState::Enabled => ACCENT_CYAN,
+                                startup::StartupState::Disabled => TEXT_MUTED,
+                                startup::StartupState::Unknown => ACCENT_AMBER,
+                            };
+                            pill_badge(ui, item.state.label(self.ru), state_col);
+                            if let Some(lock) = item.safety_lock {
+                                pill_badge(ui, lock, ACCENT_LAVENDER);
+                            }
+                        });
+                    }
+                }
+                let remember =
+                    egui::Button::new(self.t("Запомнить этот список", "Remember this list"));
                 if !failed
                     && (!r.baseline_exists || changes > 0)
                     && ui.add_enabled(!self.busy && !self.demo, remember).clicked()
@@ -3366,18 +4460,6 @@ impl ExovanceGuiApp {
                         snap.tdr_delay.map_or("—".into(), |v| format!("{v} s")),
                         snap.tdr_level.map_or("—".into(), |v| v.to_string())
                     ));
-                    ui.horizontal_wrapped(|ui| {
-                        for (tool, title) in
-                            [("nvpi", "NVPI-R"), ("device_tweaker", "Device Tweaker V2")]
-                        {
-                            if ui
-                                .add_enabled(!self.busy && !self.demo, egui::Button::new(title))
-                                .clicked()
-                            {
-                                self.send(WorkerCommand::LaunchTool(tool.into()));
-                            }
-                        }
-                    });
                 },
             );
         });
@@ -3914,25 +4996,77 @@ impl ExovanceGuiApp {
                 );
             }
             WindowsPage::Security => {
-                self.render_tweak_card(
-                    ui,
-                    &snap,
-                    "notifications",
-                    self.t("Уведомления Windows", "Windows notifications"),
-                    tweaks::notifications_disable_ops(),
-                    None,
-                );
-                self.render_tweak_card(
-                    ui,
-                    &snap,
-                    "uac",
-                    self.t(
-                        "Контроль учётных записей (UAC)",
-                        "User Account Control (UAC)",
-                    ),
-                    tweaks::uac_disable_ops(),
-                    Some(tweaks::uac_enable_ops()),
-                );
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(self.t(
+                            "Аудит безопасности Windows (только чтение)",
+                            "Windows Security Audit (read-only)",
+                        ))
+                        .size(16.)
+                        .family(semibold()),
+                    );
+                    ui.label(
+                        RichText::new(self.t(
+                            "Параметры защиты Windows (UAC, Defender, VBS/HVCI, уведомления безопасности) исключены из записи в Exovance Studio.",
+                            "Windows security settings (UAC, Defender, VBS/HVCI, security notifications) are excluded from writes in Exovance Studio.",
+                        ))
+                        .size(13.)
+                        .color(TEXT_SECONDARY),
+                    );
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        pill_badge(
+                            ui,
+                            &format!(
+                                "Secure Boot: {}",
+                                match snap.health.secure_boot {
+                                    Some(true) => self.t("Включён", "Enabled"),
+                                    Some(false) => self.t("Выключен", "Disabled"),
+                                    None => "—",
+                                }
+                            ),
+                            ACCENT_CYAN,
+                        );
+                        pill_badge(
+                            ui,
+                            &format!(
+                                "VBS: {}",
+                                match snap.cpu.vbs_enabled {
+                                    Some(1) => self.t("Включён", "Enabled"),
+                                    Some(0) => self.t("Выключен", "Disabled"),
+                                    _ => "—",
+                                }
+                            ),
+                            ACCENT_LAVENDER,
+                        );
+                        pill_badge(
+                            ui,
+                            &format!(
+                                "HVCI: {}",
+                                match snap.cpu.hvci_enabled {
+                                    Some(1) => self.t("Включён", "Enabled"),
+                                    Some(0) => self.t("Выключен", "Disabled"),
+                                    _ => "—",
+                                }
+                            ),
+                            ACCENT_LAVENDER,
+                        );
+                    });
+                    ui.add_space(6.);
+                    if ui
+                        .add_enabled(
+                            !self.busy && !self.demo,
+                            egui::Button::new(self.t(
+                                "Открыть Безопасность Windows",
+                                "Open Windows Security",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        self.send(WorkerCommand::LaunchTool("security".into()));
+                    }
+                });
             }
         }
     }
@@ -5454,10 +6588,12 @@ impl ExovanceGuiApp {
                     ),
                 ] {
                     ops.retain(|op| {
-                        snap.services.iter().any(|svc| {
-                            svc.current_start.is_some()
-                                && op.subkey.rsplit('\\').next() == Some(svc.name)
-                        })
+                        let svc_name = op.subkey.rsplit('\\').next().unwrap_or("");
+                        !svc_name.eq_ignore_ascii_case("luafv")
+                            && snap
+                                .services
+                                .iter()
+                                .any(|svc| svc.current_start.is_some() && svc.name == svc_name)
                     });
                     if ui
                         .add_enabled(
@@ -5512,7 +6648,13 @@ impl ExovanceGuiApp {
                                 .color(TEXT_MUTED),
                             );
 
-                            {
+                            if svc.name.eq_ignore_ascii_case("luafv") {
+                                pill_badge(
+                                    ui,
+                                    self.t("Защищено (UAC)", "Protected (UAC)"),
+                                    ACCENT_LAVENDER,
+                                );
+                            } else {
                                 let subkey =
                                     format!(r"SYSTEM\CurrentControlSet\Services\{}", svc.name);
                                 if svc.current_start == Some(4) {
@@ -5567,159 +6709,6 @@ impl ExovanceGuiApp {
                     });
             }
         });
-    }
-
-    fn render_tools_and_cmd(&mut self, ui: &mut egui::Ui) {
-        section_header(
-            ui,
-            self.tab,
-            self.t("Инструменты", "Tools"),
-            self.t(
-                "Для каждой утилиты откроется отдельное окно.",
-                "Each tool opens in its own window.",
-            ),
-        );
-        ui.add_space(14.);
-        let tools = [
-            (
-                NavTab::GpuStudio,
-                ACCENT_GPU,
-                "NVIDIA Profile Inspector",
-                self.t(
-                    "Профили приложений и параметры драйвера NVIDIA.",
-                    "Application profiles and NVIDIA driver settings.",
-                ),
-                "nvpi",
-            ),
-            (
-                NavTab::WindowsKernel,
-                ACCENT_LAVENDER,
-                "Device Tweaker V2",
-                self.t(
-                    "Устройства, прерывания и привязка к ядрам CPU.",
-                    "Devices, interrupts and CPU affinity.",
-                ),
-                "device_tweaker",
-            ),
-            (
-                NavTab::ToolsAndCmd,
-                ACCENT_AMBER,
-                self.t("Частота мониторов", "Refresh rate"),
-                self.t(
-                    "Выбрать режим с максимальной частотой для каждого дисплея.",
-                    "Set the highest refresh rate on each display.",
-                ),
-                "hz",
-            ),
-        ];
-        responsive_columns(ui, 3, |i, cell| {
-            let (icon, color, title, desc, tool) = tools[i];
-            card_frame().show(cell, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    draw_nav_icon(ui, icon, 19., color);
-                    ui.label(RichText::new(title).size(15.).family(semibold()).strong());
-                });
-                ui.add_space(4.);
-                ui.add_sized(
-                    [ui.available_width(), 54.],
-                    egui::Label::new(RichText::new(desc).size(13.).color(TEXT_SECONDARY)).wrap(),
-                );
-                if ui
-                    .add_enabled(
-                        !self.busy && !self.demo,
-                        egui::Button::new(if tool == "hz" {
-                            self.t("Изменить", "Change")
-                        } else {
-                            self.t("Открыть", "Open")
-                        }),
-                    )
-                    .clicked()
-                {
-                    self.send(if tool == "hz" {
-                        WorkerCommand::ApplyMaxRefreshRate
-                    } else {
-                        WorkerCommand::LaunchTool(tool.into())
-                    });
-                }
-            });
-        });
-        ui.add_space(12.);
-        card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(self.t("Классическое меню", "Classic menu"))
-                    .size(17.)
-                    .family(semibold())
-                    .strong(),
-            );
-            ui.label(
-                RichText::new(self.t(
-                    "Разделы CMD используют встроенный сценарий PowerShell.",
-                    "CMD sections use the bundled PowerShell script.",
-                ))
-                .color(TEXT_SECONDARY),
-            );
-            ui.add_space(8.);
-            ui.horizontal_wrapped(|ui| {
-                for (route, label) in [
-                    ("qol", self.t("Интерфейс Windows", "Windows interface")),
-                    ("autostart", self.t("Автозагрузка", "Startup")),
-                    ("powersaving", self.t("Энергосбережение", "Power saving")),
-                    ("drivers", self.t("Драйверы", "Drivers")),
-                ] {
-                    if ui
-                        .add_enabled(!self.busy && !self.demo, egui::Button::new(label))
-                        .clicked()
-                    {
-                        self.send(WorkerCommand::LaunchLegacyCmd(route.into()));
-                    }
-                }
-                if ui
-                    .add_enabled(
-                        !self.busy && !self.demo,
-                        egui::Button::new(self.t("Терминал Studio", "Studio terminal")),
-                    )
-                    .clicked()
-                {
-                    self.send(WorkerCommand::LaunchTool("cmd_legacy_tui".into()));
-                }
-            });
-            ui.add_space(12.);
-            ui.separator();
-            ui.add_space(6.);
-            ui.label(
-                RichText::new(self.t(
-                    "Автоматический сценарий может отключить UAC и изменить службы Windows.",
-                    "The automatic script may disable UAC and change Windows services.",
-                ))
-                .color(ACCENT_AMBER),
-            );
-            if ui
-                .add_enabled(
-                    !self.busy && !self.demo,
-                    egui::Button::new(
-                        self.t("Открыть автоматический сценарий", "Open automatic script"),
-                    ),
-                )
-                .clicked()
-            {
-                self.send(WorkerCommand::LaunchLegacyCmd("autoRegistryTweaks".into()));
-            }
-        });
-        if let Some(root) = &self.data_root {
-            ui.add_space(10.);
-            if ui
-                .link(self.t(
-                    "Папка журналов и резервных копий",
-                    "Logs and backups folder",
-                ))
-                .clicked()
-            {
-                let _ = std::fs::create_dir_all(root);
-                let _ = host::open_folder(root);
-            }
-        }
     }
 
     fn render_recovery(&mut self, ui: &mut egui::Ui) {
@@ -6021,9 +7010,13 @@ fn draw_hw_icon(ui: &mut egui::Ui, icon: HwIcon, size: f32, color: Color32) {
 
 fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, size: f32, color: Color32) {
     match tab {
-        NavTab::Hardware | NavTab::Games | NavTab::Look => {
-            studio_pages::nav_symbol(ui, tab, size, color)
-        }
+        NavTab::Hardware
+        | NavTab::Games
+        | NavTab::Look
+        | NavTab::Experiments
+        | NavTab::System
+        | NavTab::Details
+        | NavTab::Wizard => studio_pages::nav_symbol(ui, tab, size, color),
         NavTab::GpuStudio => draw_hw_icon(ui, HwIcon::Gpu, size, color),
         NavTab::Power => draw_hw_icon(ui, HwIcon::Power, size, color),
         NavTab::Network => draw_hw_icon(ui, HwIcon::Network, size, color),
@@ -6064,7 +7057,7 @@ fn draw_nav_icon(ui: &mut egui::Ui, tab: NavTab, size: f32, color: Color32) {
                 );
             }
         }
-        NavTab::ToolsAndCmd => {
+        NavTab::Maintenance => {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
             let p = ui.painter();
             let s = Stroke::new(1.5_f32, color);
@@ -6390,8 +7383,8 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
         (-0.26, rgb(120, 117, 131)),
         (-0.259, rgb(5, 5, 11)),
         (-0.19, rgb(3, 3, 14)),
-        (-0.10, rgb(10, 8, 66)),
-        (-0.058, rgb(38, 20, 161)),
+        (-0.10, rgb(1, 8, 58)),
+        (-0.058, rgb(3, 37, 166)),
         (-0.032, tint),
         (-0.012, rgb(101, 199, 255)),
         (0., rgb(254, 248, 255)),
@@ -6412,7 +7405,7 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
         let edge = (radius - y.min(h - y)).max(0.);
         let inset = radius - (radius * radius - edge * edge).max(0.).sqrt();
         let crest =
-            0.82 + 0.082 * (v * std::f32::consts::PI - 1.6).sin() + 0.035 * (v * 5.2 + 0.5).cos();
+            0.811 + 0.151 * (v * 2.52 - 0.8).sin() + 0.005 * (v * std::f32::consts::TAU).cos();
         for (i, (dx, color)) in stops.iter().enumerate() {
             let t = if *dx <= -0.259 {
                 *dx + 0.11 * (0.5 - v) + 0.76 - crest
@@ -6425,7 +7418,18 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
             } else {
                 1.
             };
-            mesh.colored_vertex(rect.min + egui::vec2(x, y), color.gamma_multiply(shade));
+            let mut ink = color.gamma_multiply(shade);
+            if tint == Color32::GRAY {
+                let v = ((u16::from(ink.r()) + u16::from(ink.g()) + u16::from(ink.b())) / 3) as u8;
+                ink = Color32::from_gray(v);
+            } else if tint == Color32::LIGHT_BLUE {
+                ink = Color32::from_rgb(
+                    ink.b().saturating_add(12),
+                    ink.g().saturating_add(16),
+                    ink.r().saturating_add(45),
+                );
+            }
+            mesh.colored_vertex(rect.min + egui::vec2(x, y), ink);
             if j > 0 && i > 0 {
                 let k = j * n + i as u32;
                 mesh.add_triangle(k - n - 1, k - 1, k);
@@ -6449,12 +7453,20 @@ fn draw_ribbon(ui: &egui::Ui, slot: egui::layers::ShapeIdx, rect: egui::Rect, ti
 }
 
 fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
-    let full = matches!(tab, NavTab::Hardware | NavTab::Games | NavTab::Look);
+    let full = matches!(
+        tab,
+        NavTab::Hardware
+            | NavTab::Games
+            | NavTab::Look
+            | NavTab::System
+            | NavTab::Maintenance
+            | NavTab::Experiments
+    );
     let slot = ui.painter().add(egui::Shape::Noop);
     let width = ui.available_width();
     let large = full && width > 620.;
     let radius = if large {
-        60.
+        68.
     } else if full {
         42.
     } else {
@@ -6463,7 +7475,7 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
     let banner = Frame::new()
         .inner_margin(Margin::symmetric(
             if large { 26 } else { 16 },
-            if large { 25 } else { 16 },
+            if large { 30 } else { 16 },
         ))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -6472,19 +7484,22 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
                 ui.painter().circle(
                     r.center(),
                     radius,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                    Color32::from_rgb(29, 30, 36),
                     Stroke::new(1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 54)),
                 );
-                let size = radius * 0.87;
+                let size = radius * 0.78;
                 let mut icon = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(egui::Rect::from_center_size(r.center(), Vec2::splat(size)))
                         .layout(Layout::top_down(Align::Min)),
                 );
                 draw_nav_icon(&mut icon, tab, size, Color32::WHITE);
-                ui.add_space(if large { 16. } else { 5. });
+                ui.add_space(if large { 5. } else { 2. });
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.67 - radius * 2. - 48.).max(230.));
+                    if large {
+                        ui.add_space(31.);
+                    }
+                    ui.set_width((width * 0.73 - radius * 2. - 48.).max(225.));
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.label(
                         RichText::new(title)
@@ -6500,8 +7515,15 @@ fn section_header(ui: &mut egui::Ui, tab: NavTab, title: &str, subtitle: &str) {
                 });
             });
         });
-    draw_ribbon(ui, slot, banner.response.rect, ACCENT_VIOLET);
-    ui.add_space(6.);
+    draw_ribbon(
+        ui,
+        slot,
+        banner.response.rect,
+        ui.ctx()
+            .data(|d| d.get_temp::<Color32>(egui::Id::new("studio_tint")))
+            .unwrap_or(ACCENT_GPU),
+    );
+    ui.add_space(5.);
 }
 
 fn pill_badge(ui: &mut egui::Ui, text: &str, color: Color32) {

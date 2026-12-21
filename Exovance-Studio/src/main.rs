@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod audio;
+#[cfg(test)]
 mod backend;
 mod bundle;
+mod cleaner;
 mod diagnostics;
 mod equipment;
 mod gpu;
@@ -21,24 +24,23 @@ mod nvidia;
 mod power;
 mod power_manager;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod prefs;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod profile;
 mod registry;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;
 mod tweaks;
 mod ui;
-use crate::{
-    bundle::Bundle,
-    journal::Journal,
-    model::{Entry, Reply},
-};
+#[cfg(all(windows, test))]
+mod win_sandbox;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod wizard;
+use crate::{bundle::Bundle, journal::Journal, model::Entry};
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    sync::mpsc::TryRecvError,
-};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -49,6 +51,8 @@ use std::{
 struct Args {
     #[arg(long, help = "Просмотр интерфейса без применения настроек")]
     demo: bool,
+    #[arg(long, requires="demo", hide=true, conflicts_with_all=["section","tui"])]
+    demo_review: Option<PathBuf>,
     #[arg(
         long,
         help = "Текстовый кадр интерфейса; не создаёт журнал и не запускает PowerShell"
@@ -89,6 +93,8 @@ struct Args {
     section: Option<String>,
     #[arg(long, hide = true)]
     elevated_attempt: bool,
+    #[arg(long, hide = true, default_value_t = 0)]
+    screen: usize,
 }
 
 #[cfg(windows)]
@@ -125,127 +131,13 @@ fn status(log: &Journal) -> String {
     )
 }
 
-fn run_section(ui: &mut ui::Ui, root: &Path, route: &str, log: &mut Journal) -> Result<()> {
-    log.event(
-        "info",
-        "section_started",
-        "Открыт раздел Windows",
-        json!({"route": route, "engine": "Windows PowerShell 5.1"}),
-    )?;
-    let mut worker = backend::Backend::start(root, &log.directory, route)?;
-    let mut disconnected = false;
-    loop {
-        for _ in 0..64 {
-            match worker.events.try_recv() {
-                Ok(backend::Event::Output(line)) => log.output(&line)?,
-                Ok(backend::Event::PipeError(message)) => {
-                    bail!("Ошибка связи с движком: {message}");
-                }
-                Ok(backend::Event::Request(request)) => {
-                    let mut reply = Reply {
-                        id: request.id,
-                        ..Default::default()
-                    };
-                    match request.kind.as_str() {
-                        "status" => {
-                            let level = match request.level.as_str() {
-                                "error" => "error",
-                                "warning" => "warning",
-                                _ => "info",
-                            };
-                            log.event(
-                                level,
-                                "windows_status",
-                                &request.title,
-                                json!({"route": route}),
-                            )?;
-                            continue;
-                        }
-                        "menu" => {
-                            let selection = ui.choose_at(
-                                &request.title,
-                                &request.entries,
-                                &status(log),
-                                request.selected,
-                            )?;
-                            reply.cancelled = selection.is_none();
-                            reply.index = selection.unwrap_or(0);
-                            log.event(
-                                "info",
-                                "menu_choice",
-                                "Выбор пункта",
-                                json!({"title": request.title, "index": selection}),
-                            )?;
-                        }
-                        "input" => {
-                            let input = ui.input(
-                                &request.title,
-                                &format!(
-                                    "{}\n\nВвод передаётся действующему разделу Windows. Esc возвращает пустой ответ и отменяет подтверждение.",
-                                    log.tail
-                                        .iter()
-                                        .rev()
-                                        .take(14)
-                                        .cloned()
-                                        .collect::<Vec<_>>()
-                                        .into_iter()
-                                        .rev()
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                ),
-                            )?;
-                            reply.cancelled = input.is_none();
-                            reply.text = input.unwrap_or_default();
-                            // Prompt answers are not copied to logs (paths or other private data may be entered).
-                            log.event(
-                                "info",
-                                "prompt_answered",
-                                "Запрос ввода обработан",
-                                json!({"cancelled": reply.cancelled}),
-                            )?;
-                        }
-                        "pause" => {
-                            ui.text(&request.title, &log.tail.join("\n"), &status(log))?;
-                        }
-                        _ => bail!("Неизвестный запрос движка"),
-                    }
-                    worker.reply(&reply)?;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
-        if disconnected {
-            if let Some(exit) = worker.child.try_wait()? {
-                if !exit.success() {
-                    bail!(
-                        "Раздел Windows завершился с кодом {:?}; проверь вывод и powershell.txt",
-                        exit.code()
-                    );
-                }
-                log.event(
-                    "info",
-                    "section_closed",
-                    "Раздел закрыт. Код 0 не подтверждает успешность каждого изменения.",
-                    json!({"route": route, "exit_code": exit.code()}),
-                )?;
-                return Ok(());
-            }
-        }
-        ui.busy("Выполнение раздела Windows", &log.tail, &status(log))?;
-    }
-}
-
 fn overview(bundle: &Bundle) -> String {
     let source = bundle.external().map_or_else(
         || "встроены в EXE".to_string(),
         |root| root.display().to_string(),
     );
     let mut text = format!(
-        "Exovance Studio {}\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\n\nНативный Rust GUI + Live Registry: GPU Registry Studio (69 NVIDIA / 120 AMD + HAGS, чтение TDR),\nUAC, FSO, GameBar/Game Mode, Win32PrioritySeparation, Clock Interrupts (Core 0),\nServices, MMCSS, Сеть (NDIS/NetAdapterCx, LLC CMD),\nPower v2/Arsenza + Manager, Display Highest Hz, лаунчеры Apps и JSON-откат с проверкой чтения.\nОпционально в окне CMD работают: QOL, Autostart, Powersaving, Drivers и Auto.\n",
+        "Exovance Studio {} · Rust\nРесурсы: {source}\nWindows x64: {}\nАдминистратор: {}\nСценарии CMD и встроенные программы отключены.\n",
         env!("CARGO_PKG_VERSION"),
         host::windows_x64(),
         host::is_admin()
@@ -335,23 +227,29 @@ fn run(mut args: Args) -> Result<u8> {
             println!("Неподходящая ОС; изменения не выполнялись.");
             return Ok(2);
         }
-        return Ok(backend::check(&mut bundle)?.try_into().unwrap_or(1));
+        return Ok(u8::from(
+            ![
+                "POWER-PLAN/LLC_Balanced.pow",
+                "POWER-PLAN/LLC_Ultimate.pow",
+                "Resources/NVIDIA-PROFILE-INSPECTOR/LLC-OPTIMIZED-V5.nip",
+            ]
+            .iter()
+            .all(|p| bundle.contains(p)),
+        ));
     }
     if !args.demo {
         host::require_windows()?;
-        if !host::is_admin() {
-            if !args.elevated_attempt && host::relaunch_as_admin().unwrap_or(false) {
-                return Ok(0);
-            }
-            // Fall back to read-only preview if UAC was declined.
-            args.demo = true;
-        }
     }
     #[cfg(windows)]
     if !args.tui && args.section.is_none() {
-        gui::run(args.root, args.demo)?;
+        gui::run(args.root, args.demo, args.demo_review, args.screen)?;
         return Ok(0);
     }
+    if args.section.is_some() {
+        bail!("Запуск скриптов CMD отключён в нативной сборке.");
+    }
+    // Preserve the historic catalog and keyboard navigation as a read-only reference.
+    args.demo = true;
     let mut ui = ui::Ui::new()?;
     let mut entries = model::catalog();
     let insert_at = entries.len().saturating_sub(1);
@@ -376,19 +274,12 @@ fn run(mut args: Args) -> Result<u8> {
         Some(root) => Some(Journal::create(root)?),
         None => None,
     };
-    if let Some(ref direct_route) = args.section {
-        if let Some(log) = log.as_mut() {
-            let root = bundle.prepare(&log.directory)?;
-            run_section(&mut ui, root, direct_route, log)?;
-            return Ok(0);
-        }
-    }
     let mut previous = None;
     loop {
         let status = log
             .as_ref()
             .map(status)
-            .unwrap_or("ПРОСМОТР · для изменений запусти от имени администратора".into());
+            .unwrap_or("Архивный каталог · только чтение".into());
         let Some(index) = ui.choose_at("Главное меню", &entries, &status, previous)?
         else {
             break;
@@ -407,18 +298,7 @@ fn run(mut args: Args) -> Result<u8> {
             continue;
         }
         if args.demo {
-            let text = if route == "__logs" {
-                "В деморежиме журнал на диск не записывается.".into()
-            } else if route == "__rollback" {
-                "В деморежиме откат резервных копий отключён. Запусти EXE от имени администратора."
-                    .into()
-            } else {
-                format!(
-                    "{}\n\nДЕМОРЕЖИМ (нет прав Администратора): выбор этого раздела не изменяет настройки.\nПерезапусти EXE и нажми «Да» в окне UAC (или «Запуск от имени администратора»).\n\n{}",
-                    entry.text,
-                    entry.help.lines()
-                )
-            };
+            let text = format!("{}\n\nАрхивный каталог в режиме чтения. Для доступных операций откройте графический интерфейс.\n\n{}",entry.text,entry.help.lines());
             ui.text("Просмотр раздела", &text, &status)?;
             continue;
         }
@@ -436,14 +316,11 @@ fn run(mut args: Args) -> Result<u8> {
             "powerPlan" => power::run_power_menu(&mut ui, &mut bundle, log),
             "gpu" => gpu::run_gpu_menu(&mut ui, data_dir, log),
             "networkOptimization" => network::run_network_menu(&mut ui, data_dir, log),
-            "apps" => launchers::run_apps_menu(&mut ui, &mut bundle, log),
-            "activateWindows" => launchers::run_activate_windows_menu(&mut ui, &mut bundle, log),
             other => {
                 if tweaks::handle_route(&mut ui, data_dir, other, log)? {
                     Ok(())
                 } else {
-                    let root = bundle.prepare(&log.directory)?;
-                    run_section(&mut ui, root, other, log)
+                    bail!("Архивный маршрут недоступен")
                 }
             }
         })();

@@ -45,6 +45,8 @@ impl Entry {
         }
     }
 }
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -55,6 +57,7 @@ pub struct Request {
     pub entries: Vec<Entry>,
     pub selected: Option<usize>,
 }
+#[cfg(test)]
 #[derive(Debug, Default, Serialize)]
 pub struct Reply {
     pub id: u64,

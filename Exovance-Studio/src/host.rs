@@ -69,9 +69,6 @@ pub fn data_root() -> Result<PathBuf> {
     require_windows()?;
     unreachable!()
 }
-pub fn powershell() -> Result<PathBuf> {
-    system_program("WindowsPowerShell/v1.0/powershell.exe")
-}
 pub fn require_windows() -> Result<()> {
     if !windows_x64() {
         bail!("Изменение настроек доступно только в Windows x64. Используй --demo для просмотра.");
@@ -137,15 +134,15 @@ fn quote_win_arg(arg: &std::ffi::OsStr) -> String {
 }
 
 #[cfg(windows)]
-pub fn relaunch_as_admin() -> Result<bool> {
+pub fn relaunch_as_admin(screen: usize) -> Result<bool> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
     let exe = std::env::current_exe().context("current_exe")?;
-    let mut params = std::env::args_os()
-        .skip(1)
-        .map(|a| quote_win_arg(&a))
-        .collect::<Vec<_>>();
+    let mut params = vec![
+        quote_win_arg(std::ffi::OsStr::new("--screen")),
+        screen.to_string(),
+    ];
     params.push("--elevated-attempt".to_string());
     let params_str = params.join(" ");
 
@@ -166,11 +163,6 @@ pub fn relaunch_as_admin() -> Result<bool> {
         )
     };
     Ok(ret as isize > 32)
-}
-
-#[cfg(not(windows))]
-pub fn relaunch_as_admin() -> Result<bool> {
-    Ok(false)
 }
 
 #[cfg(all(test, windows))]

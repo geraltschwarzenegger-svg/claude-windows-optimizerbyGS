@@ -152,8 +152,41 @@ fn module_audit(id: &str, rows: &[registry::RegEntryAudit]) -> Value {
 }
 
 fn add_audit(report: &mut Value, snap: &inspector::FullPcSnapshot) {
+    report["os"] = json!({
+        "product_name": snap.os.product_name,
+        "display_version": snap.os.display_version,
+        "build": snap.os.full_build_string(),
+    });
     report["equipment"] = json!(snap.equipment);
     report["health"] = json!(snap.health);
+    report["audio"] = json!(snap.audio);
+    report["displays"] = json!(snap
+        .displays
+        .iter()
+        .map(|d| json!({
+            "device": d.device_name,
+            "description": d.description,
+            "width": d.current_width,
+            "height": d.current_height,
+            "current_hz": d.current_hz,
+            "best_hz": d.best_hz,
+        }))
+        .collect::<Vec<_>>());
+    report["wu_drivers_excluded"] = json!(snap.wu_drivers_excluded);
+    report["bluetooth_enabled"] = json!(snap.bluetooth_enabled);
+    let mmcss_cat = snap.category("mmcss");
+    let audio_sum = registry::summarize_audit(&snap.mmcss_audio_rows);
+    let mmcss_stage = crate::tweaks::detect_mmcss_stage(
+        snap.mmcss_start,
+        mmcss_cat.map_or(0, |c| c.summary.applied),
+        mmcss_cat.map_or(0, |c| c.summary.total),
+        audio_sum.applied,
+        audio_sum.total,
+    );
+    report["mmcss"] = json!({
+        "start": snap.mmcss_start,
+        "stage": mmcss_stage.label(false),
+    });
     report["nvidia_base_profile"] = json!(snap.nvidia);
     report["mpo_workaround"] = module_audit("mpo", &snap.mpo);
     report["ethernet_moderation"] = json!(snap
@@ -166,7 +199,7 @@ fn add_audit(report: &mut Value, snap: &inspector::FullPcSnapshot) {
     let mut modules = snap
         .categories
         .iter()
-        .filter(|c| c.id != "services_full")
+        .filter(|c| !matches!(c.id, "services_full" | "uac" | "notifications"))
         .map(|c| module_audit(c.id, &c.rows))
         .collect::<Vec<_>>();
     modules.extend(
@@ -219,14 +252,6 @@ pub fn collect_with_store(
         (
             power::ARSENZA.name,
             &["Resources/POWER-PLAN/arsenza.pow", "POWER-PLAN/arsenza.pow"][..],
-        ),
-        (
-            "Device Tweaker v2",
-            &["DEVICE-TWEAKER-V2/RUN-EXOVANCE-V2.bat"][..],
-        ),
-        (
-            "NVIDIA Profile Inspector",
-            &["Resources/NVIDIA-PROFILE-INSPECTOR/NVPI-R.exe"][..],
         ),
     ]
     .into_iter()
@@ -496,6 +521,18 @@ mod tests {
             s.applied + s.not_applied + s.drift + s.access_denied
         );
         assert_eq!(report["power"]["audit"]["scheme_guid"], Value::Null);
+        assert!(report["audio"].is_object());
+        assert!(report["displays"].is_array());
+        assert!(report["mmcss"].is_object());
+        assert!(report["os"].is_object());
+        let mod_ids: Vec<&str> = a["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["module"].as_str())
+            .collect();
+        assert!(!mod_ids.contains(&"uac"));
+        assert!(!mod_ids.contains(&"notifications"));
         let mut startup = startup::StartupReport::default();
         startup.entries.push("private command".into());
         let data = startup_counts(&startup);
